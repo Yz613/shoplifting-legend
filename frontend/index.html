@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RetailGuard AI — Shoplifting Detection</title>
+    <title>ShopliftGuard AI — Shoplifting Detection</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -151,6 +151,13 @@
             display: flex;
             gap: 8px;
             flex-shrink: 0;
+            align-items: center;
+        }
+
+        .user-email {
+            font-size: 12px;
+            color: var(--text-3);
+            margin-right: 8px;
         }
 
         .btn {
@@ -260,17 +267,18 @@
 
         .cam-wrapper.alert-active {
             border-color: var(--red);
-            box-shadow: 0 0 0 2px var(--red-glow), 0 0 40px var(--red-glow);
-            animation: alertBorder 0.5s ease-in-out infinite alternate;
+            box-shadow: 0 0 0 4px var(--red-glow), 0 0 60px var(--red-glow);
+            animation: alertBorderFlash 0.3s ease-in-out infinite alternate;
         }
 
-        @keyframes alertBorder {
+        @keyframes alertBorderFlash {
             from {
                 box-shadow: 0 0 0 2px var(--red-glow), 0 0 20px var(--red-glow);
             }
 
             to {
-                box-shadow: 0 0 0 3px #f7584f88, 0 0 60px #f7584f44;
+                box-shadow: 0 0 0 6px #f7584fbb, 0 0 80px #f7584f88;
+                outline: 1px solid var(--red);
             }
         }
 
@@ -279,6 +287,30 @@
             height: 100%;
             object-fit: contain;
             display: block;
+        }
+
+        /* ── Screen flash ── */
+        .screen-flash {
+            position: absolute;
+            inset: 0;
+            background: var(--red);
+            opacity: 0;
+            pointer-events: none;
+            z-index: 20;
+        }
+
+        .flash-anim {
+            animation: flashFrame 0.4s ease-out;
+        }
+
+        @keyframes flashFrame {
+            0% {
+                opacity: 0.6;
+            }
+
+            100% {
+                opacity: 0;
+            }
         }
 
         /* ── Upload overlay (shows when no source) ── */
@@ -438,18 +470,6 @@
             animation: progressPulse 1.5s ease-in-out infinite;
         }
 
-        @keyframes progressPulse {
-
-            0%,
-            100% {
-                opacity: 1
-            }
-
-            50% {
-                opacity: .5
-            }
-        }
-
         /* ── Right panel ── */
         .right-panel {
             border-left: 1px solid var(--border);
@@ -459,48 +479,61 @@
             background: var(--bg-card);
         }
 
-        .panel-header {
-            padding: 14px 16px 10px;
+        /* ── Panel Tabs ── */
+        .panel-tabs {
             display: flex;
-            align-items: center;
-            justify-content: space-between;
             border-bottom: 1px solid var(--border);
+            background: var(--bg-base);
             flex-shrink: 0;
         }
 
-        .panel-title {
-            font-size: 13px;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .badge {
-            background: var(--red);
-            color: #fff;
-            border-radius: 20px;
-            padding: 1px 8px;
-            font-size: 11px;
-            font-weight: 700;
-            font-family: var(--mono);
-            min-width: 22px;
+        .tab {
+            flex: 1;
             text-align: center;
+            padding: 12px 16px;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-3);
+            cursor: pointer;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            transition: all 0.2s;
+            border-bottom: 2px solid transparent;
         }
 
-        /* ── Alert cards ── */
-        .alerts-list {
+        .tab:hover {
+            color: var(--text-2);
+            background: var(--bg-hover);
+        }
+
+        .tab.active {
+            color: var(--text-1);
+            border-bottom-color: var(--accent);
+            background: var(--bg-card);
+        }
+
+        .tab .badge {
+            margin-left: 6px;
+        }
+
+        .panel-content {
             flex: 1;
             overflow-y: auto;
             padding: 8px;
             scroll-behavior: smooth;
+            display: none;
         }
 
-        .alerts-list::-webkit-scrollbar {
+        .panel-content.active {
+            display: block;
+        }
+
+        /* ── Alert cards ── */
+        .panel-content::-webkit-scrollbar {
             width: 4px;
         }
 
-        .alerts-list::-webkit-scrollbar-thumb {
+        .panel-content::-webkit-scrollbar-thumb {
             background: var(--border);
             border-radius: 4px;
         }
@@ -642,6 +675,51 @@
             opacity: 0.4;
         }
 
+        /* ── Recording cards ── */
+        .rec-card {
+            background: var(--bg-base);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            gap: 12px;
+            align-items: center;
+        }
+
+        .rec-card:hover {
+            background: var(--bg-hover);
+            border-color: var(--accent);
+        }
+
+        .rec-icon {
+            font-size: 24px;
+            opacity: 0.8;
+        }
+
+        .rec-info {
+            flex: 1;
+        }
+
+        .rec-name {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--text-1);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            margin-bottom: 4px;
+        }
+
+        .rec-meta {
+            font-size: 11px;
+            color: var(--text-3);
+            display: flex;
+            gap: 10px;
+        }
+
         /* ── Stats grid ── */
         .stats-grid {
             display: grid;
@@ -690,7 +768,7 @@
             color: var(--accent);
         }
 
-        /* ── Alert detail modal ── */
+        /* ── Modals ── */
         .modal-overlay {
             position: fixed;
             inset: 0;
@@ -713,7 +791,13 @@
             padding: 24px;
             max-width: 480px;
             width: 90%;
+            position: relative;
             animation: modalIn 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        .modal.large {
+            max-width: 800px;
+            padding: 20px;
         }
 
         @keyframes modalIn {
@@ -732,6 +816,8 @@
             font-size: 16px;
             font-weight: 700;
             margin-bottom: 16px;
+            display: flex;
+            justify-content: space-between;
         }
 
         .modal-body {
@@ -752,6 +838,26 @@
             display: flex;
             justify-content: flex-end;
             gap: 8px;
+        }
+
+        /* Video Player Specifics */
+        #replay-video {
+            width: 100%;
+            border-radius: 8px;
+            background: #000;
+            outline: none;
+        }
+
+        .player-controls {
+            display: flex;
+            gap: 8px;
+            margin-top: 12px;
+            align-items: center;
+        }
+
+        .player-controls button {
+            padding: 6px 12px;
+            font-size: 13px;
         }
 
         /* ── Toast ── */
@@ -789,6 +895,10 @@
             }
         }
     </style>
+    <script>
+    // Injected by API if logged in
+    window.USER_EMAIL = window.USER_EMAIL || '';
+    </script>
 </head>
 
 <body>
@@ -797,7 +907,7 @@
     <header>
         <div class="logo">
             <div class="logo-icon">👁</div>
-            RetailGuard AI <span>&nbsp;/&nbsp; Shoplifting Detection</span>
+            ShopliftGuard AI <span>&nbsp;/&nbsp; Security</span>
         </div>
 
         <div class="header-stats">
@@ -813,10 +923,12 @@
         </div>
 
         <div class="header-actions">
+            <span class="user-email" id="user-display"></span>
             <button class="btn primary" onclick="triggerUpload()">📂 Upload Video</button>
             <button class="btn" onclick="switchToWebcam()">📷 Webcam</button>
             <button class="btn" onclick="switchToDemo()">🎭 Demo Mode</button>
-            <button class="btn" onclick="clearAlerts()">🗑 Clear</button>
+            <button class="btn danger" onclick="window.location.href='/logout'" style="margin-left: 8px;">Log
+                out</button>
         </div>
     </header>
 
@@ -825,14 +937,17 @@
         <!-- Video column -->
         <div class="video-section">
             <div class="section-bar">
-                <span class="section-label">📹 Camera Feed</span>
+                <span class="section-label">📹 Live Feed</span>
                 <span class="source-pill" id="current-source">WAITING</span>
             </div>
 
             <div class="cam-wrapper" id="cam-wrapper" ondragover="onDragOver(event)" ondragleave="onDragLeave(event)"
                 ondrop="onDrop(event)">
 
-                <!-- Live stream (hidden until source chosen) -->
+                <!-- Flashing screen overlay -->
+                <div class="screen-flash" id="screen-flash"></div>
+
+                <!-- Live stream -->
                 <img id="video-stream" src="" alt="Camera Feed"
                     style="display:none;width:100%;height:100%;object-fit:contain;" />
 
@@ -868,19 +983,30 @@
 
         <!-- Right panel -->
         <div class="right-panel">
-            <div class="panel-header">
-                <div class="panel-title">
-                    🚨 Alerts
-                    <span class="badge" id="alert-badge">0</span>
-                </div>
-                <div style="font-size:11px;color:var(--text-3)" id="last-alert-time">No alerts yet</div>
+            <div class="panel-tabs">
+                <div class="tab active" onclick="switchTab('alerts')">🚨 Alerts <span class="badge"
+                        id="alert-badge">0</span></div>
+                <div class="tab" onclick="switchTab('recordings')">📼 Recordings</div>
             </div>
 
-            <div class="alerts-list" id="alerts-list">
-                <div class="empty-state" id="empty-state">
-                    <div class="icon">🔍</div>
-                    <div>Monitoring for suspicious activity…</div>
-                    <div style="font-size:11px;margin-top:4px;">Alerts will appear here when detected</div>
+            <!-- Alerts Tab Content -->
+            <div class="panel-content active" id="tab-alerts">
+                <div class="alerts-list" id="alerts-list">
+                    <div class="empty-state" id="empty-alerts">
+                        <div class="icon">🔍</div>
+                        <div>Monitoring for suspicious activity…</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Recordings Tab Content -->
+            <div class="panel-content" id="tab-recordings">
+                <div class="alerts-list" id="recordings-list">
+                    <div class="empty-state" id="empty-recordings">
+                        <div class="icon">📼</div>
+                        <div>No recordings found</div>
+                        <div style="font-size:11px;margin-top:4px;">Upload a video to start recording</div>
+                    </div>
                 </div>
             </div>
 
@@ -905,7 +1031,7 @@
         </div>
     </main>
 
-    <!-- ── Alert detail modal ── -->
+    <!-- ── Alert modal ── -->
     <div class="modal-overlay" id="detail-modal">
         <div class="modal">
             <div class="modal-title">🚨 Alert Detail</div>
@@ -917,332 +1043,227 @@
         </div>
     </div>
 
-    <!-- Hidden file input -->
+    <!-- ── Replay Player Modal ── -->
+    <div class="modal-overlay" id="replay-modal">
+        <div class="modal large">
+            <div class="modal-title">📼 Replay <span id="replay-title"
+                    style="font-size:12px;font-weight:400;color:var(--text-3)"></span></div>
+            <video id="replay-video" controls autoplay></video>
+            <div class="player-controls">
+                <button class="btn" onclick="document.getElementById('replay-video').currentTime -= 10">⏪ -10s</button>
+                <button class="btn"
+                    onclick="const v = document.getElementById('replay-video'); v.paused ? v.play() : v.pause()">⏯
+                    Play/Pause</button>
+                <button class="btn" onclick="document.getElementById('replay-video').currentTime += 10">⏩ +10s</button>
+                <div style="flex:1"></div>
+                <button class="btn"
+                    onclick="const v = document.getElementById('replay-video'); v.playbackRate = v.playbackRate === 1 ? 2 : (v.playbackRate === 2 ? 0.5 : 1)">⏱
+                    Speed</button>
+                <button class="btn danger"
+                    onclick="closeModal('replay-modal'); document.getElementById('replay-video').pause(); document.getElementById('replay-video').src=''">Close</button>
+            </div>
+        </div>
+    </div>
+
     <input type="file" id="upload-input" accept="video/*" style="display:none" onchange="handleFileSelect(event)" />
 
     <script>
-// ── State ────────────────────────────────────────────────────────────────────
-let ws = null;
-let alertCount = 0;
-let isRunning = false;
-let alertBannerTimeout = null;
-let toasts = [];
+        // Show user email if logged in
+        if (window.USER_EMAIL) {
+            document.getElementById('user-display').textContent = window.USER_EMAIL;
+        }
 
-// ── File input ────────────────────────────────────────────────────────────────
-function triggerUpload() {
-  document.getElementById('upload-input').click();
-}
+        // ── Audio Context for Ping ──
+        let audioCtx;
+        function initAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+        function playPing() {
+            initAudio();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.4);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.5);
+        }
+        document.addEventListener('click', initAudio, { once: true }); // init on user interaction
 
-function handleFileSelect(e) {
-  const file = e.target.files[0];
-  if (file) uploadFile(file);
-  e.target.value = '';
-}
+        // ── State ──
+        let ws = null;
+        let alertCount = 0;
+        let isRunning = false;
+        let alertBannerTimeout = null;
+        let toasts = [];
 
-// ── Drag and drop ─────────────────────────────────────────────────────────────
-function onDragOver(e) {
-  e.preventDefault();
-  document.getElementById('upload-overlay').classList.add('drag-over');
-  document.getElementById('cam-wrapper').classList.add('drag-over');
-}
-function onDragLeave(e) {
-  document.getElementById('upload-overlay').classList.remove('drag-over');
-  document.getElementById('cam-wrapper').classList.remove('drag-over');
-}
-function onDrop(e) {
-  e.preventDefault();
-  onDragLeave(e);
-  const file = e.dataTransfer.files[0];
-  if (file && file.type.startsWith('video/')) {
-    uploadFile(file);
-  } else if (file) {
-    showToast('❌ Please drop a video file (MP4, MOV, AVI, etc.)');
-  }
-}
+        // ── Tabs ──
+        function switchTab(tabId) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.panel-content').forEach(c => c.classList.remove('active'));
+            event.currentTarget.classList.add('active');
+            document.getElementById('tab-' + tabId).classList.add('active');
+            if (tabId === 'recordings') fetchRecordings();
+        }
 
-// ── Upload video ──────────────────────────────────────────────────────────────
-async function uploadFile(file) {
-  setStatus(`Uploading ${file.name}…`);
-  showProgress(true);
+        // ── Upload & Source ──
+        function triggerUpload() { document.getElementById('upload-input').click(); }
+        function handleFileSelect(e) { if (e.target.files[0]) uploadFile(e.target.files[0]); e.target.value = ''; }
+        function onDragOver(e) { e.preventDefault(); document.getElementById('upload-overlay').classList.add('drag-over'); }
+        function onDragLeave(e) { document.getElementById('upload-overlay').classList.remove('drag-over'); }
+        function onDrop(e) {
+            e.preventDefault(); onDragLeave(e);
+            if (e.dataTransfer.files[0] && e.dataTransfer.files[0].type.startsWith('video/')) {
+                uploadFile(e.dataTransfer.files[0]);
+            }
+        }
 
-  const fd = new FormData();
-  fd.append('file', file);
+        async function uploadFile(file) {
+            setStatus(`Uploading ${file.name}…`); showProgress(true);
+            const fd = new FormData(); fd.append('file', file);
+            try {
+                const r = await fetch('/api/upload', { method: 'POST', body: fd });
+                if (!r.ok) throw new Error(`Server error ${r.status}`);
+                showProgress(false);
+                setSourceLabel(file.name); startStream();
+                setStatus(`✅ Analyzing: ${file.name} — Recording to MP4`);
+            } catch (e) { showProgress(false); setStatus('❌ Upload failed'); }
+        }
 
-  try {
-    const r = await fetch('/api/upload', { method: 'POST', body: fd });
-    if (!r.ok) throw new Error(`Server error ${r.status}`);
-    const d = await r.json();
-    showProgress(false);
-    setSourceLabel(file.name);
-    startStream();
-    setStatus(`✅ Analyzing: ${file.name} — Detection running with YOLOv8`);
-    showToast(`🎬 Analyzing: ${file.name}`);
-  } catch(e) {
-    showProgress(false);
-    setStatus(`❌ Upload failed: ${e.message}`);
-    showToast('❌ Upload failed — try again');
-  }
-}
+        async function switchToDemo() {
+            await fetch('/api/source/demo', { method: 'POST' });
+            setSourceLabel('DEMO'); startStream();
+            setStatus('🎭 Demo simulation active (synthetic scene)');
+        }
 
-// ── Source switching ──────────────────────────────────────────────────────────
-async function switchToWebcam() {
-  setStatus('Switching to webcam…');
-  showProgress(true);
-  try {
-    await fetch('/api/source/webcam', { method: 'POST' });
-    setSourceLabel('WEBCAM');
-    startStream();
-    setStatus('📷 Webcam — Detection running with YOLOv8');
-    showToast('📷 Switched to webcam');
-  } catch(e) { setStatus('❌ Could not access webcam'); }
-  showProgress(false);
-}
+        async function switchToWebcam() {
+            await fetch('/api/source/webcam', { method: 'POST' });
+            setSourceLabel('WEBCAM'); startStream();
+        }
 
-async function switchToDemo() {
-  await fetch('/api/source/demo', { method: 'POST' });
-  setSourceLabel('DEMO');
-  startStream();
-  setStatus('🎭 Demo simulation active (synthetic scene)');
-  showToast('🎭 Demo mode active');
-}
+        function startStream() {
+            document.getElementById('upload-overlay').style.display = 'none';
+            const img = document.getElementById('video-stream');
+            img.style.display = 'block';
+            img.src = '/video_feed?t=' + Date.now();
+            document.getElementById('cam-badge').style.display = 'flex';
+            isRunning = true; updateLiveIndicator(true);
+        }
+        function updateLiveIndicator(running) {
+            document.getElementById('live-dot').className = running ? 'dot green' : 'dot grey';
+            document.getElementById('live-label').textContent = running ? 'Live' : 'Waiting for video';
+        }
+        function setSourceLabel(text) { document.getElementById('current-source').textContent = text; }
+        function setStatus(text) { document.getElementById('status-line').textContent = text; }
+        function showProgress(v) { document.getElementById('progress-bar').classList.toggle('visible', v); }
+        function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
-// ── Stream control ────────────────────────────────────────────────────────────
-function startStream() {
-  const overlay = document.getElementById('upload-overlay');
-  const streamImg = document.getElementById('video-stream');
-  const badge = document.getElementById('cam-badge');
+        // ── WS & Stats ──
+        function connectWS() {
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${proto}//${location.host}/ws`);
+            ws.onopen = () => document.getElementById('conn-status').innerHTML = '<div class="dot green"></div> Connected';
+            ws.onclose = () => {
+                document.getElementById('conn-status').innerHTML = '<div class="dot red"></div> Disconnected';
+                setTimeout(connectWS, 3000);
+            };
+            ws.onmessage = (e) => {
+                const msg = JSON.parse(e.data);
+                if (msg.type === 'alert') addAlert(msg.data);
+                else updateStats(msg);
+            };
+        }
+        function updateStats({ fps, active_persons, total_alerts, frame_count }) {
+            if (fps !== undefined) { document.getElementById('h-fps').textContent = fps; document.getElementById('stat-fps').textContent = fps; }
+            if (active_persons !== undefined) { document.getElementById('h-persons').textContent = active_persons; document.getElementById('stat-persons').textContent = active_persons; }
+            if (total_alerts !== undefined) { document.getElementById('h-alerts').textContent = total_alerts; document.getElementById('stat-alerts').textContent = total_alerts; }
+            if (frame_count !== undefined) document.getElementById('stat-frames').textContent = frame_count;
+        }
+        setInterval(async () => {
+            try { const r = await fetch('/api/stats'); updateStats(await r.json()); } catch { }
+        }, 2000);
 
-  overlay.style.display = 'none';
-  streamImg.style.display = 'block';
-  badge.style.display = 'flex';
+        // ── Alerts ──
+        function addAlert(alert, silent = false) {
+            alertCount++;
+            document.getElementById('alert-badge').textContent = alertCount;
+            const empty = document.getElementById('empty-alerts'); if (empty) empty.remove();
 
-  // Reload the MJPEG stream
-  streamImg.src = '/video_feed?t=' + Date.now();
-  isRunning = true;
-  updateLiveIndicator(true);
-
-  // Handle stream errors — reload after 2s
-  streamImg.onerror = () => {
-    if (isRunning) setTimeout(() => { streamImg.src = '/video_feed?t=' + Date.now(); }, 2000);
-  };
-}
-
-function stopStream() {
-  const streamImg = document.getElementById('video-stream');
-  streamImg.src = '';
-  streamImg.style.display = 'none';
-  document.getElementById('upload-overlay').style.display = 'flex';
-  document.getElementById('cam-badge').style.display = 'none';
-  isRunning = false;
-  updateLiveIndicator(false);
-}
-
-function updateLiveIndicator(running) {
-  const dot = document.getElementById('live-dot');
-  const label = document.getElementById('live-label');
-  if (running) {
-    dot.className = 'dot green';
-    label.textContent = 'Live';
-  } else {
-    dot.className = 'dot grey';
-    label.textContent = 'Waiting for video';
-  }
-}
-
-// ── WebSocket ─────────────────────────────────────────────────────────────────
-function connectWS() {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}/ws`);
-
-  ws.onopen = () => {
-    document.getElementById('conn-status').innerHTML = '<div class="dot green"></div> Connected';
-  };
-  ws.onclose = () => {
-    document.getElementById('conn-status').innerHTML = '<div class="dot red"></div> Disconnected';
-    setTimeout(connectWS, 3000);
-  };
-  ws.onmessage = (e) => {
-    const msg = JSON.parse(e.data);
-    if (msg.type === 'alert') addAlert(msg.data);
-    else if (msg.type === 'stats' || msg.type === 'connected') updateStats(msg);
-  };
-}
-
-// ── Stats ─────────────────────────────────────────────────────────────────────
-function updateStats({ fps, active_persons, total_alerts, frame_count, source, running }) {
-  if (fps !== undefined) {
-    document.getElementById('h-fps').textContent     = fps || '—';
-    document.getElementById('stat-fps').textContent  = fps || '—';
-  }
-  if (active_persons !== undefined) {
-    document.getElementById('h-persons').textContent    = active_persons;
-    document.getElementById('stat-persons').textContent = active_persons;
-  }
-  if (total_alerts !== undefined) {
-    document.getElementById('h-alerts').textContent    = total_alerts;
-    document.getElementById('stat-alerts').textContent = total_alerts;
-  }
-  if (frame_count !== undefined) {
-    document.getElementById('stat-frames').textContent = frame_count.toLocaleString();
-  }
-}
-
-async function pollStats() {
-  try {
-    const r = await fetch('/api/stats');
-    const d = await r.json();
-    updateStats(d);
-  } catch {}
-}
-setInterval(pollStats, 2000);
-
-// ── Alerts ─────────────────────────────────────────────────────────────────────
-function confColor(c) {
-  if (c > 0.75) return '#f7584f';
-  if (c > 0.5)  return '#f0a940';
-  return '#38d97b';
-}
-
-function addAlert(alert, silent = false) {
-  alertCount++;
-  document.getElementById('alert-badge').textContent = alertCount;
-  document.getElementById('last-alert-time').textContent = alert.time_ago || 'Just now';
-
-  const empty = document.getElementById('empty-state');
-  if (empty) empty.remove();
-
-  const list = document.getElementById('alerts-list');
-  const card = document.createElement('div');
-  card.className = 'alert-card';
-
-  const confPct = Math.round((alert.confidence || 0) * 100);
-  const color = confColor(alert.confidence || 0);
-
-  card.innerHTML = `
-    <div class="alert-card-header">
-      <span class="alert-person">⚠ Person #${alert.person_id}</span>
-      <span class="alert-time">${alert.time_ago || 'Just now'}</span>
-    </div>
+            const list = document.getElementById('alerts-list');
+            const card = document.createElement('div');
+            card.className = 'alert-card';
+            card.innerHTML = `
+    <div class="alert-card-header"><span class="alert-person">⚠ Person #${alert.person_id}</span><span class="alert-time">${alert.time_ago || 'Just now'}</span></div>
     <div class="alert-desc">${alert.description}</div>
-    <div class="alert-meta">
-      <span class="cam-tag">${alert.camera_id}</span>
-      <div class="conf-bar"><div class="conf-fill" style="width:${confPct}%;background:${color}"></div></div>
-      <span class="conf-label">${confPct}%</span>
-    </div>
-    ${alert.frame_b64 ? `<div class="alert-snapshot"><img src="data:image/jpeg;base64,${alert.frame_b64}" alt="snapshot" /></div>` : ''}
+    <div class="alert-meta"><span class="cam-tag">${alert.camera_id}</span><div class="conf-bar"><div class="conf-fill" style="width:${Math.round(alert.confidence * 100)}%;background:var(--red)"></div></div></div>
   `;
-  card.onclick = () => showAlertDetail(alert);
-  list.prepend(card);
+            card.onclick = () => showAlertDetail(alert);
+            list.prepend(card);
 
-  // Trim DOM
-  const cards = list.querySelectorAll('.alert-card');
-  if (cards.length > 60) cards[cards.length - 1].remove();
+            if (!silent) {
+                showAlertBanner(alert.description);
+                playPing();
+                const flash = document.getElementById('screen-flash');
+                flash.classList.remove('flash-anim');
+                void flash.offsetWidth;
+                flash.classList.add('flash-anim');
+            }
+        }
+        function showAlertBanner(text) {
+            const w = document.getElementById('cam-wrapper'), b = document.getElementById('alert-banner');
+            document.getElementById('alert-banner-text').textContent = text;
+            w.classList.add('alert-active'); b.classList.add('visible');
+            clearTimeout(alertBannerTimeout);
+            alertBannerTimeout = setTimeout(() => { w.classList.remove('alert-active'); b.classList.remove('visible'); }, 5000);
+        }
+        function showAlertDetail(alert) {
+            let html = `<p><strong>Person #${alert.person_id}</strong> @ ${alert.camera_id}</p><p>${alert.description}</p>`;
+            if (alert.frame_b64) html += `<img class="modal-img" src="data:image/jpeg;base64,${alert.frame_b64}" />`;
+            document.getElementById('detail-body').innerHTML = html;
+            document.getElementById('detail-modal').classList.add('open');
+        }
 
-  if (!silent) {
-    showAlertBanner(alert.description || 'Suspicious behavior detected');
-    showToast(`⚠️ Person #${alert.person_id} flagged`, alert.camera_id);
-  }
-}
+        // ── Recordings ──
+        async function fetchRecordings() {
+            try {
+                const r = await fetch('/api/recordings');
+                const d = await r.json();
+                const list = document.getElementById('recordings-list');
+                if (d.recordings.length === 0) return;
+                list.innerHTML = '';
+                d.recordings.forEach(rec => {
+                    const card = document.createElement('div');
+                    card.className = 'rec-card';
+                    const m = Math.floor(rec.duration_s / 60), s = rec.duration_s % 60;
+                    card.innerHTML = `
+        <div class="rec-icon">📼</div>
+        <div class="rec-info">
+          <div class="rec-name">${rec.filename}</div>
+          <div class="rec-meta"><span>${rec.created}</span><span>${m}:${s.toString().padStart(2, '0')}</span><span>${rec.size_mb} MB</span></div>
+        </div>
+      `;
+                    card.onclick = () => openReplay(rec.filename);
+                    list.appendChild(card);
+                });
+            } catch (e) { }
+        }
+        function openReplay(filename) {
+            document.getElementById('replay-title').textContent = filename;
+            const v = document.getElementById('replay-video');
+            v.src = '/recordings/' + filename;
+            document.getElementById('replay-modal').classList.add('open');
+        }
 
-function showAlertBanner(text) {
-  const wrapper = document.getElementById('cam-wrapper');
-  const banner  = document.getElementById('alert-banner');
-  document.getElementById('alert-banner-text').textContent = text;
-  wrapper.classList.add('alert-active');
-  banner.classList.add('visible');
-  clearTimeout(alertBannerTimeout);
-  alertBannerTimeout = setTimeout(() => {
-    wrapper.classList.remove('alert-active');
-    banner.classList.remove('visible');
-  }, 5000);
-}
-
-function showAlertDetail(alert) {
-  const confPct = Math.round((alert.confidence || 0) * 100);
-  let html = `
-    <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:12px">
-      <tr><td style="color:var(--text-3);padding:4px 0;width:110px">Person ID</td><td style="font-family:var(--mono);color:var(--red)">#${alert.person_id}</td></tr>
-      <tr><td style="color:var(--text-3);padding:4px 0">Camera</td><td style="font-family:var(--mono)">${alert.camera_id}</td></tr>
-      <tr><td style="color:var(--text-3);padding:4px 0">Time</td><td>${alert.timestamp_str || alert.time_ago}</td></tr>
-      <tr><td style="color:var(--text-3);padding:4px 0">Confidence</td><td style="font-family:var(--mono)">${confPct}%</td></tr>
-      <tr><td style="color:var(--text-3);padding:4px 0">Description</td><td>${alert.description}</td></tr>
-    </table>
-  `;
-  if (alert.frame_b64) {
-    html += `<img class="modal-img" src="data:image/jpeg;base64,${alert.frame_b64}" alt="snapshot" />`;
-  }
-  document.getElementById('detail-body').innerHTML = html;
-  document.getElementById('detail-modal').classList.add('open');
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-function setSourceLabel(text) {
-  document.getElementById('current-source').textContent = text;
-}
-
-function setStatus(text) {
-  document.getElementById('status-line').textContent = text;
-}
-
-function showProgress(visible) {
-  document.getElementById('progress-bar').classList.toggle('visible', visible);
-}
-
-function closeModal(id) {
-  document.getElementById(id).classList.remove('open');
-}
-document.querySelectorAll('.modal-overlay').forEach(m => {
-  m.addEventListener('click', e => { if (e.target === m) m.classList.remove('open'); });
-});
-
-function clearAlerts() {
-  alertCount = 0;
-  document.getElementById('alert-badge').textContent = '0';
-  document.getElementById('last-alert-time').textContent = 'No alerts yet';
-  const list = document.getElementById('alerts-list');
-  list.innerHTML = `<div class="empty-state" id="empty-state">
-    <div class="icon">🔍</div>
-    <div>Monitoring for suspicious activity…</div>
-    <div style="font-size:11px;margin-top:4px;">Alerts will appear here when detected</div>
-  </div>`;
-}
-
-function showToast(message, sub = '') {
-  const toast = document.createElement('div');
-  toast.className = 'toast' + (message.startsWith('⚠') ? ' alert-toast' : '');
-  toast.style.bottom = `${24 + toasts.length * 70}px`;
-  toast.innerHTML = `<span>${message}</span>${sub ? `<span style="color:var(--text-3);font-size:11px">${sub}</span>` : ''}`;
-  document.body.appendChild(toast);
-  toasts.push(toast);
-  setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(8px)';
-    toast.style.transition = 'all 0.3s';
-    setTimeout(() => { toast.remove(); toasts = toasts.filter(t => t !== toast); }, 300);
-  }, 4000);
-}
-
-// ── Load existing alerts ──────────────────────────────────────────────────────
-async function loadAlerts() {
-  try {
-    const r = await fetch('/api/alerts');
-    const d = await r.json();
-    if (d.alerts.length > 0) {
-      d.alerts.forEach(a => addAlert(a, true));
-    }
-    // If a source was already running (e.g. previous upload), restore stream
-    const stats = await fetch('/api/stats').then(r => r.json());
-    if (stats.running) {
-      setSourceLabel(stats.source || 'LIVE');
-      startStream();
-      setStatus(`✅ Detection running — ${stats.source || 'source active'}`);
-    }
-  } catch {}
-}
-
-// ── Init ──────────────────────────────────────────────────────────────────────
-connectWS();
-loadAlerts();
+        // ── Init ──
+        connectWS();
+        fetch('/api/alerts').then(r => r.json()).then(d => { if (d.alerts) d.alerts.forEach(a => addAlert(a, true)); });
+        fetch('/api/stats').then(r => r.json()).then(d => {
+            if (d.running) { setSourceLabel(d.source || 'LIVE'); startStream(); setStatus('✅ Detection running'); }
+        });
     </script>
 </body>
 

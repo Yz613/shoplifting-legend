@@ -1,259 +1,324 @@
 """
-FastAPI server — MJPEG video stream, WebSocket alerts, REST API.
-
-Endpoints:
-  GET  /                 → serves dashboard HTML
-  GET  /video_feed       → MJPEG stream with bounding-box overlays
-  GET  /api/alerts       → JSON list of recent alerts
-  GET  /api/stats        → JSON stats (fps, persons, total_alerts)
-  POST /api/source/webcam → switch to webcam
-  POST /api/source/demo   → switch to demo mode
-  POST /api/upload        → upload video file for analysis
-  WS   /ws               → WebSocket push for real-time alerts
+FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, and Google Auth.
 """
 
 import asyncio
+import os
 import threading
 import time
-import os
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
+from authlib.integrations.starlette_client import OAuth
+from dotenv import load_dotenv
 
 from alert_manager import AlertManager
 from detector import Detector
 
-# ─── App setup ───────────────────────────────────────────────────────────────
-app = FastAPI(title="Shoplifting Detector API")
+load_dotenv()
+
+# ── App ───────────────────────────────────────────────────────────────────────
+app = FastAPI(title="ShopliftGuard API")
+
+app.add_middleware(SessionMiddleware, secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"))
+
+oauth = OAuth()
+oauth.register(
+    name='google',
+    server_metadata_url='https://accounts.google.com/.well-known/openid-configuration',
+    client_id=os.environ.get("GOOGLE_CLIENT_ID"),
+    client_secret=os.environ.get("GOOGLE_CLIENT_SECRET"),
+    client_kwargs={
+        'scope': 'openid email profile'
+    }
+)
 
 alert_manager = AlertManager()
-detector: Optional[Detector] = None
+detector:        Optional[Detector]       = None
 detector_thread: Optional[threading.Thread] = None
 current_source_label: str = "WAITING"
 
-# WebSocket connections pool
 ws_clients: list[WebSocket] = []
 
-FRONTEND_DIR = Path(__file__).parent.parent / "frontend"
-UPLOADS_DIR  = Path(__file__).parent / "uploads"
+FRONTEND_DIR   = Path(__file__).parent.parent / "frontend"
+UPLOADS_DIR    = Path(__file__).parent / "uploads"
+RECORDINGS_DIR = Path(__file__).parent / "recordings"
 UPLOADS_DIR.mkdir(exist_ok=True)
+RECORDINGS_DIR.mkdir(exist_ok=True)
 
-# ─── WebSocket broadcast ──────────────────────────────────────────────────────
-async def broadcast_alert(alert_dict: dict):
+# ── Auth Dependency ───────────────────────────────────────────────────────────
+def get_user(request: Request):
+    user = request.session.get('user')
+    return user
+
+def require_auth(request: Request):
+    user = get_user(request)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    return user
+
+# ── Auth Endpoints ────────────────────────────────────────────────────────────
+@app.get("/login")
+async def login(request: Request):
+    # Hardcode localhost so it perfectly matches the Google Console whitelist
+    redirect_uri = "http://localhost:8000/auth"
+    return await oauth.google.authorize_redirect(request, redirect_uri)
+
+@app.get("/auth")
+async def auth(request: Request):
+    # Spoof the host header so authlib validates the internal request against localhost
+    headers = dict(request.scope.get("headers", []))
+    headers[b"host"] = b"localhost:8000"
+    request.scope["headers"] = [(k, v) for k, v in headers.items()]
+    
+    try:
+        token = await oauth.google.authorize_access_token(request)
+        user = token.get('userinfo')
+        if user:
+            request.session['user'] = dict(user)
+    except Exception as e:
+        print("Auth error:", e)
+    return RedirectResponse(url='/')
+
+@app.get("/logout")
+async def logout(request: Request):
+    request.session.pop('user', None)
+    return RedirectResponse(url='/')
+
+
+# ── WebSocket broadcast ───────────────────────────────────────────────────────
+async def broadcast(msg: dict):
     dead = []
     for ws in ws_clients:
         try:
-            await ws.send_json({"type": "alert", "data": alert_dict})
+            await ws.send_json(msg)
         except Exception:
             dead.append(ws)
     for d in dead:
         if d in ws_clients:
             ws_clients.remove(d)
 
-alert_manager.register_callback(broadcast_alert)
+alert_manager.register_callback(
+    lambda a: _schedule_broadcast({"type": "alert", "data": a})
+)
 
-# ─── Detector lifecycle ───────────────────────────────────────────────────────
+def _schedule_broadcast(msg: dict):
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            loop.create_task(broadcast(msg))
+    except Exception:
+        pass
+
+# ── Waiting frame ─────────────────────────────────────────────────────────────
+def _waiting_jpeg(text="Upload a video to begin", sub="") -> bytes:
+    frame = np.zeros((480, 854, 3), dtype=np.uint8)
+    frame[:] = (18, 20, 28)
+    for x in range(0, 854, 60):
+        cv2.line(frame, (x, 0), (x, 480), (27, 30, 42), 1)
+    for y in range(0, 480, 60):
+        cv2.line(frame, (0, y), (854, y), (27, 30, 42), 1)
+    cx, cy = 427, 200
+    cv2.circle(frame, (cx, cy), 54, (38, 48, 78), -1)
+    cv2.circle(frame, (cx, cy), 54, (68, 88, 138), 2)
+    ts = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.75, 2)[0]
+    cv2.putText(frame, text, (cx - ts[0]//2, cy+80), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (175,185,215), 2)
+    if sub:
+        ss = cv2.getTextSize(sub, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)[0]
+        cv2.putText(frame, sub, (cx - ss[0]//2, cy+108), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (85,95,125), 1)
+    cv2.putText(frame, "ShopliftGuard AI", (20, 465), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (52,60,85), 1)
+    _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return bytes(buf)
+
+# ── Detector lifecycle ────────────────────────────────────────────────────────
 def _run_detector(source, use_demo: bool):
-    global detector
     try:
         for _ in detector.process_source(source):
             if not detector._running:
                 break
     except Exception as e:
-        print(f"[Detector thread] Error: {e}")
+        print(f"[Detector thread] {e}")
 
-def start_detector(source=None, use_demo: bool = False):
-    """
-    Start the detector.
-    - use_demo=True: synthetic scene, no real video needed
-    - use_demo=False + source=path: run YOLOv8 on a real video/webcam
-    """
+def start_detector(source=None, use_demo: bool = False, filename: str = ""):
     global detector, detector_thread, current_source_label
 
-    # Stop existing detector
     if detector:
         detector.stop()
     if detector_thread and detector_thread.is_alive():
         detector_thread.join(timeout=4)
 
+    # Build recording path for real video sources
+    rec_path = None
+    if not use_demo and source is not None:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base = Path(filename).stem if filename else "recording"
+        rec_path = str(RECORDINGS_DIR / f"{base}_{ts}.mp4")
+
     detector = Detector(
         alert_manager=alert_manager,
         camera_id=f"CAM-{int(time.time()) % 1000:03d}",
         use_demo_mode=use_demo,
+        recording_path=rec_path,
     )
 
-    # In demo mode we still pass source=0 but process_source will route to demo loop
     src = source if source is not None else 0
-
-    detector_thread = threading.Thread(
-        target=_run_detector, args=(src, use_demo), daemon=True
-    )
+    detector_thread = threading.Thread(target=_run_detector, args=(src, use_demo), daemon=True)
     detector_thread.start()
-    print(f"[Server] Detector started — demo={use_demo}  source={src}")
+    print(f"[Server] Detector started — demo={use_demo}  source={src}  rec={rec_path}")
 
-
-# ─── Static-like MJPEG placeholder ───────────────────────────────────────────
-def _make_waiting_frame(message: str = "Upload a video to begin", sub: str = "") -> bytes:
-    frame = np.zeros((480, 854, 3), dtype=np.uint8)
-    frame[:] = (18, 20, 28)
-
-    # Grid lines for visual interest
-    for x in range(0, 854, 60):
-        cv2.line(frame, (x, 0), (x, 480), (28, 32, 44), 1)
-    for y in range(0, 480, 60):
-        cv2.line(frame, (0, y), (854, y), (28, 32, 44), 1)
-
-    # Center icon area
-    cx, cy = 427, 200
-    cv2.circle(frame, (cx, cy), 55, (40, 50, 80), -1)
-    cv2.circle(frame, (cx, cy), 55, (70, 90, 140), 2)
-    # Camera icon lines
-    cv2.rectangle(frame, (cx - 22, cy - 14), (cx + 22, cy + 14), (100, 130, 200), 2)
-    cv2.circle(frame, (cx, cy), 8, (100, 130, 200), 2)
-    cv2.circle(frame, (cx + 18, cy - 14), 5, (100, 130, 200), -1)
-
-    # Main message
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    text_size = cv2.getTextSize(message, font, 0.75, 2)[0]
-    tx = cx - text_size[0] // 2
-    cv2.putText(frame, message, (tx, cy + 80), font, 0.75, (180, 190, 220), 2)
-
-    if sub:
-        sub_size = cv2.getTextSize(sub, font, 0.45, 1)[0]
-        sx = cx - sub_size[0] // 2
-        cv2.putText(frame, sub, (sx, cy + 110), font, 0.45, (90, 100, 130), 1)
-
-    # Bottom label
-    cv2.putText(frame, "RetailGuard AI  |  Shoplifting Detection",
-                (20, 465), font, 0.38, (55, 65, 90), 1)
-
-    _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return bytes(buf)
-
-
-# ─── Startup — just show the waiting screen, no auto-start ───────────────────
+# ── Startup ───────────────────────────────────────────────────────────────────
 @app.on_event("startup")
 async def startup():
     print("[Server] Ready — waiting for video source.")
-    print("[Server] Upload a video file or click 'Demo Mode' in the dashboard.")
 
-
-# ─── Routes ───────────────────────────────────────────────────────────────────
-
+# ── Dashboard ─────────────────────────────────────────────────────────────────
 @app.get("/", response_class=HTMLResponse)
-async def index():
-    html_path = FRONTEND_DIR / "index.html"
-    if html_path.exists():
-        return HTMLResponse(content=html_path.read_text())
-    return HTMLResponse("<h1>Frontend not found</h1>", status_code=404)
+async def index(request: Request):
+    user = get_user(request)
+    if not user:
+        return RedirectResponse(url='/login')
+    
+    p = FRONTEND_DIR / "index.html"
+    if p.exists():
+        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>")
+        return HTMLResponse(html_content)
+    return HTMLResponse("<h1>Not found</h1>", 404)
 
-
-def _mjpeg_generator():
-    """Yields MJPEG frames from the detector."""
+# ── MJPEG stream ──────────────────────────────────────────────────────────────
+def _mjpeg_gen():
     boundary = b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
     while True:
         if detector is None or not detector._running:
-            jpeg = _make_waiting_frame(
-                "Upload a video to begin",
-                "Use the '📂 Upload Video' button above"
-            )
+            jpeg = _waiting_jpeg("Upload a video to begin", "Use '📂 Upload Video' above")
         else:
-            jpeg = detector.get_annotated_frame_jpeg()
-            if jpeg is None:
-                jpeg = _make_waiting_frame("Initializing detector...")
-
+            jpeg = detector.get_annotated_frame_jpeg() or _waiting_jpeg("Initializing…")
         yield boundary + jpeg + b"\r\n"
-        time.sleep(1 / 25)  # ~25 fps
-
+        time.sleep(1 / 25)
 
 @app.get("/video_feed")
-async def video_feed():
+async def video_feed(request: Request):
+    user = get_user(request)
+    if not user:
+        return RedirectResponse(url='/login')
     return StreamingResponse(
-        _mjpeg_generator(),
+        _mjpeg_gen(),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={"Cache-Control": "no-cache"},
     )
 
-
+# ── Alerts + Stats ────────────────────────────────────────────────────────────
 @app.get("/api/alerts")
-async def get_alerts(limit: int = 50):
-    return JSONResponse({
-        "alerts": alert_manager.get_recent(limit),
-        "total": alert_manager.total_count
-    })
-
+async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
+    return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
 
 @app.get("/api/stats")
-async def get_stats():
+async def get_stats(user: dict = Depends(require_auth)):
     d = detector
-    running = d is not None and d._running
     return JSONResponse({
-        "fps": d.fps_display if d else 0,
+        "fps":            d.fps_display if d else 0,
         "active_persons": d.active_persons if d else 0,
-        "total_alerts": alert_manager.total_count,
-        "frame_count": d.frame_count if d else 0,
-        "source": current_source_label,
-        "running": running,
+        "total_alerts":   alert_manager.total_count,
+        "frame_count":    d.frame_count if d else 0,
+        "source":         current_source_label,
+        "running":        bool(d and d._running),
     })
 
-
+# ── Source switching ───────────────────────────────────────────────────────────
 @app.post("/api/source/webcam")
-async def use_webcam():
+async def use_webcam(user: dict = Depends(require_auth)):
     global current_source_label
     current_source_label = "WEBCAM"
-    start_detector(source=0, use_demo=False)
-    return {"status": "ok", "source": "webcam"}
-
+    start_detector(source=0, use_demo=False, filename="webcam")
+    return {"status": "ok"}
 
 @app.post("/api/source/demo")
-async def use_demo():
+async def use_demo(user: dict = Depends(require_auth)):
     global current_source_label
     current_source_label = "DEMO"
     start_detector(use_demo=True)
-    return {"status": "ok", "source": "demo"}
-
+    return {"status": "ok"}
 
 @app.post("/api/upload")
-async def upload_video(file: UploadFile = File(...)):
+async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth)):
     global current_source_label
     save_path = UPLOADS_DIR / file.filename
-    content = await file.read()
-    save_path.write_bytes(content)
+    save_path.write_bytes(await file.read())
     current_source_label = file.filename
-    # IMPORTANT: use_demo=False so real YOLOv8 runs on the actual video
-    start_detector(source=str(save_path), use_demo=False)
-    return {"status": "ok", "source": str(save_path), "filename": file.filename}
+    start_detector(source=str(save_path), use_demo=False, filename=file.filename)
+    return {"status": "ok", "filename": file.filename}
 
+# ── Recordings ────────────────────────────────────────────────────────────────
+@app.get("/api/recordings")
+async def list_recordings(user: dict = Depends(require_auth)):
+    recs = []
+    for f in sorted(RECORDINGS_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True):
+        stat = f.stat()
+        # Try to get duration via OpenCV
+        duration = 0
+        try:
+            cap = cv2.VideoCapture(str(f))
+            fps = cap.get(cv2.CAP_PROP_FPS) or 25
+            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+            duration = int(frames / fps)
+            cap.release()
+        except Exception:
+            pass
 
+        recs.append({
+            "filename":   f.name,
+            "size_mb":    round(stat.st_size / 1_048_576, 1),
+            "created":    datetime.fromtimestamp(stat.st_mtime).strftime("%b %d, %H:%M"),
+            "duration_s": duration,
+        })
+    return JSONResponse({"recordings": recs})
+
+@app.get("/recordings/{filename}")
+async def serve_recording(filename: str, user: dict = Depends(require_auth)):
+    path = RECORDINGS_DIR / filename
+    if not path.exists():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(str(path), media_type="video/mp4", headers={
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-cache",
+    })
+
+# ── WebSocket ──────────────────────────────────────────────────────────────────
 @app.websocket("/ws")
-async def websocket_endpoint(ws: WebSocket):
+async def ws_endpoint(ws: WebSocket):
+    # Depending on the client, WebSocket headers might not pass cookies easily,
+    # but browser JS does pass cookies! So we can check session here too.
+    user = ws.session.get('user')
+    if not user:
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+        
     await ws.accept()
     ws_clients.append(ws)
     d = detector
-    await ws.send_json({
-        "type": "connected",
-        "stats": {
-            "fps": d.fps_display if d else 0,
-            "active_persons": d.active_persons if d else 0,
-            "total_alerts": alert_manager.total_count,
-        }
-    })
-
+    await ws.send_json({"type": "connected", "stats": {
+        "fps": d.fps_display if d else 0,
+        "active_persons": d.active_persons if d else 0,
+        "total_alerts":   alert_manager.total_count,
+    }})
     try:
         while True:
-            await asyncio.sleep(2)
+            await asyncio.sleep(1.5)
             d = detector
             await ws.send_json({
-                "type": "stats",
-                "fps": d.fps_display if d else 0,
+                "type":           "stats",
+                "fps":            d.fps_display if d else 0,
                 "active_persons": d.active_persons if d else 0,
-                "total_alerts": alert_manager.total_count,
-                "source": current_source_label,
+                "total_alerts":   alert_manager.total_count,
+                "frame_count":    d.frame_count if d else 0,
+                "source":         current_source_label,
+                "running":        bool(d and d._running),
             })
     except WebSocketDisconnect:
         pass
@@ -261,14 +326,8 @@ async def websocket_endpoint(ws: WebSocket):
         if ws in ws_clients:
             ws_clients.remove(ws)
 
-
-# ─── Entry point ─────────────────────────────────────────────────────────────
+# ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(
-        "app:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=False,
-        log_level="info",
-    )
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False, log_level="info")

@@ -1,18 +1,13 @@
 """
-Detector — YOLOv8-based person/bag/hand detection with ByteTrack tracking
-and heuristic suspicious-action recognition.
-
-Suspicious action heuristic:
-  - Track each person across frames
-  - Estimate hand region (lower half of torso bounding box)
-  - Estimate bag region (detected bag bbox)
-  - When IoU(hand_region, bag_region) > threshold for N consecutive frames
-    → flag as suspicious (concealment behavior)
+Detector — YOLOv8 person/bag/hand detection + BoTSORT tracking
++ hand-concealment suspicious action recognition
++ flashing hand highlight + video recording output
 """
 
 import time
 import threading
 from collections import defaultdict, deque
+from pathlib import Path
 from typing import Optional, Generator
 import cv2
 import numpy as np
@@ -25,208 +20,145 @@ except ImportError:
 
 from alert_manager import AlertManager
 
-
-# ─── YOLO class IDs (COCO) ─────────────────────────────────────────────────
+# ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS = 0
-BAG_CLASSES = {24, 26, 28}  # handbag, backpack, suitcase
-# ────────────────────────────────────────────────────────────────────────────
+BAG_CLASSES   = {24, 26, 28}   # handbag, backpack, suitcase
 
-SUSPICIOUS_FRAMES_THRESHOLD = 12   # consecutive frames before alert
-SUSPICIOUS_IOU_THRESHOLD = 0.08   # IoU between hand region and bag
+# ── Tuning ────────────────────────────────────────────────────────────────────
+SUSPICIOUS_FRAMES_THRESHOLD = 10    # frames before alert
+SUSPICIOUS_IOU_THRESHOLD    = 0.07  # hand/bag IoU
+FLASH_PERIOD                = 5     # frames per flash cycle
 
 
-def _iou(boxA, boxB) -> float:
-    """Intersection over Union of two [x1,y1,x2,y2] boxes."""
-    xA = max(boxA[0], boxB[0])
-    yA = max(boxA[1], boxB[1])
-    xB = min(boxA[2], boxB[2])
-    yB = min(boxA[3], boxB[3])
+# ── Geometry helpers ──────────────────────────────────────────────────────────
+def _iou(a, b) -> float:
+    xA, yA = max(a[0], b[0]), max(a[1], b[1])
+    xB, yB = min(a[2], b[2]), min(a[3], b[3])
     inter = max(0, xB - xA) * max(0, yB - yA)
     if inter == 0:
         return 0.0
-    areaA = (boxA[2] - boxA[0]) * (boxA[3] - boxA[1])
-    areaB = (boxB[2] - boxB[0]) * (boxB[3] - boxB[1])
-    return inter / float(areaA + areaB - inter)
+    areaA = (a[2] - a[0]) * (a[3] - a[1])
+    areaB = (b[2] - b[0]) * (b[3] - b[1])
+    return inter / float(areaA + areaB - inter + 1e-6)
 
 
-def _hand_region(person_box):
-    """Approximate the hand region as the bottom-40% of the person bbox."""
-    x1, y1, x2, y2 = person_box
-    h = y2 - y1
-    w = x2 - x1
-    # hands are in the lower middle portion
-    hx1 = x1 + w * 0.15
-    hy1 = y1 + h * 0.55
-    hx2 = x2 - w * 0.15
-    hy2 = y2
-    return (hx1, hy1, hx2, hy2)
-
-
-def _expand_box(box, pct: float, frame_shape):
-    """Expand a bounding box by pct% in each direction (clamped to frame)."""
-    x1, y1, x2, y2 = box
-    H, W = frame_shape[:2]
-    dx = (x2 - x1) * pct
-    dy = (y2 - y1) * pct
-    return (
-        max(0, x1 - dx),
-        max(0, y1 - dy),
-        min(W, x2 + dx),
-        min(H, y2 + dy),
-    )
+def _hand_region(pbox):
+    """Bottom-middle 45% of person bbox ≈ hand/arm zone."""
+    x1, y1, x2, y2 = pbox
+    h, w = y2 - y1, x2 - x1
+    return (x1 + w * 0.12, y1 + h * 0.52, x2 - w * 0.12, y2)
 
 
 class Detector:
     def __init__(
         self,
         alert_manager: AlertManager,
-        camera_id: str = "CAM-01",
-        model_size: str = "yolov8n",  # nano for speed; swap to 'yolov8m' for accuracy
+        camera_id:  str = "CAM-01",
+        model_size: str = "yolov8n",
         confidence: float = 0.35,
         use_demo_mode: bool = False,
+        recording_path: Optional[str] = None,  # if set, save annotated MP4 here
     ):
-        self.alert_manager = alert_manager
-        self.camera_id = camera_id
-        self.confidence = confidence
-        self.use_demo_mode = use_demo_mode
+        self.alert_manager  = alert_manager
+        self.camera_id      = camera_id
+        self.confidence     = confidence
+        self.use_demo_mode  = use_demo_mode
+        self.recording_path = recording_path
 
-        # Tracking state
+        # Per-track state
         self._suspicious_counter: dict[int, int] = defaultdict(int)
-        self._alerted_ids: set[int] = set()
-        self._person_colors: dict[int, tuple] = {}
+        self._person_colors:      dict[int, tuple] = {}
+        # hand boxes currently active for suspicious persons {person_id: box}
+        self.active_hand_boxes:   dict[int, tuple] = {}
 
         # Stats
-        self.frame_count = 0
-        self.active_persons: int = 0
-        self.fps_display: float = 0.0
+        self.frame_count    = 0
+        self.active_persons = 0
+        self.fps_display    = 0.0
         self._fps_times: deque = deque(maxlen=30)
 
-        self._lock = threading.Lock()
-        self._running = False
-        self._current_frame: Optional[np.ndarray] = None
+        self._lock           = threading.Lock()
+        self._running        = False
         self._annotated_frame: Optional[np.ndarray] = None
+        self._video_writer:   Optional[cv2.VideoWriter] = None
 
+        # Load model
         if YOLO_AVAILABLE and not use_demo_mode:
-            print(f"[Detector] Loading {model_size}.pt ...")
+            print(f"[Detector] Loading {model_size}.pt …")
             self.model = YOLO(f"{model_size}.pt")
             self.model.fuse()
-            print("[Detector] Model loaded.")
+            print("[Detector] Model ready.")
         else:
             self.model = None
-            if use_demo_mode:
-                print("[Detector] Running in DEMO mode (synthetic detections).")
-            else:
-                print("[Detector] ultralytics not installed – DEMO mode forced.")
+            if not use_demo_mode:
+                print("[Detector] ultralytics missing — demo mode forced.")
                 self.use_demo_mode = True
+            else:
+                print("[Detector] DEMO mode.")
 
-    # ── Public interface ─────────────────────────────────────────────────────
+    # ── Public ────────────────────────────────────────────────────────────────
 
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
             frame = self._annotated_frame
         if frame is None:
             return None
-        _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
         return bytes(buf)
 
+    def get_suspicious_hand_boxes(self) -> dict:
+        """Return current suspicious hand regions {pid: [x1,y1,x2,y2]}."""
+        with self._lock:
+            return dict(self.active_hand_boxes)
+
     def process_source(self, source) -> Generator[np.ndarray, None, None]:
-        """
-        Generator: yields annotated frames from a video source.
-        In demo mode generates synthetic frames without any camera.
-        source: 0 (webcam), path to video file, or RTSP URL.
-        """
         if self.use_demo_mode:
-            yield from self._process_demo_loop()
+            yield from self._demo_loop()
             return
 
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
             raise RuntimeError(f"Cannot open source: {source}")
 
+        # Init recorder
+        if self.recording_path:
+            fps_src = cap.get(cv2.CAP_PROP_FPS) or 25.0
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            self._video_writer = cv2.VideoWriter(
+                self.recording_path, fourcc, fps_src, (w, h)
+            )
+            print(f"[Detector] Recording → {self.recording_path} ({w}×{h} @ {fps_src:.1f}fps)")
+
         self._running = True
         try:
             while self._running:
                 ret, frame = cap.read()
                 if not ret:
-                    # Loop video files
                     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     continue
 
                 annotated = self._process_frame(frame)
-                with self._lock:
-                    self._current_frame = frame
-                    self._annotated_frame = annotated
 
+                if self._video_writer:
+                    self._video_writer.write(annotated)
+
+                with self._lock:
+                    self._annotated_frame = annotated
                 yield annotated
         finally:
             cap.release()
+            if self._video_writer:
+                self._video_writer.release()
+                self._video_writer = None
+                print("[Detector] Recording saved.")
             self._running = False
-
-    def _process_demo_loop(self) -> Generator[np.ndarray, None, None]:
-        """Generate an infinite stream of synthetic store-scene frames."""
-        self._running = True
-        W, H = 960, 540
-        try:
-            while self._running:
-                frame = self._make_store_background(W, H)
-                annotated = self._process_frame(frame)
-                with self._lock:
-                    self._current_frame = frame
-                    self._annotated_frame = annotated
-                yield annotated
-                time.sleep(1 / 25)  # simulate ~25fps
-        finally:
-            self._running = False
-
-    def _make_store_background(self, W: int, H: int) -> np.ndarray:
-        """Create a synthetic store aisle scene as a numpy array."""
-        frame = np.zeros((H, W, 3), dtype=np.uint8)
-        # Floor gradient (warm grey)
-        for y in range(H):
-            v = int(55 + (y / H) * 60)
-            frame[y, :] = (v, v - 5, v - 10)
-
-        # Ceiling (dark)
-        frame[:60, :] = (25, 25, 30)
-
-        # Shelving units (left + right)
-        t = self.frame_count
-        for shelf_x in [60, 140, 220, W - 80, W - 160, W - 240]:
-            for shelf_y in [80, 140, 200, 260]:
-                cv2.rectangle(frame, (shelf_x - 40, shelf_y), (shelf_x + 40, shelf_y + 50), (80, 70, 60), -1)
-                cv2.rectangle(frame, (shelf_x - 40, shelf_y), (shelf_x + 40, shelf_y + 50), (100, 90, 80), 1)
-                # Products (colorful boxes on shelves)
-                colors = [(180, 60, 60), (60, 120, 180), (60, 180, 90), (180, 150, 40)]
-                for i, c in enumerate(colors):
-                    px = shelf_x - 32 + i * 18
-                    cv2.rectangle(frame, (px, shelf_y + 5), (px + 14, shelf_y + 44), c, -1)
-
-        # Overhead lights
-        for lx in [W // 4, W // 2, 3 * W // 4]:
-            pts = np.array([[lx - 20, 60], [lx + 20, 60], [lx + 30, 90], [lx - 30, 90]], np.int32)
-            cv2.fillPoly(frame, [pts], (220, 215, 200))
-            # Light glow
-            overlay = frame.copy()
-            cv2.ellipse(overlay, (lx, 80), (60, 90), 0, 0, 360, (200, 200, 180), -1)
-            cv2.addWeighted(overlay, 0.15, frame, 0.85, 0, frame)
-
-        # CCTV timestamp watermark
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        cv2.putText(frame, f"CAM-01  {ts}", (10, H - 12),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (160, 160, 160), 1)
-        return frame
 
     def stop(self):
         self._running = False
 
-    # ── Internal ─────────────────────────────────────────────────────────────
-
-    def _get_color(self, track_id: int) -> tuple:
-        if track_id not in self._person_colors:
-            rng = np.random.default_rng(track_id * 31337)
-            r, g, b = rng.integers(80, 230, size=3)
-            self._person_colors[track_id] = (int(b), int(g), int(r))
-        return self._person_colors[track_id]
+    # ── Core frame processing ─────────────────────────────────────────────────
 
     def _process_frame(self, frame: np.ndarray) -> np.ndarray:
         t0 = time.time()
@@ -234,20 +166,22 @@ class Detector:
         annotated = frame.copy()
 
         if self.use_demo_mode or self.model is None:
-            self._apply_demo_detections(annotated)
+            self._run_demo_detections(annotated)
         else:
-            self._apply_yolo_detections(frame, annotated)
+            self._run_yolo_detections(frame, annotated)
 
-        # FPS
         self._fps_times.append(time.time() - t0)
         if len(self._fps_times) == self._fps_times.maxlen:
-            self.fps_display = round(1.0 / (sum(self._fps_times) / len(self._fps_times)), 1)
+            self.fps_display = round(
+                1.0 / (sum(self._fps_times) / len(self._fps_times)), 1
+            )
 
-        # HUD overlay
         self._draw_hud(annotated)
         return annotated
 
-    def _apply_yolo_detections(self, frame: np.ndarray, annotated: np.ndarray):
+    # ── YOLOv8 + BoTSORT ──────────────────────────────────────────────────────
+
+    def _run_yolo_detections(self, frame: np.ndarray, annotated: np.ndarray):
         results = self.model.track(
             frame,
             persist=True,
@@ -258,164 +192,225 @@ class Detector:
             verbose=False,
         )
 
-        persons = []   # (track_id, box)
-        bags = []      # box
-
+        persons, bags = [], []
         if results and results[0].boxes is not None:
             boxes = results[0].boxes
             for i, cls_id in enumerate(boxes.cls.tolist()):
                 cls_id = int(cls_id)
-                conf = float(boxes.conf[i])
-                xyxy = boxes.xyxy[i].tolist()
-
-                track_id = None
-                if boxes.id is not None:
-                    track_id = int(boxes.id[i])
-
+                xyxy   = boxes.xyxy[i].tolist()
+                tid    = int(boxes.id[i]) if boxes.id is not None else None
                 if cls_id == PERSON_CLASS:
-                    persons.append((track_id, xyxy, conf))
+                    persons.append((tid, xyxy, float(boxes.conf[i])))
                 elif cls_id in BAG_CLASSES:
                     bags.append(xyxy)
 
         self.active_persons = len(persons)
+        new_hand_boxes: dict[int, tuple] = {}
 
-        # Draw detections and check suspicious behavior
-        for track_id, pbox, conf in persons:
-            color = self._get_color(track_id or 0)
-            is_suspicious = self._check_suspicious(track_id, pbox, bags, annotated.copy())
+        for tid, pbox, conf in persons:
+            color    = self._color(tid or 0)
+            hand_box = _hand_region(pbox)
+            is_susp  = self._evaluate_suspicious(tid, pbox, hand_box, bags, annotated.copy())
 
-            # Draw person bbox
-            x1, y1, x2, y2 = [int(v) for v in pbox]
-            border_color = (0, 0, 220) if is_suspicious else color
+            x1, y1, x2, y2 = map(int, pbox)
+            hx1, hy1, hx2, hy2 = map(int, hand_box)
 
-            if is_suspicious:
-                # Flashing thick border
+            # Person box
+            border = (0, 0, 220) if is_susp else color
+            thickness = 3 if is_susp else 2
+            if is_susp:
                 cv2.rectangle(annotated, (x1-2, y1-2), (x2+2, y2+2), (0, 0, 255), 3)
-            cv2.rectangle(annotated, (x1, y1), (x2, y2), border_color, 2)
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), border, thickness)
 
-            label = f"P-{track_id}" if track_id else "Person"
-            if is_suspicious:
-                label += " ⚠ SUSPICIOUS"
-            cv2.putText(annotated, label, (x1, y1 - 8),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, border_color, 2)
+            label = f"P-{tid}" if tid else "Person"
+            if is_susp:
+                label += "  ⚠ SUSPICIOUS"
+            cv2.putText(annotated, label, (x1, max(y1-8, 12)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
 
-            # Draw hand region (debug visualization)
-            hx1, hy1, hx2, hy2 = [int(v) for v in _hand_region(pbox)]
-            cv2.rectangle(annotated, (hx1, hy1), (hx2, hy2), (255, 200, 0), 1)
+            # Hand region — flashing red when suspicious
+            self._draw_hand_box(annotated, (hx1, hy1, hx2, hy2), is_susp)
 
-        # Draw bag detections
+            if is_susp and tid:
+                new_hand_boxes[tid] = (hx1, hy1, hx2, hy2)
+
+        # Bag boxes
         for bbox in bags:
-            x1, y1, x2, y2 = [int(v) for v in bbox]
-            cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 215, 255), 2)
-            cv2.putText(annotated, "Bag", (x1, y1 - 5),
+            bx1, by1, bx2, by2 = map(int, bbox)
+            cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0, 215, 255), 2)
+            cv2.putText(annotated, "Bag", (bx1, by1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 215, 255), 1)
 
-    def _check_suspicious(self, track_id, person_box, bags: list, frame_snapshot: np.ndarray) -> bool:
-        if track_id is None:
+        with self._lock:
+            self.active_hand_boxes = new_hand_boxes
+
+    # ── Suspicious action evaluator ────────────────────────────────────────────
+
+    def _evaluate_suspicious(self, tid, pbox, hand_box, bags, snap) -> bool:
+        if tid is None:
             return False
-
-        hand_region = _hand_region(person_box)
-
-        # Check overlap of hand region with any detected bag
-        max_iou = 0.0
-        for bag_box in bags:
-            iou = _iou(hand_region, bag_box)
-            max_iou = max(max_iou, iou)
-
+        max_iou = max((_iou(hand_box, b) for b in bags), default=0.0)
         if max_iou >= SUSPICIOUS_IOU_THRESHOLD:
-            self._suspicious_counter[track_id] += 1
+            self._suspicious_counter[tid] += 1
         else:
-            self._suspicious_counter[track_id] = max(0, self._suspicious_counter[track_id] - 1)
+            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 1)
 
-        count = self._suspicious_counter[track_id]
-
+        count = self._suspicious_counter[tid]
         if count >= SUSPICIOUS_FRAMES_THRESHOLD:
-            confidence = min(0.95, 0.5 + count * 0.02)
+            conf = min(0.97, 0.50 + count * 0.015)
             self.alert_manager.try_add_alert(
-                person_id=track_id,
-                confidence=confidence,
+                person_id=tid,
+                confidence=conf,
                 camera_id=self.camera_id,
-                description=f"Person #{track_id} may be concealing merchandise",
-                frame=frame_snapshot,
+                description=f"Person #{tid} detected concealing merchandise",
+                frame=snap,
             )
             return True
-
         return False
 
-    # ── Demo mode (synthetic detections for testing without GPU) ─────────────
+    # ── Hand box drawing (flashing when suspicious) ───────────────────────────
 
-    def _apply_demo_detections(self, annotated: np.ndarray):
+    def _draw_hand_box(self, frame, hbox, suspicious: bool):
+        hx1, hy1, hx2, hy2 = hbox
+        flash_on = (self.frame_count // FLASH_PERIOD) % 2 == 0
+
+        if suspicious:
+            # Thick red flashing box
+            if flash_on:
+                # Filled semi-transparent red overlay
+                overlay = frame.copy()
+                cv2.rectangle(overlay, (hx1, hy1), (hx2, hy2), (0, 0, 255), -1)
+                cv2.addWeighted(overlay, 0.30, frame, 0.70, 0, frame)
+                cv2.rectangle(frame, (hx1-2, hy1-2), (hx2+2, hy2+2), (0, 0, 255), 4)
+            else:
+                cv2.rectangle(frame, (hx1, hy1), (hx2, hy2), (0, 80, 255), 2)
+
+            # Label
+            cv2.putText(frame, "HAND ⚠", (hx1, hy1-6),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+        else:
+            # Subtle cyan box (always drawn for debug transparency)
+            cv2.rectangle(frame, (hx1, hy1), (hx2, hy2), (200, 200, 40), 1)
+
+    # ── Demo loop ─────────────────────────────────────────────────────────────
+
+    def _demo_loop(self):
+        self._running = True
+        W, H = 960, 540
+        try:
+            while self._running:
+                frame    = self._make_store_bg(W, H)
+                annotated = self._process_frame(frame)
+                with self._lock:
+                    self._annotated_frame = annotated
+                yield annotated
+                time.sleep(1 / 25)
+        finally:
+            self._running = False
+
+    def _run_demo_detections(self, annotated: np.ndarray):
         H, W = annotated.shape[:2]
         t = self.frame_count / 30.0
 
-        demo_persons = [
-            {"id": 1, "x": int(W * 0.2 + W * 0.05 * np.sin(t * 0.5)), "y": int(H * 0.3), "w": 80, "h": 200},
-            {"id": 2, "x": int(W * 0.55 + W * 0.04 * np.cos(t * 0.3)), "y": int(H * 0.25), "w": 90, "h": 220},
-            {"id": 3, "x": int(W * 0.78), "y": int(H * 0.35 + H * 0.03 * np.sin(t * 0.7)), "w": 75, "h": 190},
+        persons = [
+            {"id": 1, "x": int(W*.18 + W*.05*np.sin(t*.5)), "y": int(H*.28), "w": 85,  "h": 210},
+            {"id": 2, "x": int(W*.52 + W*.03*np.cos(t*.3)), "y": int(H*.24), "w": 92,  "h": 225},
+            {"id": 3, "x": int(W*.77),                       "y": int(H*.32 + H*.03*np.sin(t*.7)), "w": 78, "h": 195},
         ]
+        p2 = persons[1]
+        bag_box = (p2["x"]+12, p2["y"]+p2["h"]//2, p2["x"]+62, p2["y"]+p2["h"]//2+65)
+        bags = [bag_box]
 
-        # Demo bags near person 2 to trigger alert
-        bags = []
-        p2 = demo_persons[1]
-        bag_x = p2["x"] + 10
-        bag_y = p2["y"] + p2["h"] // 2
-        bags.append((bag_x, bag_y, bag_x + 50, bag_y + 60))
+        self.active_persons = len(persons)
+        new_hand: dict[int, tuple] = {}
 
-        self.active_persons = len(demo_persons)
-
-        for p in demo_persons:
-            x1, y1 = p["x"], p["y"]
-            x2, y2 = x1 + p["w"], y1 + p["h"]
-            pid = p["id"]
-
+        for p in persons:
+            x1, y1, x2, y2 = p["x"], p["y"], p["x"]+p["w"], p["y"]+p["h"]
+            pid  = p["id"]
             pbox = (x1, y1, x2, y2)
-            hand = _hand_region(pbox)
-            hand_iou = max(_iou(hand, b) for b in bags) if bags else 0
+            hbox = tuple(map(int, _hand_region(pbox)))
+            iou  = max((_iou(hbox, b) for b in bags), default=0)
 
-            if hand_iou >= SUSPICIOUS_IOU_THRESHOLD:
+            if iou >= SUSPICIOUS_IOU_THRESHOLD:
                 self._suspicious_counter[pid] += 1
             else:
-                self._suspicious_counter[pid] = max(0, self._suspicious_counter[pid] - 1)
+                self._suspicious_counter[pid] = max(0, self._suspicious_counter[pid]-1)
 
-            is_suspicious = self._suspicious_counter[pid] >= SUSPICIOUS_FRAMES_THRESHOLD
+            count  = self._suspicious_counter[pid]
+            is_s   = count >= SUSPICIOUS_FRAMES_THRESHOLD
+            color  = self._color(pid)
+            border = (0, 0, 220) if is_s else color
+            thick  = 3 if is_s else 2
 
-            if is_suspicious:
-                conf = min(0.95, 0.5 + self._suspicious_counter[pid] * 0.02)
+            if is_s:
+                conf = min(0.97, 0.50 + count * 0.015)
                 self.alert_manager.try_add_alert(
                     person_id=pid,
                     confidence=conf,
                     camera_id=self.camera_id,
-                    description=f"Person #{pid} may be concealing merchandise",
+                    description=f"Person #{pid} detected concealing merchandise",
                     frame=annotated,
                 )
+                cv2.rectangle(annotated, (x1-2, y1-2), (x2+2, y2+2), (0,0,255), 3)
+                new_hand[pid] = hbox
 
-            color = self._get_color(pid)
-            border = (0, 0, 220) if is_suspicious else color
-            cv2.rectangle(annotated, (x1, y1), (x2, y2), border, 2 if not is_suspicious else 3)
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), border, thick)
+            label = f"P-{pid}" + ("  ⚠ SUSPICIOUS" if is_s else "")
+            cv2.putText(annotated, label, (x1, max(y1-8,12)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
+            self._draw_hand_box(annotated, hbox, is_s)
 
-            label = f"P-{pid}" + (" ⚠ SUSPICIOUS" if is_suspicious else "")
-            cv2.putText(annotated, label, (x1, y1 - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
+        for bx1, by1, bx2, by2 in bags:
+            cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0,215,255), 2)
+            cv2.putText(annotated, "Bag", (bx1, by1-5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0,215,255), 1)
 
-            # Hand region debug
-            hx1, hy1, hx2, hy2 = [int(v) for v in _hand_region(pbox)]
-            cv2.rectangle(annotated, (hx1, hy1), (hx2, hy2), (255, 200, 0), 1)
+        with self._lock:
+            self.active_hand_boxes = new_hand
 
-        # Draw bags
-        for (bx1, by1, bx2, by2) in bags:
-            cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0, 215, 255), 2)
-            cv2.putText(annotated, "Bag", (bx1, by1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 215, 255), 1)
+    def _make_store_bg(self, W, H) -> np.ndarray:
+        frame = np.zeros((H, W, 3), dtype=np.uint8)
+        for y in range(H):
+            v = int(52 + (y/H)*58)
+            frame[y, :] = (v, max(0, v-5), max(0, v-12))
+        frame[:58, :] = (22, 22, 28)
+        for sx in [60, 145, 230, W-75, W-160, W-245]:
+            for sy in [78, 138, 198, 258]:
+                cv2.rectangle(frame, (sx-42, sy), (sx+42, sy+50), (75, 65, 55), -1)
+                cv2.rectangle(frame, (sx-42, sy), (sx+42, sy+50), (95, 85, 75), 1)
+                for i, c in enumerate([(175,55,55),(55,115,175),(55,175,85),(175,145,35)]):
+                    px = sx - 34 + i*19
+                    cv2.rectangle(frame, (px, sy+4), (px+15, sy+44), c, -1)
+        for lx in [W//4, W//2, 3*W//4]:
+            cv2.fillPoly(frame, [np.array([[lx-20,58],[lx+20,58],[lx+30,88],[lx-30,88]],np.int32)], (215,210,195))
+            ov = frame.copy()
+            cv2.ellipse(ov, (lx, 80), (58, 88), 0, 0, 360, (198,195,175), -1)
+            cv2.addWeighted(ov, 0.14, frame, 0.86, 0, frame)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        cv2.putText(frame, f"CAM-01  {ts}", (10, H-12),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.38, (155,155,155), 1)
+        return frame
+
+    # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def _color(self, track_id: int) -> tuple:
+        if track_id not in self._person_colors:
+            rng = np.random.default_rng(track_id * 31337)
+            r, g, b = rng.integers(80, 230, size=3)
+            self._person_colors[track_id] = (int(b), int(g), int(r))
+        return self._person_colors[track_id]
 
     def _draw_hud(self, frame: np.ndarray):
         H, W = frame.shape[:2]
-        # Semi-transparent top bar
-        overlay = frame.copy()
-        cv2.rectangle(overlay, (0, 0), (W, 36), (20, 20, 20), -1)
-        cv2.addWeighted(overlay, 0.7, frame, 0.3, 0, frame)
-
+        ov = frame.copy()
+        cv2.rectangle(ov, (0, 0), (W, 36), (16, 18, 24), -1)
+        cv2.addWeighted(ov, 0.72, frame, 0.28, 0, frame)
         mode = "DEMO" if self.use_demo_mode else "LIVE"
-        cv2.putText(frame, f"ShopliftGuard  [{mode}]  FPS:{self.fps_display}  Persons:{self.active_persons}  Alerts:{self.alert_manager.total_count}",
-                    (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 120), 1)
-
-        # Camera label
-        cv2.putText(frame, self.camera_id, (W - 90, 24),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
+        cv2.putText(
+            frame,
+            f"ShopliftGuard  [{mode}]  FPS:{self.fps_display}  "
+            f"Persons:{self.active_persons}  Alerts:{self.alert_manager.total_count}",
+            (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 218, 115), 1
+        )
+        cv2.putText(frame, self.camera_id, (W-88, 24),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.48, (175, 175, 175), 1)

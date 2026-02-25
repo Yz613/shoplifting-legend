@@ -35,3 +35,6 @@ nohup.out
 # IDE
 .vscode/
 .idea/
+
+# Ignore recordings
+backend/recordings/*.mp4

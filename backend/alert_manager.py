@@ -1,0 +1,105 @@
+"""
+Alert Manager — stores and manages triggered shoplifting alerts.
+"""
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field, asdict
+from typing import List, Optional
+import base64
+import numpy as np
+import cv2
+
+
+@dataclass
+class Alert:
+    id: str
+    person_id: int
+    timestamp: float
+    confidence: float
+    camera_id: str
+    description: str
+    frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
+
+    def to_dict(self):
+        d = asdict(self)
+        d["timestamp_str"] = time.strftime("%H:%M:%S", time.localtime(self.timestamp))
+        d["time_ago"] = _time_ago(self.timestamp)
+        return d
+
+
+def _time_ago(ts: float) -> str:
+    diff = int(time.time() - ts)
+    if diff < 60:
+        return f"{diff}s ago"
+    elif diff < 3600:
+        return f"{diff // 60}m ago"
+    else:
+        return f"{diff // 3600}h ago"
+
+
+class AlertManager:
+    def __init__(self, max_alerts: int = 200):
+        self._alerts: deque[Alert] = deque(maxlen=max_alerts)
+        self._total_count = 0
+        self._callbacks = []  # async callbacks for WebSocket push
+        # Per-person cooldown: don't re-alert for same person within N seconds
+        self._last_alert_time: dict[int, float] = {}
+        self.cooldown_seconds = 8
+
+    def register_callback(self, cb):
+        self._callbacks.append(cb)
+
+    def try_add_alert(
+        self,
+        person_id: int,
+        confidence: float,
+        camera_id: str,
+        description: str,
+        frame: Optional[np.ndarray] = None,
+    ) -> Optional[Alert]:
+        now = time.time()
+        last = self._last_alert_time.get(person_id, 0)
+        if now - last < self.cooldown_seconds:
+            return None  # still in cooldown
+
+        self._last_alert_time[person_id] = now
+
+        frame_b64 = None
+        if frame is not None:
+            # Encode a small thumbnail
+            h, w = frame.shape[:2]
+            thumb = cv2.resize(frame, (min(w, 320), min(h, 240)))
+            _, buf = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            frame_b64 = base64.b64encode(buf).decode("utf-8")
+
+        alert = Alert(
+            id=str(uuid.uuid4())[:8],
+            person_id=person_id,
+            timestamp=now,
+            confidence=round(confidence, 2),
+            camera_id=camera_id,
+            description=description,
+            frame_b64=frame_b64,
+        )
+        self._alerts.appendleft(alert)
+        self._total_count += 1
+
+        # Notify all WebSocket listeners
+        for cb in self._callbacks:
+            try:
+                import asyncio
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.create_task(cb(alert.to_dict()))
+            except Exception:
+                pass
+
+        return alert
+
+    def get_recent(self, limit: int = 50) -> List[dict]:
+        return [a.to_dict() for a in list(self._alerts)[:limit]]
+
+    @property
+    def total_count(self) -> int:
+        return self._total_count

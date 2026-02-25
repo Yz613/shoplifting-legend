@@ -1,0 +1,17 @@
+version: "3.9"
+services:
+  retailguard:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DEMO_MODE: "true"
+    restart: unless-stopped
+    # To use GPU: uncomment below (requires nvidia-docker2)
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]

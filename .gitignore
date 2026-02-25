@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+env/
+
+# Uploads (user-uploaded videos — don't commit)
+backend/uploads/
+
+# YOLOv8 model weights (auto-downloaded on first run)
+*.pt
+*.engine
+*.onnx
+
+# Logs
+*.log
+nohup.out
+
+# macOS
+.DS_Store
+
+# Env
+.env
+.env.*
+
+# IDE
+.vscode/
+.idea/

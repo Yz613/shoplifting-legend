@@ -1174,6 +1174,13 @@
             ws.onmessage = (e) => {
                 const msg = JSON.parse(e.data);
                 if (msg.type === 'alert') addAlert(msg.data);
+                else if (msg.type === 'alert_video_ready') {
+                    const container = document.getElementById(`alert-video-container-${msg.alert_id}`);
+                    if (container) {
+                        container.innerHTML = `<video src="${msg.video_url}" autoplay loop muted playsinline style="width: 100%; border-radius: 6px; border: 1px solid var(--border); margin-top: 8px;"></video>`;
+                        container.style.display = 'block';
+                    }
+                }
                 else updateStats(msg);
             };
         }
@@ -1200,6 +1207,9 @@
     <div class="alert-card-header"><span class="alert-person">⚠ Person #${alert.person_id}</span><span class="alert-time">${alert.time_ago || 'Just now'}</span></div>
     <div class="alert-desc">${alert.description}</div>
     <div class="alert-meta"><span class="cam-tag">${alert.camera_id}</span><div class="conf-bar"><div class="conf-fill" style="width:${Math.round(alert.confidence * 100)}%;background:var(--red)"></div></div></div>
+    <div id="alert-video-container-${alert.id}" style="display: ${alert.video_url ? 'block' : 'none'};">
+      ${alert.video_url ? `<video src="${alert.video_url}" autoplay loop muted playsinline style="width: 100%; border-radius: 6px; border: 1px solid var(--border); margin-top: 8px;"></video>` : ''}
+    </div>
   `;
             card.onclick = () => showAlertDetail(alert);
             list.prepend(card);

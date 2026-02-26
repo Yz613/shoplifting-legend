@@ -71,6 +71,10 @@ class Detector:
         # hand boxes currently active for suspicious persons {person_id: box}
         self.active_hand_boxes:   dict[int, tuple] = {}
 
+        # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
+        self._frame_buffer: deque = deque(maxlen=150)
+        self._pending_clips: list[dict] = []
+
         # Stats
         self.frame_count    = 0
         self.active_persons = 0
@@ -182,7 +186,41 @@ class Detector:
             )
 
         self._draw_hud(annotated)
+        self._frame_buffer.append(annotated.copy())
+
+        # Update pending 6s clips
+        completed = []
+        for clip in self._pending_clips:
+            if clip["frames_needed"] > 0:
+                clip["frames_collected"].append(annotated.copy())
+                clip["frames_needed"] -= 1
+            if clip["frames_needed"] == 0:
+                completed.append(clip)
+        
+        for clip in completed:
+            self._pending_clips.remove(clip)
+            threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
+
         return annotated
+
+    def _save_clip(self, clip: dict):
+        alert_id = clip["alert_id"]
+        frames = clip["frames_collected"]
+        fps = clip["fps"]
+        w, h = clip["w"], clip["h"]
+
+        alerts_dir = Path(__file__).parent / "alerts"
+        alerts_dir.mkdir(exist_ok=True)
+        filename = f"alert_{alert_id}.mp4"
+        out_path = str(alerts_dir / filename)
+
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
+        for f in frames:
+            writer.write(f)
+        writer.release()
+        
+        self.alert_manager.notify_video_ready(alert_id, filename)
 
     # ── YOLOv8 + BoTSORT ──────────────────────────────────────────────────────
 
@@ -311,13 +349,23 @@ class Detector:
         count = self._suspicious_counter[tid]
         if count >= SUSPICIOUS_FRAMES_THRESHOLD:
             conf = min(0.97, 0.50 + count * 0.015)
-            self.alert_manager.try_add_alert(
+            alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
                 camera_id=self.camera_id,
                 description=f"Person #{tid} detected concealing merchandise",
                 frame=snap,
             )
+            # If a new alert was successfully registered, queue a video clip
+            if alert:
+                self._pending_clips.append({
+                    "alert_id": alert.id,
+                    "frames_collected": list(self._frame_buffer),
+                    "frames_needed": 75,  # 3 seconds at ~25fps
+                    "fps": 25.0,
+                    "w": snap.shape[1],
+                    "h": snap.shape[0]
+                })
             return True
         return False
 

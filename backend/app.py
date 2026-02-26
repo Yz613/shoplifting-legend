@@ -50,8 +50,10 @@ ws_clients: list[WebSocket] = []
 FRONTEND_DIR   = Path(__file__).parent.parent / "frontend"
 UPLOADS_DIR    = Path(__file__).parent / "uploads"
 RECORDINGS_DIR = Path(__file__).parent / "recordings"
+ALERTS_DIR     = Path(__file__).parent / "alerts"
 UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
+ALERTS_DIR.mkdir(exist_ok=True)
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):
@@ -287,6 +289,17 @@ async def serve_recording(filename: str, user: dict = Depends(require_auth)):
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-cache",
+    })
+
+# ── Alert Video Clips ─────────────────────────────────────────────────────────
+@app.get("/alerts/{filename}")
+async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
+    path = ALERTS_DIR / filename
+    if not path.exists():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(str(path), media_type="video/mp4", headers={
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=31536000",
     })
 
 # ── WebSocket ──────────────────────────────────────────────────────────────────

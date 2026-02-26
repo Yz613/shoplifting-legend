@@ -20,6 +20,7 @@ class Alert:
     camera_id: str
     description: str
     frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
+    video_url: Optional[str] = None  # URL to the 6-second MP4 clip
 
     def to_dict(self):
         d = asdict(self)
@@ -96,6 +97,27 @@ class AlertManager:
                 pass
 
         return alert
+
+    def notify_video_ready(self, alert_id: str, video_filename: str):
+        """Called by Detector when the asynchronous 6s MP4 finishes building."""
+        # Find the alert
+        for a in self._alerts:
+            if a.id == alert_id:
+                a.video_url = f"/alerts/{video_filename}"
+                # Broadcast the update
+                for cb in self._callbacks:
+                    try:
+                        import asyncio
+                        loop = asyncio.get_event_loop()
+                        if loop.is_running():
+                            loop.create_task(cb({
+                                "type": "alert_video_ready",
+                                "alert_id": alert_id,
+                                "video_url": a.video_url
+                            }))
+                    except Exception:
+                        pass
+                break
 
     def get_recent(self, limit: int = 50) -> List[dict]:
         return [a.to_dict() for a in list(self._alerts)[:limit]]

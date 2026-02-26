@@ -38,3 +38,7 @@ nohup.out
 
 # Ignore recordings
 backend/recordings/*.mp4
+
+# Test Datasets
+dataset/
+*.mp4

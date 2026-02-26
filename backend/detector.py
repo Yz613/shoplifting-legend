@@ -22,8 +22,11 @@ except ImportError:
 from alert_manager import AlertManager
 
 # ── COCO class IDs ────────────────────────────────────────────────────────────
-PERSON_CLASS = 0
-BAG_CLASSES   = {24, 26, 28}   # handbag, backpack, suitcase
+PERSON_CLASS  = 0
+BAG_CLASSES   = {24, 26, 28}   # backpack, handbag, suitcase
+MERCH_CLASSES = {39, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 64, 65, 67, 73, 74, 75, 76, 77, 79}
+# Includes: bottle, cup, fork, knife, spoon, bowl, banana, apple, sandwich, orange, broccoli, carrot, hot dog, 
+# pizza, donut, cake, mouse, remote, cell phone, book, clock, vase, scissors, teddy bear, toothbrush
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
 SUSPICIOUS_FRAMES_THRESHOLD = 10    # frames before alert
@@ -82,6 +85,7 @@ class Detector:
         self._wrist_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
         # Advanced Heuristics trackers
         self._head_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=15))
+        self._merch_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=30)) # Was holding item in last second?
         self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
 
         # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
@@ -249,17 +253,23 @@ class Detector:
 
         results_bags = self.model_bag(
             frame,
-            conf=self.confidence,
+            conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
             iou=0.45,
-            classes=list(BAG_CLASSES),
+            classes=list(BAG_CLASSES | MERCH_CLASSES),
             verbose=False,
         )
 
         bags = []
+        merch = []
         if results_bags and results_bags[0].boxes is not None:
             boxes = results_bags[0].boxes
             for i in range(len(boxes)):
-                bags.append(boxes.xyxy[i].tolist())
+                cls_id = int(boxes.cls[i])
+                box = boxes.xyxy[i].tolist()
+                if cls_id in BAG_CLASSES:
+                    bags.append(box)
+                elif cls_id in MERCH_CLASSES:
+                    merch.append(box)
 
         persons = []
         if results_pose and results_pose[0].boxes is not None:
@@ -310,7 +320,7 @@ class Detector:
         for tid, pbox, conf, wrists, hips, arms, head in persons:
             color = self._color(tid or 0)
             
-            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, arms, head, bags, annotated.copy())
+            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, arms, head, bags, merch, annotated.copy())
 
             x1, y1, x2, y2 = map(int, pbox)
 
@@ -339,13 +349,19 @@ class Detector:
             cv2.putText(annotated, "Bag", (bx1, by1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 215, 255), 1)
 
+        for mbox in merch:
+            mx1, my1, mx2, my2 = map(int, mbox)
+            cv2.rectangle(annotated, (mx1, my1), (mx2, my2), (255, 100, 200), 1)
+            cv2.putText(annotated, "Item", (mx1, my1-5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 100, 200), 1)
+
         with self._lock:
             # Removed active_hand_boxes usage, we don't need to report it externally
             pass
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, pbox, wrists, hips, arms, head, bags, snap) -> bool:
+    def _evaluate_suspicious(self, tid, pbox, wrists, hips, arms, head, bags, merch, snap) -> bool:
         if tid is None or not wrists:
             return False
             
@@ -372,6 +388,23 @@ class Detector:
                         intersect = True
                         break
                 if intersect: break
+
+        # 2.5 Explicit Merchandise Tracking
+        # Are they holding an object right now?
+        holding_item_now = False
+        for wx, wy in wrists:
+            for mx1, my1, mx2, my2 in merch:
+                # If wrist is inside or extremely close to the merchandise box
+                pad = 10
+                if (mx1 - pad) <= wx <= (mx2 + pad) and (my1 - pad) <= wy <= (my2 + pad):
+                    holding_item_now = True
+                    break
+            if holding_item_now: break
+            
+        # Append to their 30-frame history
+        self._merch_history[tid].append(holding_item_now)
+        # Were they holding an item anytime in the last ~1 second?
+        was_holding_item = any(self._merch_history[tid])
 
         # 3. Behavioral Heuristics (Loitering & Checking)
         behavioral_score = 0.0
@@ -427,11 +460,12 @@ class Detector:
 
         total_multiplier = kinematic_score + behavioral_score
 
-        # We trigger if there's a concealment intersection. We increase conviction if behavioral/kinematics match.
-        if intersect and total_multiplier > 0.5:
-            self._suspicious_counter[tid] += 2 # Accumulate faster if highly suspicious
-        elif intersect:
-            self._suspicious_counter[tid] += 1
+        # We trigger if there's a concealment intersection. We massively penalize if no item was held.
+        if intersect and was_holding_item:
+            self._suspicious_counter[tid] += 2 + math.floor(total_multiplier)
+        elif intersect and not was_holding_item:
+            # Huge penalty for empty-handed motions (False Positives)
+            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 2)
         else:
             self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 1)
 

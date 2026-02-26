@@ -1,0 +1,80 @@
+import os
+import glob
+import time
+
+os.environ["YOLO_VERBOSE"] = "False"
+
+from backend.alert_manager import AlertManager
+from backend.detector import Detector
+
+def evaluate_video(video_path: str) -> bool:
+    """Returns True if an alert was triggered, False otherwise."""
+    manager = AlertManager()
+    detector = Detector(
+        alert_manager=manager,
+        camera_id="EVAL",
+        model_size="yolo11n",
+        confidence=0.35, # Default confidence
+        use_demo_mode=False
+    )
+    
+    try:
+        frame_gen = detector.process_source(video_path)
+        for frame in frame_gen:
+            pass  # Force generator to yield all frames
+    except Exception as e:
+        print(f"Error on {video_path}: {e}")
+        
+    return manager.total_count > 0
+
+def run_evaluation():
+    shoplifting_vids = sorted(glob.glob("dataset/shoplifting/*.mp4"))[:5]
+    normal_vids = sorted(glob.glob("dataset/normal/*.mp4"))[:5]
+    
+    # metrics
+    TP = 0
+    FN = 0
+    FP = 0
+    TN = 0
+    
+    print(f"Evaluating {len(shoplifting_vids)} shoplifting videos...")
+    for i, vid in enumerate(shoplifting_vids):
+        result = evaluate_video(vid)
+        if result:
+            TP += 1
+            print(f"  [+] {vid} -> ALERT (TP)")
+        else:
+            FN += 1
+            print(f"  [-] {vid} -> CLEAR (FN)")
+
+    print(f"\nEvaluating {len(normal_vids)} normal videos...")
+    for i, vid in enumerate(normal_vids):
+        result = evaluate_video(vid)
+        if result:
+            FP += 1
+            print(f"  [+] {vid} -> ALERT (FP)")
+        else:
+            TN += 1
+            print(f"  [-] {vid} -> CLEAR (TN)")
+
+    print("\n==================================")
+    print("      EVALUATION COMPLETE       ")
+    print("==================================")
+    print(f"True Positives (Correct Alert):    {TP}")
+    print(f"False Negatives (Missed Theft):    {FN}")
+    print(f"False Positives (False Alarm):     {FP}")
+    print(f"True Negatives (Correctly Clear):  {TN}")
+    
+    precision = TP / (TP + FP) if (TP + FP) > 0 else 0.0
+    recall = TP / (TP + FN) if (TP + FN) > 0 else 0.0
+    f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
+    
+    print("\n--- Final Metrics ---")
+    print(f"Precision: {precision:.2f} (When it alerts, how often is it right?)")
+    print(f"Recall:    {recall:.2f} (How much of the total theft did it catch?)")
+    print(f"F1 Score:  {f1:.2f} (Harmonic Mean)")
+
+if __name__ == "__main__":
+    t0 = time.time()
+    run_evaluation()
+    print(f"\nTotal Evaluation Time: {time.time() - t0:.1f}s")

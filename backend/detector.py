@@ -54,7 +54,7 @@ class Detector:
         self,
         alert_manager: AlertManager,
         camera_id:  str = "CAM-01",
-        model_size: str = "yolov8n",
+        model_size: str = "yolo11n",
         confidence: float = 0.35,
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
@@ -84,12 +84,17 @@ class Detector:
 
         # Load model
         if YOLO_AVAILABLE and not use_demo_mode:
-            print(f"[Detector] Loading {model_size}.pt …")
-            self.model = YOLO(f"{model_size}.pt")
-            self.model.fuse()
-            print("[Detector] Model ready.")
+            print(f"[Detector] Loading {model_size}.pt and {model_size}-pose.pt …")
+            self.model_bag = YOLO(f"{model_size}.pt")
+            self.model_pose = YOLO(f"{model_size}-pose.pt")
+            self.model_bag.fuse()
+            self.model_pose.fuse()
+            self.model = True # Backward compatibility check
+            print("[Detector] Models ready.")
         else:
             self.model = None
+            self.model_bag = None
+            self.model_pose = None
             if not use_demo_mode:
                 print("[Detector] ultralytics missing — demo mode forced.")
                 self.use_demo_mode = True
@@ -182,59 +187,91 @@ class Detector:
     # ── YOLOv8 + BoTSORT ──────────────────────────────────────────────────────
 
     def _run_yolo_detections(self, frame: np.ndarray, annotated: np.ndarray):
-        results = self.model.track(
+        results_pose = self.model_pose.track(
             frame,
             persist=True,
             conf=self.confidence,
             iou=0.45,
-            classes=[PERSON_CLASS] + list(BAG_CLASSES),
+            classes=[PERSON_CLASS],
             tracker="botsort.yaml",
             verbose=False,
         )
 
-        persons, bags = [], []
-        if results and results[0].boxes is not None:
-            boxes = results[0].boxes
-            for i, cls_id in enumerate(boxes.cls.tolist()):
-                cls_id = int(cls_id)
-                xyxy   = boxes.xyxy[i].tolist()
-                tid    = int(boxes.id[i]) if boxes.id is not None else None
-                if cls_id == PERSON_CLASS:
-                    persons.append((tid, xyxy, float(boxes.conf[i])))
-                elif cls_id in BAG_CLASSES:
-                    bags.append(xyxy)
+        results_bags = self.model_bag(
+            frame,
+            conf=self.confidence,
+            iou=0.45,
+            classes=list(BAG_CLASSES),
+            verbose=False,
+        )
+
+        bags = []
+        if results_bags and results_bags[0].boxes is not None:
+            boxes = results_bags[0].boxes
+            for i in range(len(boxes)):
+                bags.append(boxes.xyxy[i].tolist())
+
+        persons = []
+        if results_pose and results_pose[0].boxes is not None:
+            boxes = results_pose[0].boxes
+            keypoints = results_pose[0].keypoints
+            for i in range(len(boxes)):
+                xyxy = boxes.xyxy[i].tolist()
+                tid  = int(boxes.id[i]) if boxes.id is not None else None
+                conf = float(boxes.conf[i])
+                
+                wrists = []
+                if keypoints is not None and keypoints.xy is not None:
+                    kpts = keypoints.xy[i]
+                    if len(kpts) > 10: # YOLO pose has 17 keypoints
+                        lw = kpts[9].tolist()
+                        rw = kpts[10].tolist()
+                        # Only use valid points
+                        if lw[0] > 0 and lw[1] > 0: wrists.append(lw)
+                        if rw[0] > 0 and rw[1] > 0: wrists.append(rw)
+                persons.append((tid, xyxy, conf, wrists))
 
         self.active_persons = len(persons)
         new_hand_boxes: dict[int, tuple] = {}
 
-        for tid, pbox, conf in persons:
-            color    = self._color(tid or 0)
-            hand_box = _hand_region(pbox)
-            is_susp  = self._evaluate_suspicious(tid, pbox, hand_box, bags, annotated.copy())
+        for tid, pbox, conf, wrists in persons:
+            color = self._color(tid or 0)
+            
+            # Form hand box from wrists for UI fallback if needed
+            hand_box = None
+            if wrists:
+                wx, wy = wrists[0]
+                hand_box = (wx - 20, wy - 20, wx + 20, wy + 20)
+            else:
+                hand_box = _hand_region(pbox)
+                
+            is_susp  = self._evaluate_suspicious(tid, wrists, hand_box, bags, annotated.copy())
 
             x1, y1, x2, y2 = map(int, pbox)
             hx1, hy1, hx2, hy2 = map(int, hand_box)
 
-            # Person box
             border = (0, 0, 220) if is_susp else color
             thickness = 3 if is_susp else 2
+            
             if is_susp:
                 cv2.rectangle(annotated, (x1-2, y1-2), (x2+2, y2+2), (0, 0, 255), 3)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), border, thickness)
 
             label = f"P-{tid}" if tid else "Person"
             if is_susp:
-                label += "  ⚠ SUSPICIOUS"
+                label += "  WARNING"
             cv2.putText(annotated, label, (x1, max(y1-8, 12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
 
-            # Hand region — flashing red when suspicious
             self._draw_hand_box(annotated, (hx1, hy1, hx2, hy2), is_susp)
 
             if is_susp and tid:
                 new_hand_boxes[tid] = (hx1, hy1, hx2, hy2)
 
-        # Bag boxes
+            if wrists:
+                for wx, wy in wrists:
+                    cv2.circle(annotated, (int(wx), int(wy)), 5, (0, 255, 0), -1)
+
         for bbox in bags:
             bx1, by1, bx2, by2 = map(int, bbox)
             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0, 215, 255), 2)
@@ -246,11 +283,27 @@ class Detector:
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, pbox, hand_box, bags, snap) -> bool:
+    def _evaluate_suspicious(self, tid, wrists, hand_box, bags, snap) -> bool:
         if tid is None:
             return False
-        max_iou = max((_iou(hand_box, b) for b in bags), default=0.0)
-        if max_iou >= SUSPICIOUS_IOU_THRESHOLD:
+            
+        intersect = False
+        # Phase 7 State-of-the-Art Logic: Check if exact wrist (X,Y) falls inside bag box
+        if wrists:
+            for wx, wy in wrists:
+                for bx1, by1, bx2, by2 in bags:
+                    pad = 15
+                    if (bx1 - pad) <= wx <= (bx2 + pad) and (by1 - pad) <= wy <= (by2 + pad):
+                        intersect = True
+                        break
+                if intersect: break
+        else:
+            # Fallback naive logic
+            max_iou = max((_iou(hand_box, b) for b in bags), default=0.0)
+            if max_iou >= SUSPICIOUS_IOU_THRESHOLD:
+                intersect = True
+
+        if intersect:
             self._suspicious_counter[tid] += 1
         else:
             self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 1)
@@ -329,36 +382,30 @@ class Detector:
             pid  = p["id"]
             pbox = (x1, y1, x2, y2)
             hbox = tuple(map(int, _hand_region(pbox)))
-            iou  = max((_iou(hbox, b) for b in bags), default=0)
+            
+            # Generate dummy wrists for demo
+            wx = hbox[0] + (hbox[2] - hbox[0])/2
+            wy = hbox[1] + (hbox[3] - hbox[1])/2
+            wrists = [[wx, wy]]
+            
+            is_s = self._evaluate_suspicious(pid, wrists, hbox, bags, annotated.copy())
 
-            if iou >= SUSPICIOUS_IOU_THRESHOLD:
-                self._suspicious_counter[pid] += 1
-            else:
-                self._suspicious_counter[pid] = max(0, self._suspicious_counter[pid]-1)
-
-            count  = self._suspicious_counter[pid]
-            is_s   = count >= SUSPICIOUS_FRAMES_THRESHOLD
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color
             thick  = 3 if is_s else 2
 
             if is_s:
-                conf = min(0.97, 0.50 + count * 0.015)
-                self.alert_manager.try_add_alert(
-                    person_id=pid,
-                    confidence=conf,
-                    camera_id=self.camera_id,
-                    description=f"Person #{pid} detected concealing merchandise",
-                    frame=annotated,
-                )
                 cv2.rectangle(annotated, (x1-2, y1-2), (x2+2, y2+2), (0,0,255), 3)
                 new_hand[pid] = hbox
 
             cv2.rectangle(annotated, (x1, y1), (x2, y2), border, thick)
-            label = f"P-{pid}" + ("  ⚠ SUSPICIOUS" if is_s else "")
+            label = f"P-{pid}" + ("  WARNING" if is_s else "")
             cv2.putText(annotated, label, (x1, max(y1-8,12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
             self._draw_hand_box(annotated, hbox, is_s)
+            
+            for wx, wy in wrists:
+                cv2.circle(annotated, (int(wx), int(wy)), 5, (0, 255, 0), -1)
 
         for bx1, by1, bx2, by2 in bags:
             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0,215,255), 2)

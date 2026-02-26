@@ -1043,8 +1043,8 @@
             <div class="modal-title">🚨 Alert Detail</div>
             <div class="modal-body" id="detail-body"></div>
             <div class="modal-footer">
-                <button class="btn danger" onclick="closeModal('detail-modal')">Dismiss</button>
-                <button class="btn primary" onclick="closeModal('detail-modal')">✓ Mark Reviewed</button>
+                <button id="btn-dismiss" class="btn danger">Dismiss</button>
+                <button id="btn-reviewed" class="btn primary">✓ Mark Reviewed</button>
             </div>
         </div>
     </div>
@@ -1216,6 +1216,14 @@
             }
         }
 
+        async function archiveAlert(id) {
+            try {
+                await fetch(`/api/alerts/${id}/archive`, { method: 'POST' });
+            } catch (e) {
+                console.error("Failed to archive alert:", e);
+            }
+        }
+
         function addAlert(alert, silent = false) {
             alertCount++;
             document.getElementById('alert-badge').textContent = alertCount;
@@ -1255,6 +1263,10 @@
             let html = `<p><strong>Person #${alert.person_id}</strong> @ ${alert.camera_id}</p><p>${alert.description}</p>`;
             if (alert.frame_b64) html += `<img class="modal-img" src="data:image/jpeg;base64,${alert.frame_b64}" />`;
             document.getElementById('detail-body').innerHTML = html;
+
+            document.getElementById('btn-dismiss').onclick = () => { archiveAlert(alert.id); closeModal('detail-modal'); };
+            document.getElementById('btn-reviewed').onclick = () => { archiveAlert(alert.id); closeModal('detail-modal'); };
+
             document.getElementById('detail-modal').classList.add('open');
         }
 

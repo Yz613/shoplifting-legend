@@ -238,6 +238,21 @@ async def clear_alerts(user: dict = Depends(require_auth)):
             pass
     return JSONResponse({"archived": count})
 
+@app.post("/api/alerts/{alert_id}/archive")
+async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
+    success = alert_manager.archive_alert(alert_id)
+    if success:
+        # Broadcast sync refresh to all watchers
+        for cb in alert_manager._callbacks:
+            try:
+                import asyncio
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.create_task(cb({"type": "alerts_cleared"}))
+            except Exception:
+                pass
+    return JSONResponse({"archived": success})
+
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):
     d = detector

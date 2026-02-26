@@ -120,6 +120,16 @@ class AlertManager:
                         pass
                 break
 
+    def archive_alert(self, alert_id: str) -> bool:
+        """Marks a single alert as archived."""
+        for a in self._alerts:
+            if a.id == alert_id:
+                if not a.archived:
+                    a.archived = True
+                    return True
+                return False
+        return False
+
     def archive_all(self):
         """Marks all current alerts as archived."""
         count = 0

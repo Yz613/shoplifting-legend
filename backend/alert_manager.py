@@ -21,6 +21,7 @@ class Alert:
     description: str
     frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
     video_url: Optional[str] = None  # URL to the 6-second MP4 clip
+    archived: bool = False
 
     def to_dict(self):
         d = asdict(self)
@@ -119,8 +120,19 @@ class AlertManager:
                         pass
                 break
 
+    def archive_all(self):
+        """Marks all current alerts as archived."""
+        count = 0
+        for a in self._alerts:
+            if not a.archived:
+                a.archived = True
+                count += 1
+        return count
+
     def get_recent(self, limit: int = 50) -> List[dict]:
-        return [a.to_dict() for a in list(self._alerts)[:limit]]
+        # Only return unarchived alerts to the frontend
+        active = [a for a in self._alerts if not a.archived]
+        return [a.to_dict() for a in active[:limit]]
 
     @property
     def total_count(self) -> int:

@@ -896,8 +896,8 @@
         }
     </style>
     <script>
-    // Injected by API if logged in
-    window.USER_EMAIL = window.USER_EMAIL || '';
+        // Injected by API if logged in
+        window.USER_EMAIL = window.USER_EMAIL || '';
     </script>
 </head>
 
@@ -984,9 +984,15 @@
         <!-- Right panel -->
         <div class="right-panel">
             <div class="panel-tabs">
-                <div class="tab active" onclick="switchTab('alerts')">🚨 Alerts <span class="badge"
-                        id="alert-badge">0</span></div>
-                <div class="tab" onclick="switchTab('recordings')">📼 Recordings</div>
+                <div style="display: flex; gap: 4px;">
+                    <div class="tab active" onclick="switchTab('alerts')">🚨 Alerts <span class="badge"
+                            id="alert-badge">0</span></div>
+                    <div class="tab" onclick="switchTab('recordings')">📼 Recordings</div>
+                </div>
+                <!-- Clear All Button -->
+                <button class="action-btn" onclick="clearAlerts()"
+                    style="background: var(--card); border: 1px solid var(--border); padding: 5px 10px; font-size: 0.8rem; cursor: pointer; border-radius: 4px; color: var(--text);">🗑️
+                    Clear All</button>
             </div>
 
             <!-- Alerts Tab Content -->
@@ -1052,12 +1058,12 @@
             <div class="player-controls">
                 <button class="btn" onclick="document.getElementById('replay-video').currentTime -= 10">⏪ -10s</button>
                 <button class="btn"
-                    onclick="const v = document.getElementById('replay-video'); v.paused ? v.play() : v.pause()">⏯
+                    onclick="document.getElementById('replay-video').paused ? document.getElementById('replay-video').play() : document.getElementById('replay-video').pause()">⏯
                     Play/Pause</button>
                 <button class="btn" onclick="document.getElementById('replay-video').currentTime += 10">⏩ +10s</button>
                 <div style="flex:1"></div>
                 <button class="btn"
-                    onclick="const v = document.getElementById('replay-video'); v.playbackRate = v.playbackRate === 1 ? 2 : (v.playbackRate === 2 ? 0.5 : 1)">⏱
+                    onclick="let vid = document.getElementById('replay-video'); vid.playbackRate = vid.playbackRate === 1 ? 2 : (vid.playbackRate === 2 ? 0.5 : 1)">⏱
                     Speed</button>
                 <button class="btn danger"
                     onclick="closeModal('replay-modal'); document.getElementById('replay-video').pause(); document.getElementById('replay-video').src=''">Close</button>
@@ -1181,6 +1187,12 @@
                         container.style.display = 'block';
                     }
                 }
+                else if (msg.type === 'alerts_cleared') {
+                    const list = document.getElementById('alerts-list');
+                    list.innerHTML = `<div class="empty-state" id="empty-alerts"><div style="font-size:2rem;margin-bottom:12px">✨</div><p>All clear. No active alerts.</p></div>`;
+                    alertCount = 0;
+                    document.getElementById('alert-badge').textContent = '0';
+                }
                 else updateStats(msg);
             };
         }
@@ -1195,6 +1207,15 @@
         }, 2000);
 
         // ── Alerts ──
+        async function clearAlerts() {
+            if (!confirm("Clear and archive all current active alerts?")) return;
+            try {
+                await fetch('/api/alerts/clear', { method: 'POST' });
+            } catch (e) {
+                console.error("Failed to clear alerts:", e);
+            }
+        }
+
         function addAlert(alert, silent = false) {
             alertCount++;
             document.getElementById('alert-badge').textContent = alertCount;
@@ -1270,7 +1291,14 @@
 
         // ── Init ──
         connectWS();
-        fetch('/api/alerts').then(r => r.json()).then(d => { if (d.alerts) d.alerts.forEach(a => addAlert(a, true)); });
+        fetch('/api/alerts').then(r => r.json()).then(d => {
+            if (d.alerts && d.alerts.length > 0) {
+                d.alerts.reverse().forEach(a => addAlert(a, true));
+            } else {
+                const list = document.getElementById('alerts-list');
+                list.innerHTML = `<div class="empty-state" id="empty-alerts"><div style="font-size:2rem;margin-bottom:12px">✨</div><p>All clear. No active alerts.</p></div>`;
+            }
+        });
         fetch('/api/stats').then(r => r.json()).then(d => {
             if (d.running) { setSourceLabel(d.source || 'LIVE'); startStream(); setStatus('✅ Detection running'); }
         });

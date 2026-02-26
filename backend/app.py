@@ -224,6 +224,20 @@ async def video_feed(request: Request):
 async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
     return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
 
+@app.post("/api/alerts/clear")
+async def clear_alerts(user: dict = Depends(require_auth)):
+    count = alert_manager.archive_all()
+    # Also broadcast an event so all connected clients clear their screen instantly
+    for cb in alert_manager._callbacks:
+        try:
+            import asyncio
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                loop.create_task(cb({"type": "alerts_cleared"}))
+        except Exception:
+            pass
+    return JSONResponse({"archived": count})
+
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):
     d = detector

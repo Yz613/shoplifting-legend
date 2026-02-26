@@ -5,6 +5,7 @@ Detector — YOLOv8 person/bag/hand detection + BoTSORT tracking
 """
 
 import time
+import math
 import threading
 from collections import defaultdict, deque
 from pathlib import Path
@@ -41,6 +42,23 @@ def _iou(a, b) -> float:
     areaB = (b[2] - b[0]) * (b[3] - b[1])
     return inter / float(areaA + areaB - inter + 1e-6)
 
+def _distance(a, b) -> float:
+    return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
+
+def _angle_3pt(a, b, c) -> float:
+    """Calculate the inner angle at b between lines ab and bc."""
+    if not all((a, b, c)):
+        return 180.0
+    ab = (a[0] - b[0], a[1] - b[1])
+    cb = (c[0] - b[0], c[1] - b[1])
+    norm_ab = (ab[0]**2 + ab[1]**2)**0.5
+    norm_cb = (cb[0]**2 + cb[1]**2)**0.5
+    if norm_ab * norm_cb == 0:
+        return 180.0
+    val = (ab[0]*cb[0] + ab[1]*cb[1]) / (norm_ab * norm_cb)
+    val = max(-1.0, min(1.0, val))  # clamp for acos
+    return math.degrees(math.acos(val))
+
 class Detector:
     def __init__(
         self,
@@ -60,8 +78,8 @@ class Detector:
         # Per-track state
         self._suspicious_counter: dict[int, int] = defaultdict(int)
         self._person_colors:      dict[int, tuple] = {}
-        # hand boxes currently active for suspicious persons {person_id: box}
-        self.active_hand_boxes:   dict[int, tuple] = {}
+        # Historical sliding window for calculating velocity {person_id: [(wx, wy), ...]}
+        self._wrist_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
 
         # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
         self._frame_buffer: deque = deque(maxlen=150)
@@ -251,9 +269,14 @@ class Detector:
                 
                 wrists = []
                 hips = []
+                arms = []
                 if keypoints is not None and keypoints.xy is not None:
                     kpts = keypoints.xy[i]
                     if len(kpts) > 12: # YOLO pose has 17 keypoints
+                        ls = kpts[5].tolist()
+                        rs = kpts[6].tolist()
+                        le = kpts[7].tolist()
+                        re = kpts[8].tolist()
                         lw = kpts[9].tolist()
                         rw = kpts[10].tolist()
                         lh = kpts[11].tolist()
@@ -263,15 +286,18 @@ class Detector:
                         if rw[0] > 0 and rw[1] > 0: wrists.append(rw)
                         if lh[0] > 0 and lh[1] > 0: hips.append(lh)
                         if rh[0] > 0 and rh[1] > 0: hips.append(rh)
-                persons.append((tid, xyxy, conf, wrists, hips))
+                        
+                        if ls[0] > 0 and le[0] > 0 and lw[0] > 0: arms.append((ls, le, lw))
+                        if rs[0] > 0 and re[0] > 0 and rw[0] > 0: arms.append((rs, re, rw))
+                persons.append((tid, xyxy, conf, wrists, hips, arms))
 
         self.active_persons = len(persons)
         new_hand_boxes: dict[int, tuple] = {}
 
-        for tid, pbox, conf, wrists, hips in persons:
+        for tid, pbox, conf, wrists, hips, arms in persons:
             color = self._color(tid or 0)
             
-            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, bags, annotated.copy())
+            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, arms, bags, annotated.copy())
 
             x1, y1, x2, y2 = map(int, pbox)
 
@@ -306,7 +332,7 @@ class Detector:
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, pbox, wrists, hips, bags, snap) -> bool:
+    def _evaluate_suspicious(self, tid, pbox, wrists, hips, arms, bags, snap) -> bool:
         if tid is None or not wrists:
             return False
             
@@ -329,20 +355,45 @@ class Detector:
             # 2b. Pocket concealment check (wrist in extreme proximity to hip)
             if hips:
                 for hx, hy in hips:
-                    dist = ((wx - hx)**2 + (wy - hy)**2) ** 0.5
-                    if dist < 40:  # ~40px threshold for pocket
+                    if _distance((wx, wy), (hx, hy)) < 40:  # ~40px threshold for pocket
                         intersect = True
                         break
                 if intersect: break
 
-        if intersect:
+        # 3. Kinematic Heuristics (Velocity & Angle)
+        kinematic_score = 0.0
+        
+        # Update history
+        if wrists:
+            self._wrist_history[tid].append(wrists[0])
+            
+        history = self._wrist_history[tid]
+        if len(history) >= 5:
+            # Calculate velocity over the last 5 frames
+            dist_moved = _distance(history[-1], history[-5])
+            # If hand moved fast recently (>45px per 5 frames) right before concealment
+            if dist_moved > 45.0:
+                kinematic_score += 0.5
+                
+        # Calculate arm angle
+        if arms:
+            for s, e, w in arms:
+                angle = _angle_3pt(s, e, w)
+                # If arm is bent sharply (e.g. less than 110 degrees)
+                if angle < 110.0:
+                    kinematic_score += 0.5
+
+        # We trigger if there's a concealment intersection. We increase conviction if kinematics match.
+        if intersect and kinematic_score > 0:
+            self._suspicious_counter[tid] += 2 # Accumulate faster if highly suspicious
+        elif intersect:
             self._suspicious_counter[tid] += 1
         else:
             self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 1)
 
         count = self._suspicious_counter[tid]
         if count >= SUSPICIOUS_FRAMES_THRESHOLD:
-            conf = min(0.97, 0.50 + count * 0.015)
+            conf = min(0.98, 0.60 + (count - SUSPICIOUS_FRAMES_THRESHOLD) * 0.02 + kinematic_score * 0.1)
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
@@ -408,8 +459,9 @@ class Detector:
             wy = y1 + (y2 - y1)/2
             wrists = [[wx, wy]]
             hips = [[wx, wy + 40]]
+            arms = [[[wx, wy - 40], [wx + 20, wy - 20], [wx, wy]]]
             
-            is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, bags, annotated.copy())
+            is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, bags, annotated.copy())
 
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color

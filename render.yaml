@@ -3,7 +3,7 @@ services:
     name: shopliftguard-backend
     env: docker
     plan: free
-    repo: https://github.com/Yz613/shoplifting-detector
+    repo: https://github.com/Yz613/shoplifting-legend
     envVars:
       - key: GOOGLE_CLIENT_ID
         sync: false

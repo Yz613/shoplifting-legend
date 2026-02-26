@@ -80,6 +80,9 @@ class Detector:
         self._person_colors:      dict[int, tuple] = {}
         # Historical sliding window for calculating velocity {person_id: [(wx, wy), ...]}
         self._wrist_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
+        # Advanced Heuristics trackers
+        self._head_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=15))
+        self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
 
         # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
         self._frame_buffer: deque = deque(maxlen=150)
@@ -270,9 +273,11 @@ class Detector:
                 wrists = []
                 hips = []
                 arms = []
+                head = None
                 if keypoints is not None and keypoints.xy is not None:
                     kpts = keypoints.xy[i]
                     if len(kpts) > 12: # YOLO pose has 17 keypoints
+                        nose = kpts[0].tolist()
                         ls = kpts[5].tolist()
                         rs = kpts[6].tolist()
                         le = kpts[7].tolist()
@@ -281,6 +286,9 @@ class Detector:
                         rw = kpts[10].tolist()
                         lh = kpts[11].tolist()
                         rh = kpts[12].tolist()
+                        
+                        if nose[0] > 0 and nose[1] > 0: head = nose
+                        
                         # Only use valid points
                         if lw[0] > 0 and lw[1] > 0: wrists.append(lw)
                         if rw[0] > 0 and rw[1] > 0: wrists.append(rw)
@@ -289,15 +297,20 @@ class Detector:
                         
                         if ls[0] > 0 and le[0] > 0 and lw[0] > 0: arms.append((ls, le, lw))
                         if rs[0] > 0 and re[0] > 0 and rw[0] > 0: arms.append((rs, re, rw))
-                persons.append((tid, xyxy, conf, wrists, hips, arms))
+                persons.append((tid, xyxy, conf, wrists, hips, arms, head))
 
         self.active_persons = len(persons)
-        new_hand_boxes: dict[int, tuple] = {}
 
-        for tid, pbox, conf, wrists, hips, arms in persons:
+        # Cleanup lost tracks from loiter data
+        active_tids = {p[0] for p in persons if p[0] is not None}
+        for abandoned_tid in list(self._loiter_data.keys()):
+            if abandoned_tid not in active_tids:
+                del self._loiter_data[abandoned_tid]
+
+        for tid, pbox, conf, wrists, hips, arms, head in persons:
             color = self._color(tid or 0)
             
-            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, arms, bags, annotated.copy())
+            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, arms, head, bags, annotated.copy())
 
             x1, y1, x2, y2 = map(int, pbox)
 
@@ -332,7 +345,7 @@ class Detector:
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, pbox, wrists, hips, arms, bags, snap) -> bool:
+    def _evaluate_suspicious(self, tid, pbox, wrists, hips, arms, head, bags, snap) -> bool:
         if tid is None or not wrists:
             return False
             
@@ -360,10 +373,39 @@ class Detector:
                         break
                 if intersect: break
 
-        # 3. Kinematic Heuristics (Velocity & Angle)
+        # 3. Behavioral Heuristics (Loitering & Checking)
+        behavioral_score = 0.0
+        now = time.time()
+        cx, cy = (pbox[0] + pbox[2]) / 2, (pbox[1] + pbox[3]) / 2
+        
+        # Loitering Check
+        if tid not in self._loiter_data:
+            self._loiter_data[tid] = (now, cx, cy)
+        else:
+            start_time, start_cx, start_cy = self._loiter_data[tid]
+            # Reset anchor if they moved significantly (>100px)
+            if _distance((cx, cy), (start_cx, start_cy)) > 100:
+                self._loiter_data[tid] = (now, cx, cy)
+            else:
+                loiter_duration = now - start_time
+                if loiter_duration > 8.0: # 8 seconds relatively stationary
+                    behavioral_score += 0.3
+
+        # Checking behavior (Head scanning)
+        if head:
+            self._head_history[tid].append(head)
+        h_hist = self._head_history[tid]
+        if len(h_hist) >= 10:
+            # Sum of head movement distance over last 10 frames
+            head_travel = sum(_distance(h_hist[i], h_hist[i-1]) for i in range(1, len(h_hist)))
+            # If head is swiveling rapidly but body is loitering (classic scanning for cameras)
+            if head_travel > 60.0 and behavioral_score > 0:
+                behavioral_score += 0.4
+
+        # 4. Kinematic Heuristics (Velocity & Angle)
         kinematic_score = 0.0
         
-        # Update history
+        # Update hand history
         if wrists:
             self._wrist_history[tid].append(wrists[0])
             
@@ -373,7 +415,7 @@ class Detector:
             dist_moved = _distance(history[-1], history[-5])
             # If hand moved fast recently (>45px per 5 frames) right before concealment
             if dist_moved > 45.0:
-                kinematic_score += 0.5
+                kinematic_score += 0.4
                 
         # Calculate arm angle
         if arms:
@@ -381,10 +423,12 @@ class Detector:
                 angle = _angle_3pt(s, e, w)
                 # If arm is bent sharply (e.g. less than 110 degrees)
                 if angle < 110.0:
-                    kinematic_score += 0.5
+                    kinematic_score += 0.4
 
-        # We trigger if there's a concealment intersection. We increase conviction if kinematics match.
-        if intersect and kinematic_score > 0:
+        total_multiplier = kinematic_score + behavioral_score
+
+        # We trigger if there's a concealment intersection. We increase conviction if behavioral/kinematics match.
+        if intersect and total_multiplier > 0.5:
             self._suspicious_counter[tid] += 2 # Accumulate faster if highly suspicious
         elif intersect:
             self._suspicious_counter[tid] += 1
@@ -393,7 +437,7 @@ class Detector:
 
         count = self._suspicious_counter[tid]
         if count >= SUSPICIOUS_FRAMES_THRESHOLD:
-            conf = min(0.98, 0.60 + (count - SUSPICIOUS_FRAMES_THRESHOLD) * 0.02 + kinematic_score * 0.1)
+            conf = min(0.98, 0.50 + (count - SUSPICIOUS_FRAMES_THRESHOLD) * 0.02 + total_multiplier * 0.1)
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
@@ -460,8 +504,9 @@ class Detector:
             wrists = [[wx, wy]]
             hips = [[wx, wy + 40]]
             arms = [[[wx, wy - 40], [wx + 20, wy - 20], [wx, wy]]]
+            head = [wx, wy - 80]
             
-            is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, bags, annotated.copy())
+            is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, head, bags, annotated.copy())
 
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color

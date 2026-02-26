@@ -41,14 +41,6 @@ def _iou(a, b) -> float:
     areaB = (b[2] - b[0]) * (b[3] - b[1])
     return inter / float(areaA + areaB - inter + 1e-6)
 
-
-def _hand_region(pbox):
-    """Bottom-middle 45% of person bbox ≈ hand/arm zone."""
-    x1, y1, x2, y2 = pbox
-    h, w = y2 - y1, x2 - x1
-    return (x1 + w * 0.12, y1 + h * 0.52, x2 - w * 0.12, y2)
-
-
 class Detector:
     def __init__(
         self,
@@ -279,18 +271,9 @@ class Detector:
         for tid, pbox, conf, wrists, hips in persons:
             color = self._color(tid or 0)
             
-            # Form hand box from wrists for UI fallback if needed
-            hand_box = None
-            if wrists:
-                wx, wy = wrists[0]
-                hand_box = (wx - 20, wy - 20, wx + 20, wy + 20)
-            else:
-                hand_box = _hand_region(pbox)
-                
-            is_susp  = self._evaluate_suspicious(tid, wrists, hips, hand_box, bags, annotated.copy())
+            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, bags, annotated.copy())
 
             x1, y1, x2, y2 = map(int, pbox)
-            hx1, hy1, hx2, hy2 = map(int, hand_box)
 
             border = (0, 0, 220) if is_susp else color
             thickness = 3 if is_susp else 2
@@ -305,14 +288,11 @@ class Detector:
             cv2.putText(annotated, label, (x1, max(y1-8, 12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
 
-            self._draw_hand_box(annotated, (hx1, hy1, hx2, hy2), is_susp)
-
-            if is_susp and tid:
-                new_hand_boxes[tid] = (hx1, hy1, hx2, hy2)
-
             if wrists:
                 for wx, wy in wrists:
-                    cv2.circle(annotated, (int(wx), int(wy)), 5, (0, 255, 0), -1)
+                    # Flash wrists if suspicious
+                    wc = (0, 0, 255) if (is_susp and (self.frame_count // FLASH_PERIOD) % 2 == 0) else (0, 255, 0)
+                    cv2.circle(annotated, (int(wx), int(wy)), 6, wc, -1)
 
         for bbox in bags:
             bx1, by1, bx2, by2 = map(int, bbox)
@@ -321,39 +301,39 @@ class Detector:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 215, 255), 1)
 
         with self._lock:
-            self.active_hand_boxes = new_hand_boxes
+            # Removed active_hand_boxes usage, we don't need to report it externally
+            pass
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, wrists, hips, hand_box, bags, snap) -> bool:
-        if tid is None:
+    def _evaluate_suspicious(self, tid, pbox, wrists, hips, bags, snap) -> bool:
+        if tid is None or not wrists:
             return False
             
         intersect = False
-        # Phase 7 State-of-the-Art Logic: Check if exact wrist (X,Y) falls inside bag box OR is very close to a hip (pocket)
-        if wrists:
-            for wx, wy in wrists:
-                # 1. Bag Check
-                for bx1, by1, bx2, by2 in bags:
-                    pad = 15
-                    if (bx1 - pad) <= wx <= (bx2 + pad) and (by1 - pad) <= wy <= (by2 + pad):
+        
+        # 1. Filter bags strictly to those overlapping the person's bounding box
+        # This prevents someone from triggering an alert just by walking behind a backpack on a shelf.
+        associated_bags = [b for b in bags if _iou(pbox, b) > 0.0]
+
+        # 2. Check High-Fidelity Pose Triggers (Wrists into Bag or Pocket)
+        for wx, wy in wrists:
+            # 2a. Bag concealment check
+            for bx1, by1, bx2, by2 in associated_bags:
+                pad = 12
+                if (bx1 - pad) <= wx <= (bx2 + pad) and (by1 - pad) <= wy <= (by2 + pad):
+                    intersect = True
+                    break
+            if intersect: break
+            
+            # 2b. Pocket concealment check (wrist in extreme proximity to hip)
+            if hips:
+                for hx, hy in hips:
+                    dist = ((wx - hx)**2 + (wy - hy)**2) ** 0.5
+                    if dist < 40:  # ~40px threshold for pocket
                         intersect = True
                         break
                 if intersect: break
-                
-                # 2. Pocket Check (Hip Proximity)
-                if not intersect and hips:
-                    for hx, hy in hips:
-                        dist = ((wx - hx)**2 + (wy - hy)**2) ** 0.5
-                        if dist < 45:  # roughly 45 pixels threshold for "hand in pocket"
-                            intersect = True
-                            break
-                    if intersect: break
-        else:
-            # Fallback naive logic
-            max_iou = max((_iou(hand_box, b) for b in bags), default=0.0)
-            if max_iou >= SUSPICIOUS_IOU_THRESHOLD:
-                intersect = True
 
         if intersect:
             self._suspicious_counter[tid] += 1
@@ -383,29 +363,7 @@ class Detector:
             return True
         return False
 
-    # ── Hand box drawing (flashing when suspicious) ───────────────────────────
-
-    def _draw_hand_box(self, frame, hbox, suspicious: bool):
-        hx1, hy1, hx2, hy2 = hbox
-        flash_on = (self.frame_count // FLASH_PERIOD) % 2 == 0
-
-        if suspicious:
-            # Thick red flashing box
-            if flash_on:
-                # Filled semi-transparent red overlay
-                overlay = frame.copy()
-                cv2.rectangle(overlay, (hx1, hy1), (hx2, hy2), (0, 0, 255), -1)
-                cv2.addWeighted(overlay, 0.30, frame, 0.70, 0, frame)
-                cv2.rectangle(frame, (hx1-2, hy1-2), (hx2+2, hy2+2), (0, 0, 255), 4)
-            else:
-                cv2.rectangle(frame, (hx1, hy1), (hx2, hy2), (0, 80, 255), 2)
-
-            # Label
-            cv2.putText(frame, "HAND ⚠", (hx1, hy1-6),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
-        else:
-            # Subtle cyan box (always drawn for debug transparency)
-            cv2.rectangle(frame, (hx1, hy1), (hx2, hy2), (200, 200, 40), 1)
+        # Removed legacy fallback `_draw_hand_box` and unused store BG generators
 
     # ── Demo loop ─────────────────────────────────────────────────────────────
 
@@ -414,7 +372,10 @@ class Detector:
         W, H = 960, 540
         try:
             while self._running:
-                frame    = self._make_store_bg(W, H)
+                # Minimal blank canvas for demo loops
+                frame = np.zeros((H, W, 3), dtype=np.uint8)
+                cv2.putText(frame, "DEMO MODE ACTIVE", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+                
                 annotated = self._process_frame(frame)
                 with self._lock:
                     self._annotated_frame = annotated
@@ -430,27 +391,25 @@ class Detector:
         persons = [
             {"id": 1, "x": int(W*.18 + W*.05*np.sin(t*.5)), "y": int(H*.28), "w": 85,  "h": 210},
             {"id": 2, "x": int(W*.52 + W*.03*np.cos(t*.3)), "y": int(H*.24), "w": 92,  "h": 225},
-            {"id": 3, "x": int(W*.77),                       "y": int(H*.32 + H*.03*np.sin(t*.7)), "w": 78, "h": 195},
         ]
         p2 = persons[1]
         bag_box = (p2["x"]+12, p2["y"]+p2["h"]//2, p2["x"]+62, p2["y"]+p2["h"]//2+65)
         bags = [bag_box]
 
         self.active_persons = len(persons)
-        new_hand: dict[int, tuple] = {}
 
         for p in persons:
             x1, y1, x2, y2 = p["x"], p["y"], p["x"]+p["w"], p["y"]+p["h"]
             pid  = p["id"]
             pbox = (x1, y1, x2, y2)
-            hbox = tuple(map(int, _hand_region(pbox)))
             
             # Generate dummy wrists for demo
-            wx = hbox[0] + (hbox[2] - hbox[0])/2
-            wy = hbox[1] + (hbox[3] - hbox[1])/2
+            wx = x1 + (x2 - x1)/2
+            wy = y1 + (y2 - y1)/2
             wrists = [[wx, wy]]
+            hips = [[wx, wy + 40]]
             
-            is_s = self._evaluate_suspicious(pid, wrists, [], hbox, bags, annotated.copy())
+            is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, bags, annotated.copy())
 
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color
@@ -458,47 +417,19 @@ class Detector:
 
             if is_s:
                 cv2.rectangle(annotated, (x1-2, y1-2), (x2+2, y2+2), (0,0,255), 3)
-                new_hand[pid] = hbox
 
             cv2.rectangle(annotated, (x1, y1), (x2, y2), border, thick)
             label = f"P-{pid}" + ("  WARNING" if is_s else "")
             cv2.putText(annotated, label, (x1, max(y1-8,12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
-            self._draw_hand_box(annotated, hbox, is_s)
             
-            for wx, wy in wrists:
-                cv2.circle(annotated, (int(wx), int(wy)), 5, (0, 255, 0), -1)
+            for rx, ry in wrists:
+                cv2.circle(annotated, (int(rx), int(ry)), 5, (0, 255, 0), -1)
 
         for bx1, by1, bx2, by2 in bags:
             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0,215,255), 2)
             cv2.putText(annotated, "Bag", (bx1, by1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0,215,255), 1)
-
-        with self._lock:
-            self.active_hand_boxes = new_hand
-
-    def _make_store_bg(self, W, H) -> np.ndarray:
-        frame = np.zeros((H, W, 3), dtype=np.uint8)
-        for y in range(H):
-            v = int(52 + (y/H)*58)
-            frame[y, :] = (v, max(0, v-5), max(0, v-12))
-        frame[:58, :] = (22, 22, 28)
-        for sx in [60, 145, 230, W-75, W-160, W-245]:
-            for sy in [78, 138, 198, 258]:
-                cv2.rectangle(frame, (sx-42, sy), (sx+42, sy+50), (75, 65, 55), -1)
-                cv2.rectangle(frame, (sx-42, sy), (sx+42, sy+50), (95, 85, 75), 1)
-                for i, c in enumerate([(175,55,55),(55,115,175),(55,175,85),(175,145,35)]):
-                    px = sx - 34 + i*19
-                    cv2.rectangle(frame, (px, sy+4), (px+15, sy+44), c, -1)
-        for lx in [W//4, W//2, 3*W//4]:
-            cv2.fillPoly(frame, [np.array([[lx-20,58],[lx+20,58],[lx+30,88],[lx-30,88]],np.int32)], (215,210,195))
-            ov = frame.copy()
-            cv2.ellipse(ov, (lx, 80), (58, 88), 0, 0, 360, (198,195,175), -1)
-            cv2.addWeighted(ov, 0.14, frame, 0.86, 0, frame)
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        cv2.putText(frame, f"CAM-01  {ts}", (10, H-12),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.38, (155,155,155), 1)
-        return frame
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 

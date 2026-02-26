@@ -181,6 +181,10 @@ async def startup():
     print("[Server] Ready — waiting for video source.")
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
+@app.get("/health")
+async def health_check():
+    return JSONResponse({"status": "ok"})
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     user = get_user(request)

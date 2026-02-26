@@ -145,8 +145,7 @@ class Detector:
             while self._running:
                 ret, frame = cap.read()
                 if not ret:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                    continue
+                    break
 
                 annotated = self._process_frame(frame)
 
@@ -259,20 +258,25 @@ class Detector:
                 conf = float(boxes.conf[i])
                 
                 wrists = []
+                hips = []
                 if keypoints is not None and keypoints.xy is not None:
                     kpts = keypoints.xy[i]
-                    if len(kpts) > 10: # YOLO pose has 17 keypoints
+                    if len(kpts) > 12: # YOLO pose has 17 keypoints
                         lw = kpts[9].tolist()
                         rw = kpts[10].tolist()
+                        lh = kpts[11].tolist()
+                        rh = kpts[12].tolist()
                         # Only use valid points
                         if lw[0] > 0 and lw[1] > 0: wrists.append(lw)
                         if rw[0] > 0 and rw[1] > 0: wrists.append(rw)
-                persons.append((tid, xyxy, conf, wrists))
+                        if lh[0] > 0 and lh[1] > 0: hips.append(lh)
+                        if rh[0] > 0 and rh[1] > 0: hips.append(rh)
+                persons.append((tid, xyxy, conf, wrists, hips))
 
         self.active_persons = len(persons)
         new_hand_boxes: dict[int, tuple] = {}
 
-        for tid, pbox, conf, wrists in persons:
+        for tid, pbox, conf, wrists, hips in persons:
             color = self._color(tid or 0)
             
             # Form hand box from wrists for UI fallback if needed
@@ -283,7 +287,7 @@ class Detector:
             else:
                 hand_box = _hand_region(pbox)
                 
-            is_susp  = self._evaluate_suspicious(tid, wrists, hand_box, bags, annotated.copy())
+            is_susp  = self._evaluate_suspicious(tid, wrists, hips, hand_box, bags, annotated.copy())
 
             x1, y1, x2, y2 = map(int, pbox)
             hx1, hy1, hx2, hy2 = map(int, hand_box)
@@ -321,20 +325,30 @@ class Detector:
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, wrists, hand_box, bags, snap) -> bool:
+    def _evaluate_suspicious(self, tid, wrists, hips, hand_box, bags, snap) -> bool:
         if tid is None:
             return False
             
         intersect = False
-        # Phase 7 State-of-the-Art Logic: Check if exact wrist (X,Y) falls inside bag box
+        # Phase 7 State-of-the-Art Logic: Check if exact wrist (X,Y) falls inside bag box OR is very close to a hip (pocket)
         if wrists:
             for wx, wy in wrists:
+                # 1. Bag Check
                 for bx1, by1, bx2, by2 in bags:
                     pad = 15
                     if (bx1 - pad) <= wx <= (bx2 + pad) and (by1 - pad) <= wy <= (by2 + pad):
                         intersect = True
                         break
                 if intersect: break
+                
+                # 2. Pocket Check (Hip Proximity)
+                if not intersect and hips:
+                    for hx, hy in hips:
+                        dist = ((wx - hx)**2 + (wy - hy)**2) ** 0.5
+                        if dist < 45:  # roughly 45 pixels threshold for "hand in pocket"
+                            intersect = True
+                            break
+                    if intersect: break
         else:
             # Fallback naive logic
             max_iou = max((_iou(hand_box, b) for b in bags), default=0.0)
@@ -436,7 +450,7 @@ class Detector:
             wy = hbox[1] + (hbox[3] - hbox[1])/2
             wrists = [[wx, wy]]
             
-            is_s = self._evaluate_suspicious(pid, wrists, hbox, bags, annotated.copy())
+            is_s = self._evaluate_suspicious(pid, wrists, [], hbox, bags, annotated.copy())
 
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color

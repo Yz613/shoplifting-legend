@@ -69,17 +69,19 @@ def require_auth(request: Request):
 # ── Auth Endpoints ────────────────────────────────────────────────────────────
 @app.get("/login")
 async def login(request: Request):
-    # Hardcode localhost so it perfectly matches the Google Console whitelist
-    redirect_uri = "http://localhost:8000/auth"
+    scheme = request.headers.get("x-forwarded-proto", "http")
+    host = request.headers.get("host", "localhost:8000")
+    redirect_uri = f"{scheme}://{host}/auth"
     return await oauth.google.authorize_redirect(request, redirect_uri)
 
 @app.get("/auth")
 async def auth(request: Request):
-    # Spoof the host header so authlib validates the internal request against localhost
-    headers = dict(request.scope.get("headers", []))
-    headers[b"host"] = b"localhost:8000"
-    request.scope["headers"] = [(k, v) for k, v in headers.items()]
-    
+    # Fastapi/Authlib behind proxy (Render) drops the https scheme.
+    # We must patch the request scope manually so authlib doesn't reject the token mismatch.
+    scheme = request.headers.get("x-forwarded-proto", "http")
+    if scheme == "https":
+        request.scope["scheme"] = "https"
+        
     try:
         token = await oauth.google.authorize_access_token(request)
         user = token.get('userinfo')
@@ -228,14 +230,7 @@ async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
 async def clear_alerts(user: dict = Depends(require_auth)):
     count = alert_manager.archive_all()
     # Also broadcast an event so all connected clients clear their screen instantly
-    for cb in alert_manager._callbacks:
-        try:
-            import asyncio
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                loop.create_task(cb({"type": "alerts_cleared"}))
-        except Exception:
-            pass
+    _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": count})
 
 @app.post("/api/alerts/{alert_id}/archive")
@@ -243,14 +238,7 @@ async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
     success = alert_manager.archive_alert(alert_id)
     if success:
         # Broadcast sync refresh to all watchers
-        for cb in alert_manager._callbacks:
-            try:
-                import asyncio
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    loop.create_task(cb({"type": "alerts_cleared"}))
-            except Exception:
-                pass
+        _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": success})
 
 @app.get("/api/stats")
@@ -377,3 +365,10 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False, log_level="info")
+
+@app.get("/api/alerts/history")
+async def get_alerts_history(user: dict = Depends(require_auth)):
+    """Return all archived alerts for the history log."""
+    # We fetch underlying private deque to get all history
+    history = [a.to_dict() for a in alert_manager._alerts if a.archived]
+    return JSONResponse({"alerts": history})

@@ -71,6 +71,7 @@ class Detector:
         confidence: float = 0.35,
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
+        custom_zone: Optional[list] = None,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id

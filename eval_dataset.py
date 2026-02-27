@@ -28,8 +28,8 @@ def evaluate_video(video_path: str) -> bool:
     return manager.total_count > 0
 
 def run_evaluation():
-    shoplifting_vids = sorted(glob.glob("dataset/shoplifting/*.mp4"))[:20]
-    normal_vids = sorted(glob.glob("dataset/normal/*.mp4"))[:20]
+    shoplifting_vids = sorted(glob.glob("dataset/shoplifting/*.mp4"))
+    normal_vids = sorted(glob.glob("dataset/normal/*.mp4"))
     
     # metrics
     TP = 0

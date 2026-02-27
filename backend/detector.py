@@ -367,7 +367,21 @@ class Detector:
             
         intersect = False
         
-        # 1. Filter bags strictly to those overlapping the person's bounding box
+        # --- FLOW 3: Context Zones & Spatial Scaling ---
+        px_center, py_center = (pbox[0] + pbox[2]) / 2, (pbox[1] + pbox[3]) / 2
+        p_width = pbox[2] - pbox[0]
+        p_height = pbox[3] - pbox[1]
+        
+        # 1. Checkout Zone Suppression
+        # Let's define a mock "checkout counter" zone at the bottom-left of the frame
+        # (Assuming typical CCV 1280x720, so x < 400, y > 400). In production this is drawn by the admin.
+        is_in_checkout = (px_center < 400 and py_center > 400)
+        
+        # Scale the "Pocket Region" threshold dynamically based on how far away the person is.
+        # If the person bounding box is huge, 40px is too small. If they are tiny, 40px is too big.
+        dynamic_pocket_dist = max(15.0, min(80.0, p_width * 0.18))
+        
+        # 2. Filter bags strictly to those overlapping the person's bounding box
         # This prevents someone from triggering an alert just by walking behind a backpack on a shelf.
         associated_bags = [b for b in bags if _iou(pbox, b) > 0.0]
 
@@ -384,7 +398,8 @@ class Detector:
             # 2b. Pocket concealment check (wrist in extreme proximity to hip)
             if hips:
                 for hx, hy in hips:
-                    if _distance((wx, wy), (hx, hy)) < 40:  # ~40px threshold for pocket
+                    # Flow 3: Use dynamic width-based bounding scaling instead of hard 40px
+                    if _distance((wx, wy), (hx, hy)) < dynamic_pocket_dist:
                         intersect = True
                         break
                 if intersect: break
@@ -461,6 +476,11 @@ class Detector:
         total_multiplier = kinematic_score + behavioral_score
 
         # We trigger if there's a concealment intersection. We massively penalize if no item was held.
+        # Flow 3: Heavily penalize the counter if the person is in the checkout zone
+        if is_in_checkout:
+            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 3)
+            return False
+
         if intersect and was_holding_item:
             self._suspicious_counter[tid] += 2 + math.floor(total_multiplier)
         elif intersect and not was_holding_item:

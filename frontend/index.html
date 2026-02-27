@@ -1049,9 +1049,16 @@
                 document.getElementById('hud-elements').classList.remove('hidden');
                 document.getElementById('video-empty').classList.add('hidden');
                 const r = await fetch('/api/upload', { method: 'POST', body: fd });
-                if (!r.ok) throw new Error();
+                if (!r.ok) {
+                    const errText = await r.text();
+                    alert('Upload failed: ' + errText);
+                    throw new Error(errText);
+                }
                 startStream('FILE: ' + file.name.substring(0, 10));
-            } catch (e) { alert('Upload failed'); }
+            } catch (e) {
+                console.error(e);
+                document.getElementById('hud-source').textContent = "UPLOAD FAILED";
+            }
         }
         async function switchToDemo() {
             await fetch('/api/source/demo', { method: 'POST' });

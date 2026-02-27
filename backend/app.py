@@ -283,11 +283,26 @@ async def use_demo(user: dict = Depends(require_auth)):
 @app.post("/api/upload")
 async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth)):
     global current_source_label
-    save_path = UPLOADS_DIR / file.filename
-    save_path.write_bytes(await file.read())
-    current_source_label = file.filename
-    start_detector(source=str(save_path), use_demo=False, filename=file.filename)
-    return {"status": "ok", "filename": file.filename}
+    import shutil
+    try:
+        # Sanitize filename
+        safe_name = "".join(c for c in file.filename if c.isalnum() or c in "._- ")
+        if not safe_name: safe_name = "upload.mp4"
+        
+        save_path = UPLOADS_DIR / safe_name
+        
+        # Stream the upload instead of `await file.read()` which causes OOM on small instances
+        with open(save_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+            
+        current_source_label = safe_name
+        start_detector(source=str(save_path), use_demo=False, filename=safe_name)
+        return {"status": "ok", "filename": safe_name}
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 # ── Custom Zones ──────────────────────────────────────────────────────────────
 @app.post("/api/zones")

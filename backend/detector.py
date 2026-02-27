@@ -87,6 +87,10 @@ class Detector:
         self._head_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=15))
         self._merch_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=30)) # Was holding item in last second?
         self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
+        
+        # Flow 2: Verification Buffers
+        self._verification_buffer: dict[int, list] = defaultdict(list)
+        self._verification_state:  dict[int, str] = defaultdict(lambda: "MONITORING") # MONITORING, COLLECTING, ALERTING
 
         # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
         self._frame_buffer: deque = deque(maxlen=150)
@@ -470,7 +474,56 @@ class Detector:
             self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 1)
 
         count = self._suspicious_counter[tid]
-        if count >= SUSPICIOUS_FRAMES_THRESHOLD:
+        
+        # --- Flow 2: Two-Stage Verification Logic ---
+        PROPOSAL_THRESHOLD = 5
+        VERIFICATION_FRAMES = 15
+        
+        state = self._verification_state[tid]
+        
+        # Stage 1: Proposal triggers collection
+        if count >= PROPOSAL_THRESHOLD and state == "MONITORING":
+            self._verification_state[tid] = "COLLECTING"
+            self._verification_buffer[tid] = []
+            
+        # Stage 2: Collect Verification Data
+        if self._verification_state[tid] == "COLLECTING":
+            # Store frame data for the validation check
+            closest_bag_dist = 9999
+            if associated_bags and wrists:
+                bx1, by1, bx2, by2 = associated_bags[0]
+                bcx, bcy = (bx1+bx2)/2, (by1+by2)/2
+                wx, wy = wrists[0]
+                closest_bag_dist = _distance((wx, wy), (bcx, bcy))
+                
+            self._verification_buffer[tid].append({
+                "intersect": intersect,
+                "holding": holding_item_now,
+                "dist": closest_bag_dist,
+                "score": count
+            })
+            
+            # Run Validation Model once buffer is full
+            if len(self._verification_buffer[tid]) >= VERIFICATION_FRAMES:
+                buffer = self._verification_buffer[tid]
+                self._verification_state[tid] = "MONITORING" # reset unless alert triggers
+                
+                # Heuristic "Model": 
+                # Has the wrist consistently been near the bag while holding an item, 
+                # culminating in a disappearance or deep intersection?
+                
+                intersections = sum(1 for f in buffer if f["intersect"])
+                items_held    = sum(1 for f in buffer if f["holding"])
+                
+                # Require majority of the sequence to be actively holding/intersecting
+                if intersections >= (VERIFICATION_FRAMES * 0.4) and items_held >= (VERIFICATION_FRAMES * 0.2):
+                    self._verification_state[tid] = "ALERTING"
+                else:
+                    # Verification FAILED. Suppress the false positive!
+                    self._suspicious_counter[tid] = 0 
+        
+        # Only Trigger Actual Alert if validation passed
+        if count >= SUSPICIOUS_FRAMES_THRESHOLD and self._verification_state[tid] == "ALERTING":
             conf = min(0.98, 0.50 + (count - SUSPICIOUS_FRAMES_THRESHOLD) * 0.02 + total_multiplier * 0.1)
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
@@ -479,18 +532,22 @@ class Detector:
                 description=f"Person #{tid} detected concealing merchandise",
                 frame=snap,
             )
-            # If a new alert was successfully registered, queue a video clip
             if alert:
                 self._pending_clips.append({
                     "alert_id": alert.id,
                     "frames_collected": list(self._frame_buffer),
-                    "frames_needed": 75,  # 3 seconds at ~25fps
+                    "frames_needed": 75,
                     "fps": 25.0,
                     "w": snap.shape[1],
                     "h": snap.shape[0]
                 })
+            # Reset state after alerting
+            self._verification_state[tid] = "MONITORING"
+            self._suspicious_counter[tid] = 0
             return True
-        return False
+            
+        # Draw red box if in ALERTING state, else return normally
+        return self._verification_state[tid] == "ALERTING" or self._verification_state[tid] == "COLLECTING"
 
         # Removed legacy fallback `_draw_hand_box` and unused store BG generators
 

@@ -756,33 +756,35 @@
         // --- HISTORY VIEW ---
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
-            tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching records...</div></td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`;
             try {
-                // Note: The UI mockup wants a history tab. 
-                // We will fetch ALL alerts and filter out archived ones locally if a /archive GET doesn't exist yet, 
-                // but since /api/alerts only returns active ones, we might need a backend change.
-                // Assuming `/api/alerts` now has active. Let's ask Python backend for all?
-                // For now we just hit API, if backend is unmodified this might return empty.
                 const r = await fetch('/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No archived history available (Requires Backend Endpoint /api/alerts/history)</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`;
                     return;
                 }
                 const d = await r.json();
                 if (!d.alerts || d.alerts.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No archived alerts found.</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`;
                     return;
                 }
 
                 tbody.innerHTML = '';
-                d.alerts.reverse().forEach(a => {
+                d.alerts.forEach(a => {
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">image_not_supported</span></div>';
-                    if (a.frame_b64) {
+                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
+                    if (a.video_url) {
+                        // We use the video as a thumbnail if there's no b64
+                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
+                    } else if (a.frame_b64) {
                         thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
                     }
+
+                    const statusBadge = a.archived
+                        ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
+                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
 
                     row.innerHTML = `
                         <td class="px-6 py-4">
@@ -792,18 +794,16 @@
                         </td>
                         <td class="px-6 py-4">
                             <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(8, 16)}</div>
+                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
                         </td>
                         <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
                         <td class="px-6 py-4">
-                            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">
-                                ARCHIVED
-                            </span>
+                            ${statusBadge}
                         </td>
                         <td class="px-6 py-4 text-right">
-                            <button onclick="alert('Viewing archived details coming soon!')" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                            <button onclick="window.open('${a.video_url}', '_blank')" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
                                 <span class="material-symbols-outlined text-xl">open_in_new</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review</span>
+                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
                             </button>
                         </td>
                     `;

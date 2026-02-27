@@ -9,6 +9,19 @@ from typing import List, Optional
 import base64
 import numpy as np
 import cv2
+import os
+from datetime import datetime
+from pathlib import Path
+from dotenv import load_dotenv
+
+try:
+    from supabase import create_client, Client
+    load_dotenv()
+    SUPABASE_URL = os.environ.get("SUPABASE_URL")
+    SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
+    supabase: Optional[Client] = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
+except ImportError:
+    supabase = None
 
 
 @dataclass
@@ -76,7 +89,7 @@ class AlertManager:
             frame_b64 = base64.b64encode(buf).decode("utf-8")
 
         alert = Alert(
-            id=str(uuid.uuid4())[:8],
+            id=str(uuid.uuid4()),
             person_id=person_id,
             timestamp=now,
             confidence=round(confidence, 2),
@@ -101,11 +114,45 @@ class AlertManager:
 
     def notify_video_ready(self, alert_id: str, video_filename: str):
         """Called by Detector when the asynchronous 6s MP4 finishes building."""
-        # Find the alert
+        video_path = Path(__file__).parent / "alerts" / video_filename
+        
+        # 1. Upload to Supabase Storage if configured
+        cloud_url = None
+        if supabase is not None and video_path.exists():
+            try:
+                with open(video_path, "rb") as f:
+                    # Upload using the alert_id for consistency, keeping the .mp4 extension
+                    supabase.storage.from_("alert-videos").upload(video_filename, f.read(), file_options={"content-type": "video/mp4"})
+                
+                # Get the absolute public URL from Supabase
+                cloud_url = supabase.storage.from_("alert-videos").get_public_url(video_filename)
+                print(f"[Supabase] Uploaded video: {cloud_url}")
+            except Exception as e:
+                print(f"[Supabase] Video upload failed: {e}")
+
+        # 2. Find the alert and update URL
         for a in self._alerts:
             if a.id == alert_id:
-                a.video_url = f"/alerts/{video_filename}"
-                # Broadcast the update
+                a.video_url = cloud_url if cloud_url else f"/alerts/{video_filename}"
+                
+                # 3. Insert Alert record into Supabase PostgreSQL
+                if supabase is not None:
+                    try:
+                        timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(a.timestamp))
+                        supabase.table("alerts").insert({
+                            "id": a.id,
+                            "camera_id": a.camera_id,
+                            "description": a.description,
+                            "confidence": a.confidence,
+                            "timestamp": timestamp_iso,
+                            "video_url": a.video_url,
+                            "status": "active"
+                        }).execute()
+                        print(f"[Supabase] Inserted alert row {a.id}")
+                    except Exception as e:
+                        print(f"[Supabase] DB Insert failed: {e}")
+
+                # 4. Broadcast the update to WebSockets
                 for cb in self._callbacks:
                     try:
                         import asyncio
@@ -122,16 +169,28 @@ class AlertManager:
 
     def archive_alert(self, alert_id: str) -> bool:
         """Marks a single alert as archived."""
+        if supabase is not None:
+            try:
+                supabase.table("alerts").update({"status": "archived"}).eq("id", alert_id).execute()
+            except Exception as e:
+                print(f"[Supabase] DB Update failed: {e}")
+
         for a in self._alerts:
             if a.id == alert_id:
                 if not a.archived:
                     a.archived = True
                     return True
                 return False
-        return False
+        return True # Return true even if not in local memory, since we updated cloud
 
     def archive_all(self):
         """Marks all current alerts as archived."""
+        if supabase is not None:
+            try:
+                supabase.table("alerts").update({"status": "archived"}).eq("status", "active").execute()
+            except Exception as e:
+                print(f"[Supabase] DB Update failed: {e}")
+
         count = 0
         for a in self._alerts:
             if not a.archived:
@@ -140,9 +199,76 @@ class AlertManager:
         return count
 
     def get_recent(self, limit: int = 50) -> List[dict]:
-        # Only return unarchived alerts to the frontend
+        # If Supabase is connected, treat it as the source of truth for history
+        if supabase is not None:
+            try:
+                # the javascript client sends limits, let's respect it
+                res = supabase.table("alerts").select("*").eq("status", "active").order("timestamp", desc=True).limit(limit).execute()
+                if res.data is not None:
+                    formatted = []
+                    for row in res.data:
+                        try:
+                            # Parse ISO 8601 string back to float timestamp
+                            ts_str = row["timestamp"].replace("Z", "+00:00")
+                            ts_float = datetime.fromisoformat(ts_str).timestamp()
+                        except:
+                            ts_float = 0.0
+
+                        formatted.append({
+                            "id": row["id"],
+                            "person_id": 0, # Placeholder
+                            "timestamp": ts_float,
+                            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
+                            "time_ago": _time_ago(ts_float),
+                            "confidence": row["confidence"],
+                            "camera_id": row["camera_id"],
+                            "description": row["description"],
+                            "video_url": row["video_url"],
+                            "archived": False,
+                            "frame_b64": None
+                        })
+                    return formatted
+            except Exception as e:
+                print(f"[Supabase] DB Fetch failed: {e}")
+
+        # Fallback to local memory
         active = [a for a in self._alerts if not a.archived]
         return [a.to_dict() for a in active[:limit]]
+
+    def get_history(self, limit: int = 500) -> List[dict]:
+        """Fetch all alerts including archived ones for the history tab."""
+        if supabase is not None:
+            try:
+                res = supabase.table("alerts").select("*").order("timestamp", desc=True).limit(limit).execute()
+                if res.data is not None:
+                    formatted = []
+                    for row in res.data:
+                        try:
+                            # Parse ISO 8601 string back to float timestamp
+                            ts_str = row["timestamp"].replace("Z", "+00:00")
+                            ts_float = datetime.fromisoformat(ts_str).timestamp()
+                        except:
+                            ts_float = 0.0
+
+                        formatted.append({
+                            "id": row["id"],
+                            "person_id": 0,
+                            "timestamp": ts_float,
+                            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
+                            "time_ago": _time_ago(ts_float),
+                            "confidence": row["confidence"],
+                            "camera_id": row["camera_id"],
+                            "description": row["description"],
+                            "video_url": row["video_url"],
+                            "archived": row["status"] == "archived",
+                            "frame_b64": None
+                        })
+                    return formatted
+            except Exception as e:
+                print(f"[Supabase] DB History Fetch failed: {e}")
+        
+        # Fallback
+        return [a.to_dict() for a in self._alerts][:limit]
 
     @property
     def total_count(self) -> int:

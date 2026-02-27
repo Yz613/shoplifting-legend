@@ -228,6 +228,10 @@ async def video_feed(request: Request):
 async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
     return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
 
+@app.get("/api/alerts/history")
+async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
+    return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
+
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):
     count = alert_manager.archive_all()

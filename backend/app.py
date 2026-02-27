@@ -44,6 +44,7 @@ alert_manager = AlertManager()
 detector:        Optional[Detector]       = None
 detector_thread: Optional[threading.Thread] = None
 current_source_label: str = "WAITING"
+current_custom_zone: Optional[list] = None
 
 ws_clients: list[WebSocket] = []
 
@@ -170,6 +171,7 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
         camera_id=f"CAM-{int(time.time()) % 1000:03d}",
         use_demo_mode=use_demo,
         recording_path=rec_path,
+        custom_zone=current_custom_zone,
     )
 
     src = source if source is not None else 0
@@ -276,6 +278,26 @@ async def upload_video(file: UploadFile = File(...), user: dict = Depends(requir
     current_source_label = file.filename
     start_detector(source=str(save_path), use_demo=False, filename=file.filename)
     return {"status": "ok", "filename": file.filename}
+
+# ── Custom Zones ──────────────────────────────────────────────────────────────
+@app.post("/api/zones")
+async def save_custom_zone(request: Request, user: dict = Depends(require_auth)):
+    global current_custom_zone, detector
+    data = await request.json()
+    new_zone = data.get("zone")
+    if new_zone and isinstance(new_zone, list):
+        current_custom_zone = new_zone
+        if detector:
+            detector.set_custom_zone(new_zone)
+    return {"status": "ok", "zone": current_custom_zone}
+
+@app.delete("/api/zones")
+async def clear_custom_zone(user: dict = Depends(require_auth)):
+    global current_custom_zone, detector
+    current_custom_zone = None
+    if detector:
+        detector.set_custom_zone(None)
+    return {"status": "ok"}
 
 # ── Recordings ────────────────────────────────────────────────────────────────
 @app.get("/api/recordings")

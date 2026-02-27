@@ -181,12 +181,11 @@
                 </div>
                 <div class="flex items-center gap-4">
                     <div class="flex gap-2">
-                        <button onclick="triggerUpload()"
-                            class="bg-primary/20 hover:bg-primary/40 border border-primary text-primary px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span
-                                class="material-symbols-outlined text-[14px] align-middle mr-1">upload_file</span>Upload
+                        <button id="btn-draw-zone" onclick="toggleZoneDrawMode()"
+                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors">
+                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone
                         </button>
-                        <button onclick="switchToWebcam()"
+                        <button onclick="triggerUpload()" <button onclick="switchToWebcam()"
                             class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
                             Webcam
                         </button>
@@ -248,6 +247,10 @@
                         <!-- The actual image feed from the backend -->
                         <img id="video-stream" src=""
                             class="absolute inset-0 w-full h-full object-contain hidden z-10" />
+
+                        <!-- Zone Drawing Canvas -->
+                        <canvas id="zone-canvas"
+                            class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
 
                         <!-- Alert video player (takes over main feed) -->
                         <video id="main-alert-video" src=""
@@ -906,6 +909,129 @@
                     document.getElementById('hud-elements').classList.add('hidden');
                 }
             }).catch(() => { });
+        }
+
+        // --- ZONE DRAWING LOGIC ---
+        let isDrawingZone = false;
+        let zonePoints = [];
+
+        function toggleZoneDrawMode() {
+            const btn = document.getElementById('btn-draw-zone');
+            const canvas = document.getElementById('zone-canvas');
+            const videoEmpty = document.getElementById('video-empty');
+
+            // Cannot draw if no video is active
+            if (!videoEmpty.classList.contains('hidden') && !isDrawingZone) {
+                alert("Please start a video feed first before drawing a zone.");
+                return;
+            }
+
+            isDrawingZone = !isDrawingZone;
+
+            if (isDrawingZone) {
+                // Enter Drawing Mode
+                btn.classList.replace('bg-fuchsia-900/40', 'bg-fuchsia-600');
+                btn.classList.replace('text-fuchsia-300', 'text-white');
+                btn.innerHTML = '<span class="material-symbols-outlined text-[14px] align-middle mr-1">check</span>Save Zone';
+
+                canvas.classList.remove('hidden', 'pointer-events-none');
+
+                // Match canvas internal resolution to the display size of the bounding box
+                const rect = canvas.getBoundingClientRect();
+                canvas.width = rect.width;
+                canvas.height = rect.height;
+
+                zonePoints = []; // reset
+                drawZonePolygon();
+
+            } else {
+                // Save and Exit Mode
+                btn.classList.replace('bg-fuchsia-600', 'bg-fuchsia-900/40');
+                btn.classList.replace('text-white', 'text-fuchsia-300');
+                btn.innerHTML = '<span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone';
+
+                canvas.classList.add('pointer-events-none');
+
+                // Send points to backend if there's an actual polygon (>2 points)
+                if (zonePoints.length > 2) {
+                    // Send normalized coordinates (0.0 to 1.0) so they scale independent of video resolution
+                    const normalizedPoints = zonePoints.map(p => ({
+                        x: p.x / canvas.width,
+                        y: p.y / canvas.height
+                    }));
+
+                    fetch('/api/zones', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ zone: normalizedPoints })
+                    }).then(r => r.json()).then(data => {
+                        console.log("Zone saved successfully", data);
+                        // Briefly show a success indicator on the HUD
+                        const hudSource = document.getElementById('hud-source');
+                        const origText = hudSource.textContent;
+                        hudSource.textContent = "ZONE SAVED ✅";
+                        setTimeout(() => { hudSource.textContent = origText; }, 2000);
+                        canvas.classList.add('hidden'); // Clear the overlay after saving
+                    }).catch(e => {
+                        alert("Failed to save zone configuration.");
+                        console.error(e);
+                    });
+                } else {
+                    // Cleared/Cancelled
+                    fetch('/api/zones', { method: 'DELETE' }).catch(() => { });
+                    canvas.classList.add('hidden');
+                }
+            }
+        }
+
+        // Handle canvas clicks
+        document.getElementById('zone-canvas').addEventListener('click', (e) => {
+            if (!isDrawingZone) return;
+            const canvas = document.getElementById('zone-canvas');
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            zonePoints.push({ x, y });
+            drawZonePolygon();
+        });
+
+        function drawZonePolygon() {
+            const canvas = document.getElementById('zone-canvas');
+            const ctx = canvas.getContext('2d');
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            if (zonePoints.length === 0) return;
+
+            // Draw points & lines
+            ctx.beginPath();
+            ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
+            for (let i = 1; i < zonePoints.length; i++) {
+                ctx.lineTo(zonePoints[i].x, zonePoints[i].y);
+            }
+
+            // Close the polygon physically while drawing so it's clear
+            if (zonePoints.length > 2) {
+                ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
+                ctx.fillStyle = 'rgba(217, 70, 239, 0.2)'; // Fuchsia tint
+                ctx.fill();
+            }
+
+            ctx.strokeStyle = '#d946ef'; // Fuchsia line
+            ctx.lineWidth = 2;
+            ctx.setLineDash([5, 5]);
+            ctx.stroke();
+
+            // Draw anchor dots
+            ctx.setLineDash([]);
+            zonePoints.forEach(p => {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+                ctx.fillStyle = '#f0abfc';
+                ctx.fill();
+                ctx.stroke();
+            });
         }
 
         // --- SOURCE SWITCHING ---

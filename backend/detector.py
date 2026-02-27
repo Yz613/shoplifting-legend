@@ -77,6 +77,7 @@ class Detector:
         self.confidence     = confidence
         self.use_demo_mode  = use_demo_mode
         self.recording_path = recording_path
+        self.custom_zone = custom_zone
 
         # Per-track state
         self._suspicious_counter: dict[int, int] = defaultdict(int)
@@ -89,6 +90,7 @@ class Detector:
         self._item_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=30)) # {obj_id: [cx, cy, ...]}
         self._head_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=15))
         self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
+        self._intersect_ema:      dict[int, float] = defaultdict(float)
 
         # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
         self._frame_buffer: deque = deque(maxlen=150)
@@ -126,9 +128,20 @@ class Detector:
 
     # ── Public ────────────────────────────────────────────────────────────────
 
+    def set_custom_zone(self, zone: Optional[list]):
+        with self._lock:
+            self.custom_zone = zone
+
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
             frame = self._annotated_frame
+            # Draw the custom zone onto the stream so the user can verify it's active
+            if frame is not None and self.custom_zone and len(self.custom_zone) > 2:
+                frame = frame.copy()
+                H, W = frame.shape[:2]
+                pts = np.array([[(p['x']*W), (p['y']*H)] for p in self.custom_zone], np.int32)
+                cv2.polylines(frame, [pts], isClosed=True, color=(217, 70, 239), thickness=2)
+                
         if frame is None:
             return None
         _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
@@ -377,8 +390,14 @@ class Detector:
         p_height = pbox[3] - pbox[1]
         
         # 1. Checkout Zone Suppression
-        # Let's define a mock "checkout counter" zone at the bottom-left of the frame
-        is_in_checkout = (px_center < 400 and py_center > 400)
+        # Use custom drawn zone if available, otherwise fallback to mock zone
+        is_in_checkout = False
+        if getattr(self, 'custom_zone', None) and len(self.custom_zone) > 2:
+            H, W = snap.shape[:2]
+            pts = np.array([[(p['x']*W), (p['y']*H)] for p in self.custom_zone], np.int32)
+            is_in_checkout = cv2.pointPolygonTest(pts, (px_center, py_center), False) >= 0
+        else:
+            is_in_checkout = (px_center < 400 and py_center > 400)
         
         # Scale the "Pocket Region" threshold dynamically based on how far away the person is.
         dynamic_pocket_dist = max(15.0, min(80.0, p_width * 0.18))
@@ -445,6 +464,14 @@ class Detector:
                     break
             if holding_item_id: break
 
+        # Time-Series Smoothing: Exponential Moving Average
+        alpha = 0.35
+        current_val = 1.0 if intersect else 0.0
+        self._intersect_ema[tid] = (alpha * current_val) + ((1.0 - alpha) * self._intersect_ema[tid])
+        
+        # Consider it effectively intersecting if EMA > 0.4 (allows 2-3 dropped frames without resetting)
+        effective_intersect = self._intersect_ema[tid] > 0.4
+
         # FSM State Transitions
         current_state = self._person_state[tid]
         
@@ -455,14 +482,14 @@ class Detector:
             current_state = "HAS_ITEM"
             
         # HAS_ITEM -> ATTEMPT_CONCEAL
-        if current_state == "HAS_ITEM" and intersect:
+        if current_state == "HAS_ITEM" and effective_intersect:
             # E.g. Require M frames of intersection (simplified to instant)
             self._person_state[tid] = "ATTEMPT_CONCEAL"
             current_state = "ATTEMPT_CONCEAL"
             
         # ATTEMPT_CONCEAL -> CONCEAL_LIKELY (or revert to IDLE/HAS_ITEM)
         if current_state == "ATTEMPT_CONCEAL":
-            if not intersect:
+            if not effective_intersect:
                 if holding_item_id is not None:
                     self._person_state[tid] = "HAS_ITEM" # Item came back out
                 else:
@@ -523,8 +550,8 @@ class Detector:
         if arms:
             for s, e, w in arms:
                 angle = _angle_3pt(s, e, w)
-                # If arm is bent sharply (e.g. less than 110 degrees)
-                if angle < 110.0:
+                # If arm is bent sharply (e.g. less than 135 degrees)
+                if angle < 135.0:
                     kinematic_score += 0.4
 
         total_multiplier = kinematic_score + behavioral_score

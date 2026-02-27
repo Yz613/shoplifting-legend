@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional, Generator
 import cv2
 import numpy as np
+import torch
 
 try:
     from ultralytics import YOLO
@@ -111,8 +112,23 @@ class Detector:
         # Load model
         if YOLO_AVAILABLE and not use_demo_mode:
             print(f"[Detector] Loading {model_size}.pt and {model_size}-pose.pt …")
+            
+            if getattr(torch, "has_mps", False) or (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+                self.device = "mps"
+                self.use_half = True
+            elif torch.cuda.is_available():
+                self.device = "cuda"
+                self.use_half = True
+            else:
+                self.device = "cpu"
+                self.use_half = False
+                
+            print(f"[Detector] Compute Device: {self.device.upper()} (FP16: {self.use_half})")
+
             self.model_bag = YOLO(f"{model_size}.pt")
             self.model_pose = YOLO(f"{model_size}-pose.pt")
+            self.model_bag.to(self.device)
+            self.model_pose.to(self.device)
             self.model_bag.fuse()
             self.model_pose.fuse()
             self.model = True # Backward compatibility check
@@ -264,6 +280,9 @@ class Detector:
             classes=[PERSON_CLASS],
             tracker="botsort.yaml",
             verbose=False,
+            device=self.device,
+            half=self.use_half,
+            imgsz=480,
         )
 
         results_bags = self.model_bag.track(
@@ -274,6 +293,9 @@ class Detector:
             iou=0.45,
             classes=list(BAG_CLASSES | MERCH_CLASSES),
             verbose=False,
+            device=self.device,
+            half=self.use_half,
+            imgsz=480,
         )
 
         bags = []

@@ -16,6 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, R
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
@@ -27,7 +28,16 @@ load_dotenv()
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ShopliftGuard API")
 
-app.add_middleware(SessionMiddleware, secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"))
+# Add ProxyHeadersMiddleware to trust the X-Forwarded-Proto from Render
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
+
+# Explicitly configure session. Use lax for OAuth top-level redirects.
+app.add_middleware(
+    SessionMiddleware, 
+    secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"),
+    same_site="lax",
+    https_only=False # Render terminates HTTPS, but ProxyHeaders fixes the scheme
+)
 
 oauth = OAuth()
 oauth.register(
@@ -77,20 +87,16 @@ async def login(request: Request):
 
 @app.get("/auth")
 async def auth(request: Request):
-    # Fastapi/Authlib behind proxy (Render) drops the https scheme.
-    # We must patch the request scope manually so authlib doesn't reject the token mismatch.
-    scheme = request.headers.get("x-forwarded-proto", "http")
-    if scheme == "https":
-        request.scope["scheme"] = "https"
-        
     try:
         token = await oauth.google.authorize_access_token(request)
         user = token.get('userinfo')
         if user:
             request.session['user'] = dict(user)
+        return RedirectResponse(url='/')
     except Exception as e:
         print("Auth error:", e)
-    return RedirectResponse(url='/')
+        # Instead of silently failing, show the error to the user
+        return HTMLResponse(f"<h3>Authentication Failed</h3><p>{str(e)}</p><br><a href='/login'>Try Again</a>")
 
 @app.get("/logout")
 async def logout(request: Request):

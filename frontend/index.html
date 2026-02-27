@@ -197,6 +197,10 @@
                             class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
                             Demo
                         </button>
+                        <button onclick="connectColab()"
+                            class="bg-blue-900/40 hover:bg-blue-800 border border-blue-500 text-blue-300 px-3 py-1 rounded text-xs font-bold transition-colors ml-2">
+                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">cloud</span>Colab GPU
+                        </button>
                     </div>
                     <div class="text-right ml-4">
                         <p class="text-xs text-slate-400">Terminal ID</p>
@@ -537,6 +541,10 @@
 
     <!-- Application Script -->
     <script>
+        // --- GLOBALS ---
+        window.API_URL = localStorage.getItem('API_URL') || '';
+        let ws = null;
+
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
             // Update buttons visually
@@ -562,7 +570,6 @@
         }
 
         // --- BACKEND INTEGRATION ---
-        let ws = null;
         let activeAlerts = new Map(); // Store active alerts to avoid duplicates
 
         // Audio notification
@@ -580,19 +587,21 @@
         }
 
         function connectWS() {
-            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            // Also fetch current state to populate UI on load/reconnect
-            fetch('/api/alerts').then(r => r.json()).then(d => {
-                if (d.alerts) d.alerts.forEach(a => {
-                    if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
-                });
-            }).catch(console.error);
+            if (ws) ws.close();
 
-            ws = new WebSocket(`${proto}//${location.host}/ws`);
+            let wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+            let wsHost = window.location.host;
+
+            if (window.API_URL) {
+                wsProto = window.API_URL.startsWith('https') ? 'wss' : 'ws';
+                wsHost = window.API_URL.replace(/^https?:\/\//, '');
+            }
+
+            ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
             ws.onopen = () => {
-                document.getElementById('system-status-dot').style.backgroundColor = '#10b981';
+                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
                 document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
-                document.getElementById('system-status-text').textContent = 'System Status: Connected';
+                document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
             };
             ws.onclose = () => {
                 document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
@@ -634,6 +643,12 @@
                 }
                 else updateStats(msg);
             };
+            // Also fetch current state to populate UI on load/reconnect
+            fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
+                if (d.alerts) d.alerts.forEach(a => {
+                    if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
+                });
+            }).catch(console.error);
         }
 
         function updateStats(data) {
@@ -646,7 +661,7 @@
         }
 
         setInterval(async () => {
-            try { const r = await fetch('/api/stats'); updateStats(await r.json()); } catch { }
+            try { const r = await fetch(window.API_URL + '/api/stats'); updateStats(await r.json()); } catch { }
         }, 2000);
 
         // --- ALERTS SIDEBAR LOGIC ---
@@ -745,7 +760,7 @@
                 }
 
                 // Ping backend to archive
-                await fetch(`/api/alerts/${id}/archive`, { method: 'POST' });
+                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
             } catch (e) { console.error('Archive failed', e); }
         }
 
@@ -753,7 +768,7 @@
             if (activeAlerts.size === 0) return;
             if (!confirm("Clear and archive all active threats?")) return;
             try {
-                await fetch('/api/alerts/clear', { method: 'POST' });
+                await fetch(window.API_URL + '/api/alerts/clear', { method: 'POST' });
             } catch (e) { console.error(e); }
         }
 
@@ -762,7 +777,7 @@
             const tbody = document.getElementById('history-table-body');
             tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`;
             try {
-                const r = await fetch('/api/alerts/history').catch(() => null);
+                const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
                     tbody.innerHTML = `<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`;
                     return;
@@ -777,6 +792,9 @@
                 d.alerts.forEach(a => {
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
+
+                    // Format the thumbnail URL explicitly using the Colab path if needed
+                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
 
                     let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
                     if (a.video_url) {
@@ -822,7 +840,7 @@
         // --- INCIDENT RECORDINGS VIEW ---
         async function fetchRecordings() {
             try {
-                const r = await fetch('/api/recordings');
+                const r = await fetch(window.API_URL + '/api/recordings');
                 const d = await r.json();
                 const list = document.getElementById('recordings-list');
                 if (d.recordings.length === 0) {
@@ -900,7 +918,7 @@
             document.getElementById('return-live-btn').classList.add('hidden');
 
             // Restore live feed if active
-            fetch('/api/stats').then(r => r.json()).then(d => {
+            fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
                 const hudSource = document.getElementById('hud-source');
                 hudSource.parentElement.classList.remove('border-primary', 'text-primary');
                 hudSource.parentElement.classList.add('border-emerald-500', 'text-emerald-500');
@@ -964,7 +982,7 @@
                         y: p.y / canvas.height
                     }));
 
-                    fetch('/api/zones', {
+                    fetch(window.API_URL + '/api/zones', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ zone: normalizedPoints })
@@ -982,7 +1000,7 @@
                     });
                 } else {
                     // Cleared/Cancelled
-                    fetch('/api/zones', { method: 'DELETE' }).catch(() => { });
+                    fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
                     canvas.classList.add('hidden');
                 }
             }
@@ -1048,7 +1066,7 @@
                 document.getElementById('hud-source').textContent = "UPLOADING...";
                 document.getElementById('hud-elements').classList.remove('hidden');
                 document.getElementById('video-empty').classList.add('hidden');
-                const r = await fetch('/api/upload', { method: 'POST', body: fd });
+                const r = await fetch(window.API_URL + '/api/upload', { method: 'POST', body: fd });
                 if (!r.ok) {
                     const errText = await r.text();
                     alert('Upload failed: ' + errText);
@@ -1061,11 +1079,11 @@
             }
         }
         async function switchToDemo() {
-            await fetch('/api/source/demo', { method: 'POST' });
+            await fetch(window.API_URL + '/api/source/demo', { method: 'POST' });
             startStream('DEMO_FEED');
         }
         async function switchToWebcam() {
-            await fetch('/api/source/webcam', { method: 'POST' });
+            await fetch(window.API_URL + '/api/source/webcam', { method: 'POST' });
             startStream('LOCAL_WEBCAM');
         }
 
@@ -1073,18 +1091,28 @@
             document.getElementById('video-empty').classList.add('hidden');
             document.getElementById('hud-elements').classList.remove('hidden');
             const img = document.getElementById('video-stream');
-            img.src = '/video_feed?t=' + Date.now();
+            img.src = window.API_URL + '/video_feed?t=' + Date.now();
             img.classList.remove('hidden');
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
         }
 
+        function connectColab() {
+            const url = prompt("Enter Google Colab URL (e.g. https://xyz.loca.lt):", window.API_URL || "");
+            if (url !== null) {
+                // Strip trailing slash if present
+                window.API_URL = url.replace(/\/$/, "");
+                localStorage.setItem('API_URL', window.API_URL);
+                window.location.reload();
+            }
+        }
+
         // --- INIT ---
         connectWS();
-        fetch('/api/alerts').then(r => r.json()).then(d => {
+        fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
             if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
         }).catch(() => { });
 
-        fetch('/api/stats').then(r => r.json()).then(d => {
+        fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
             if (d.running) startStream(d.source || 'ACTIVE_STREAM');
         }).catch(() => { });
 

@@ -83,9 +83,11 @@ class Detector:
         self._person_colors:      dict[int, tuple] = {}
         # Historical sliding window for calculating velocity {person_id: [(wx, wy), ...]}
         self._wrist_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
-        # Advanced Heuristics trackers
+        # FSM and Flow 1 state
+        self._person_state:       dict[int, str] = defaultdict(lambda: "IDLE") # FSM
+        self._person_bag_binding: dict[int, int] = {} # {tid: obj_id}
+        self._item_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=30)) # {obj_id: [cx, cy, ...]}
         self._head_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=15))
-        self._merch_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=30)) # Was holding item in last second?
         self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
 
         # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
@@ -251,8 +253,10 @@ class Detector:
             verbose=False,
         )
 
-        results_bags = self.model_bag(
+        results_bags = self.model_bag.track(
             frame,
+            persist=True,
+            tracker="botsort.yaml",
             conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
             iou=0.45,
             classes=list(BAG_CLASSES | MERCH_CLASSES),
@@ -266,10 +270,11 @@ class Detector:
             for i in range(len(boxes)):
                 cls_id = int(boxes.cls[i])
                 box = boxes.xyxy[i].tolist()
+                obj_id = int(boxes.id[i]) if boxes.id is not None else -1
                 if cls_id in BAG_CLASSES:
-                    bags.append(box)
+                    bags.append((obj_id, box))
                 elif cls_id in MERCH_CLASSES:
-                    merch.append(box)
+                    merch.append((obj_id, box))
 
         persons = []
         if results_pose and results_pose[0].boxes is not None:
@@ -343,16 +348,16 @@ class Detector:
                     wc = (0, 0, 255) if (is_susp and (self.frame_count // FLASH_PERIOD) % 2 == 0) else (0, 255, 0)
                     cv2.circle(annotated, (int(wx), int(wy)), 6, wc, -1)
 
-        for bbox in bags:
+        for bid, bbox in bags:
             bx1, by1, bx2, by2 = map(int, bbox)
             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0, 215, 255), 2)
-            cv2.putText(annotated, "Bag", (bx1, by1-5),
+            cv2.putText(annotated, f"Bag-{bid}", (bx1, by1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 215, 255), 1)
 
-        for mbox in merch:
+        for mid, mbox in merch:
             mx1, my1, mx2, my2 = map(int, mbox)
             cv2.rectangle(annotated, (mx1, my1), (mx2, my2), (255, 100, 200), 1)
-            cv2.putText(annotated, "Item", (mx1, my1-5),
+            cv2.putText(annotated, f"Item-{mid}", (mx1, my1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 100, 200), 1)
 
         with self._lock:
@@ -367,9 +372,29 @@ class Detector:
             
         intersect = False
         
-        # 1. Filter bags strictly to those overlapping the person's bounding box
-        # This prevents someone from triggering an alert just by walking behind a backpack on a shelf.
-        associated_bags = [b for b in bags if _iou(pbox, b) > 0.0]
+        # 1. Container Binding (Person -> Bag ID)
+        bound_bag_id = self._person_bag_binding.get(tid)
+        bound_bag = None
+        
+        if bound_bag_id is not None:
+            # Check if this bag is still tracked this frame
+            for bid, bbox in bags:
+                if bid == bound_bag_id:
+                    bound_bag = bbox
+                    break
+                    
+        # If no bag is bound, or bound bag is lost, look for a new one intersecting the person
+        if bound_bag is None:
+            best_iou = 0.0
+            for bid, bbox in bags:
+                iou = _iou(pbox, bbox)
+                if iou > best_iou and iou > 0.0:
+                    best_iou = iou
+                    bound_bag = bbox
+                    if bid != -1:
+                        self._person_bag_binding[tid] = bid
+        
+        associated_bags = [bound_bag] if bound_bag else []
 
         # 2. Check High-Fidelity Pose Triggers (Wrists into Bag or Pocket)
         for wx, wy in wrists:
@@ -389,22 +414,54 @@ class Detector:
                         break
                 if intersect: break
 
-        # 2.5 Explicit Merchandise Tracking
-        # Are they holding an object right now?
-        holding_item_now = False
+        # 2.5 Explicit Merchandise Tracking & FSM Transitions
+        
+        # Track items for disappearances
+        visible_merch_ids = set()
+        for mid, mbox in merch:
+            if mid != -1:
+                cx, cy = (mbox[0] + mbox[2]) / 2, (mbox[1] + mbox[3]) / 2
+                self._item_history[mid].append((cx, cy))
+                visible_merch_ids.add(mid)
+        
+        holding_item_id = None
         for wx, wy in wrists:
-            for mx1, my1, mx2, my2 in merch:
-                # If wrist is inside or extremely close to the merchandise box
+            for mid, mbox in merch:
                 pad = 10
-                if (mx1 - pad) <= wx <= (mx2 + pad) and (my1 - pad) <= wy <= (my2 + pad):
-                    holding_item_now = True
+                if (mbox[0] - pad) <= wx <= (mbox[2] + pad) and (mbox[1] - pad) <= wy <= (mbox[3] + pad):
+                    holding_item_id = mid
                     break
-            if holding_item_now: break
+            if holding_item_id: break
+
+        # FSM State Transitions
+        current_state = self._person_state[tid]
+        
+        # IDLE -> HAS_ITEM
+        if current_state == "IDLE" and holding_item_id is not None:
+            # E.g. Require holding for N frames (simplified here to instant for demonstration)
+            self._person_state[tid] = "HAS_ITEM"
+            current_state = "HAS_ITEM"
             
-        # Append to their 30-frame history
-        self._merch_history[tid].append(holding_item_now)
-        # Were they holding an item anytime in the last ~1 second?
-        was_holding_item = any(self._merch_history[tid])
+        # HAS_ITEM -> ATTEMPT_CONCEAL
+        if current_state == "HAS_ITEM" and intersect:
+            # E.g. Require M frames of intersection (simplified to instant)
+            self._person_state[tid] = "ATTEMPT_CONCEAL"
+            current_state = "ATTEMPT_CONCEAL"
+            
+        # ATTEMPT_CONCEAL -> CONCEAL_LIKELY (or revert to IDLE/HAS_ITEM)
+        if current_state == "ATTEMPT_CONCEAL":
+            if not intersect:
+                if holding_item_id is not None:
+                    self._person_state[tid] = "HAS_ITEM" # Item came back out
+                else:
+                    # Item disappeared after entering bag!
+                    self._person_state[tid] = "CONCEAL_LIKELY"
+                    current_state = "CONCEAL_LIKELY"
+                    
+        # Return to normal suppression
+        if current_state == "CONCEAL_LIKELY" and holding_item_id is not None:
+            self._person_state[tid] = "HAS_ITEM" # False alarm, item reappeared
+            current_state = "HAS_ITEM"
 
         # 3. Behavioral Heuristics (Loitering & Checking)
         behavioral_score = 0.0
@@ -460,14 +517,14 @@ class Detector:
 
         total_multiplier = kinematic_score + behavioral_score
 
-        # We trigger if there's a concealment intersection. We massively penalize if no item was held.
-        if intersect and was_holding_item:
+        # We trigger if there's a concealment intersection AND FSM says CONCEAL_LIKELY
+        if current_state == "CONCEAL_LIKELY":
             self._suspicious_counter[tid] += 2 + math.floor(total_multiplier)
-        elif intersect and not was_holding_item:
-            # Huge penalty for empty-handed motions (False Positives)
-            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 2)
+        elif current_state == "ATTEMPT_CONCEAL":
+            self._suspicious_counter[tid] += 1
         else:
-            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 1)
+            # Huge penalty for empty-handed motions (False Positives) or returning to IDLE
+            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 2)
 
         count = self._suspicious_counter[tid]
         if count >= SUSPICIOUS_FRAMES_THRESHOLD:

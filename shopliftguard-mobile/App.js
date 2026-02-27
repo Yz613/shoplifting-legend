@@ -5,8 +5,8 @@ import { WebView } from 'react-native-webview';
 export default function App() {
   const webViewRef = useRef(null);
 
-  // Connect to the public localtunnel URL
-  const publicUrl = 'https://young-colts-serve.loca.lt';
+  // Connect to the public Render URL
+  const publicUrl = 'https://shopliftguard-backend.onrender.com';
   const [currentUrl, setCurrentUrl] = useState(publicUrl);
   const [key, setKey] = useState(1);
 

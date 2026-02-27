@@ -372,7 +372,19 @@ class Detector:
             
         intersect = False
         
-        # 1. Container Binding (Person -> Bag ID)
+        # --- FLOW 3: Context Zones & Spatial Scaling ---
+        px_center, py_center = (pbox[0] + pbox[2]) / 2, (pbox[1] + pbox[3]) / 2
+        p_width = pbox[2] - pbox[0]
+        p_height = pbox[3] - pbox[1]
+        
+        # 1. Checkout Zone Suppression
+        # Let's define a mock "checkout counter" zone at the bottom-left of the frame
+        is_in_checkout = (px_center < 400 and py_center > 400)
+        
+        # Scale the "Pocket Region" threshold dynamically based on how far away the person is.
+        dynamic_pocket_dist = max(15.0, min(80.0, p_width * 0.18))
+
+        # --- FLOW 1: Container Binding (Person -> Bag ID) ---
         bound_bag_id = self._person_bag_binding.get(tid)
         bound_bag = None
         
@@ -409,7 +421,8 @@ class Detector:
             # 2b. Pocket concealment check (wrist in extreme proximity to hip)
             if hips:
                 for hx, hy in hips:
-                    if _distance((wx, wy), (hx, hy)) < 40:  # ~40px threshold for pocket
+                    # Flow 3: Use dynamic width-based bounding scaling instead of hard 40px
+                    if _distance((wx, wy), (hx, hy)) < dynamic_pocket_dist:
                         intersect = True
                         break
                 if intersect: break
@@ -517,7 +530,12 @@ class Detector:
 
         total_multiplier = kinematic_score + behavioral_score
 
-        # We trigger if there's a concealment intersection AND FSM says CONCEAL_LIKELY
+        # Flow 3: Heavily penalize the counter if the person is in the checkout zone
+        if is_in_checkout:
+            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 3)
+            return False
+
+        # Flow 1: We trigger if there's a concealment intersection AND FSM says CONCEAL_LIKELY
         if current_state == "CONCEAL_LIKELY":
             self._suspicious_counter[tid] += 2 + math.floor(total_multiplier)
         elif current_state == "ATTEMPT_CONCEAL":

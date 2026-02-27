@@ -1,0 +1,12 @@
+
+# YOLOv11 Custom Fine-Tuning YAML
+path: ./dataset/training_images
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: person
+  1: handbag
+  2: backpack
+  3: merchandise

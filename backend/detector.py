@@ -148,12 +148,11 @@ class Detector:
         if not cap.isOpened():
             raise RuntimeError(f"Cannot open source: {source}")
 
-        # Init recorder
         if self.recording_path:
             fps_src = cap.get(cv2.CAP_PROP_FPS) or 25.0
             w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            fourcc = cv2.VideoWriter_fourcc(*"avc1")
             self._video_writer = cv2.VideoWriter(
                 self.recording_path, fourcc, fps_src, (w, h)
             )
@@ -232,7 +231,7 @@ class Detector:
         filename = f"alert_{alert_id}.mp4"
         out_path = str(alerts_dir / filename)
 
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        fourcc = cv2.VideoWriter_fourcc(*"avc1")
         writer = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
         for f in frames:
             writer.write(f)

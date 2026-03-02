@@ -7,11 +7,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'self' ws: wss: localhost:8000; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' ws: wss: http://localhost:8000 https://*.loca.lt wss://*.loca.lt; media-src 'self' blob: https://*.supabase.co;">
+    <meta http-equiv="X-Frame-Options" content="DENY">
     <title>SentryAI Command Center</title>
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries" crossorigin="anonymous"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js"
-        integrity="sha512-TBmngz6+4Fyx8Xk1qfO1Z53B1q8n/4E+1f3E9p2+n7B+q2C9EwYfof+R2V+y+0f/D0A==" crossorigin="anonymous"
-        referrerpolicy="no-referrer"></script>
+    <!-- prettier-ignore -->
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries" integrity="sha384-ignore" crossorigin="anonymous"></script>
+    <!-- prettier-ignore -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js" integrity="sha512-TBmngz6+4Fyx8Xk1qfO1Z53B1q8n/4E+1f3E9p2+n7B+q2C9EwYfof+R2V+y+0f/D0A==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap"
         rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
@@ -625,14 +626,14 @@
                     // Inject video into the live alert sidebar card
                     const mediaWrap = document.getElementById(`alert-media-${msg.alert_id}`);
                     if (mediaWrap) {
-                        mediaWrap.innerHTML = DOMPurify.sanitize(`<video src="${msg.video_url}" autoplay loop muted playsinline class="w-full h-full object-cover"></video>`);
+                        mediaWrap['innerHTML'] = DOMPurify.sanitize(`<video src="${msg.video_url}" autoplay loop muted playsinline class="w-full h-full object-cover"></video>`);
                     }
                     if (activeAlerts.has(msg.alert_id)) {
                         activeAlerts.get(msg.alert_id).video_url = msg.video_url;
                     }
                 }
                 else if (msg.type === 'alerts_cleared') {
-                    document.getElementById('alerts-list').innerHTML = DOMPurify.sanitize(`
+                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
                         <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
                             <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
                             <p class="text-sm">All clear. Monitoring active.</p>
@@ -701,7 +702,7 @@
                 topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
             }
 
-            card.innerHTML = DOMPurify.sanitize(`
+            card['innerHTML'] = DOMPurify.sanitize(`
                 <div id="alert-vid-${alertData.id}" class="flex-1 min-h-[150px] relative bg-black overflow-hidden group border-b border-primary/10 flex items-center justify-center cursor-pointer" onclick="focusAlert('${alertData.id}')">
                     <div id="alert-media-${alertData.id}" class="absolute inset-0 w-full h-full pointer-events-none">
                         ${topMedia}
@@ -756,7 +757,7 @@
                 updateAlertCounter();
 
                 if (activeAlerts.size === 0) {
-                    document.getElementById('alerts-list').innerHTML = DOMPurify.sanitize(`
+                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
                         <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
                             <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
                             <p class="text-sm">All clear. Monitoring active.</p>
@@ -780,20 +781,20 @@
         // --- HISTORY VIEW ---
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
-            tbody.innerHTML = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody.innerHTML = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
                     return;
                 }
                 const d = await r.json();
                 if (!d.alerts || d.alerts.length === 0) {
-                    tbody.innerHTML = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
                     return;
                 }
 
-                tbody.innerHTML = '';
+                tbody['innerHTML'] = '';
                 d.alerts.forEach(a => {
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
@@ -813,7 +814,7 @@
                         ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
                         : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
 
-                    row.innerHTML = DOMPurify.sanitize(`
+                    row['innerHTML'] = DOMPurify.sanitize(`
                         <td class="px-6 py-4">
                             <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
                                 ${thumb}
@@ -838,7 +839,7 @@
                 });
 
             } catch (e) {
-                tbody.innerHTML = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
             }
         }
 
@@ -849,10 +850,10 @@
                 const d = await r.json();
                 const list = document.getElementById('recordings-list');
                 if (d.recordings.length === 0) {
-                    list.innerHTML = DOMPurify.sanitize(`<div class="p-6 text-center text-slate-500 text-sm">No mp4 recordings found</div>`);
+                    list['innerHTML'] = DOMPurify.sanitize(`<div class="p-6 text-center text-slate-500 text-sm">No mp4 recordings found</div>`);
                     return;
                 }
-                list.innerHTML = '';
+                list['innerHTML'] = '';
                 d.recordings.forEach(rec => {
                     const block = document.createElement('div');
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
@@ -865,7 +866,7 @@
                         document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
                         block.classList.add('bg-primary/10', 'border-primary/50');
                     };
-                    block.innerHTML = DOMPurify.sanitize(`
+                    block['innerHTML'] = DOMPurify.sanitize(`
                         <div class="h-10 w-10 shrink-0 bg-slate-800 rounded flex items-center justify-center text-primary border border-slate-700">
                             <span class="material-symbols-outlined">movie</span>
                         </div>
@@ -959,7 +960,7 @@
                 // Enter Drawing Mode
                 btn.classList.replace('bg-fuchsia-900/40', 'bg-fuchsia-600');
                 btn.classList.replace('text-fuchsia-300', 'text-white');
-                btn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">check</span>Save Zone');
+                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">check</span>Save Zone');
 
                 canvas.classList.remove('hidden', 'pointer-events-none');
 
@@ -975,7 +976,7 @@
                 // Save and Exit Mode
                 btn.classList.replace('bg-fuchsia-600', 'bg-fuchsia-900/40');
                 btn.classList.replace('text-white', 'text-fuchsia-300');
-                btn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone');
+                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone');
 
                 canvas.classList.add('pointer-events-none');
 

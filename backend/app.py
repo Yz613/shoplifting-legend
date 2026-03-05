@@ -411,6 +411,58 @@ async def ws_endpoint(ws: WebSocket):
         if ws in ws_clients:
             ws_clients.remove(ws)
 
+# ── Browser webcam stream endpoint ────────────────────────────────────────────
+@app.websocket("/ws/stream")
+async def ws_stream(ws: WebSocket):
+    """
+    Browser sends raw JPEG frames as binary messages.
+    Server processes each frame through the detector and sends back
+    an annotated JPEG as a binary message.
+    """
+    user = ws.session.get("user")
+    if not user:
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    await ws.accept()
+    global current_source_label, detector
+    current_source_label = "BROWSER_CAM"
+
+    # Spin up detector in demo/browser mode (no video source loop needed)
+    if detector is None or not detector._running:
+        from detector import Detector
+        detector = Detector(
+            alert_manager=alert_manager,
+            camera_id="BROWSER-CAM",
+            use_demo_mode=False,
+            custom_zone=current_custom_zone,
+        )
+        detector._running = True
+
+    try:
+        while True:
+            raw = await ws.receive_bytes()
+            # Decode incoming JPEG
+            arr = np.frombuffer(raw, np.uint8)
+            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if frame is None:
+                continue
+
+            # Process through detector
+            annotated = detector._process_frame(frame)
+
+            # Encode annotated frame back as JPEG
+            _, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            await ws.send_bytes(buf.tobytes())
+
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        print(f"[ws/stream] error: {e}")
+    finally:
+        if detector:
+            detector._running = False
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import uvicorn

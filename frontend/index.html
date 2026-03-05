@@ -1086,9 +1086,99 @@
             await fetch(window.API_URL + '/api/source/demo', { method: 'POST' });
             startStream('DEMO_FEED');
         }
+        let _webcamWs = null;
+        let _webcamStream = null;
+
         async function switchToWebcam() {
-            await fetch(window.API_URL + '/api/source/webcam', { method: 'POST' });
-            startStream('LOCAL_WEBCAM');
+            // Stop any existing webcam session
+            if (_webcamWs) { _webcamWs.close(); _webcamWs = null; }
+            if (_webcamStream) { _webcamStream.getTracks().forEach(t => t.stop()); _webcamStream = null; }
+
+            // Request browser camera access
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+            } catch (err) {
+                alert('Camera access denied: ' + err.message);
+                return;
+            }
+            _webcamStream = stream;
+
+            // Show annotated output canvas instead of server MJPEG
+            const imgEl = document.getElementById('video-stream');
+            imgEl.classList.add('hidden');
+
+            // Create/reuse a canvas to show annotated frames returned from server
+            let canvas = document.getElementById('webcam-canvas');
+            if (!canvas) {
+                canvas = document.createElement('canvas');
+                canvas.id = 'webcam-canvas';
+                canvas.className = imgEl.className.replace('hidden', '') + ' w-full h-full object-contain';
+                imgEl.parentNode.insertBefore(canvas, imgEl);
+            }
+            canvas.classList.remove('hidden');
+            canvas.width = 640; canvas.height = 480;
+            const ctx = canvas.getContext('2d');
+
+            document.getElementById('video-empty').classList.add('hidden');
+            document.getElementById('hud-elements').classList.remove('hidden');
+            document.getElementById('hud-source').textContent = 'LIVE // BROWSER_CAM';
+
+            // Hidden video element to capture camera frames from
+            let hiddenVideo = document.getElementById('_webcam-hidden');
+            if (!hiddenVideo) {
+                hiddenVideo = document.createElement('video');
+                hiddenVideo.id = '_webcam-hidden';
+                hiddenVideo.style.display = 'none';
+                hiddenVideo.playsInline = true;
+                hiddenVideo.muted = true;
+                document.body.appendChild(hiddenVideo);
+            }
+            hiddenVideo.srcObject = stream;
+            await hiddenVideo.play();
+
+            // Connect WebSocket for frame streaming
+            const wsProto = window.API_URL.startsWith('https') ? 'wss' : 'ws';
+            const wsHost = window.API_URL.replace(/^https?/, '');
+            const ws = new WebSocket(wsProto + wsHost + '/ws/stream');
+            _webcamWs = ws;
+            ws.binaryType = 'arraybuffer';
+
+            // Off-screen canvas to compress camera frames before sending
+            const offscreen = document.createElement('canvas');
+            offscreen.width = 640; offscreen.height = 480;
+            const offCtx = offscreen.getContext('2d');
+
+            let sending = false;
+            const interval = setInterval(() => {
+                if (ws.readyState !== WebSocket.OPEN || sending) return;
+                sending = true;
+                offCtx.drawImage(hiddenVideo, 0, 0, 640, 480);
+                offscreen.toBlob(blob => {
+                    if (blob && ws.readyState === WebSocket.OPEN) {
+                        blob.arrayBuffer().then(buf => {
+                            ws.send(buf);
+                            sending = false;
+                        });
+                    } else { sending = false; }
+                }, 'image/jpeg', 0.7);
+            }, 80); // ~12 fps to server
+
+            // Draw annotated frames returned from server onto canvas
+            ws.onmessage = (evt) => {
+                const blob = new Blob([evt.data], { type: 'image/jpeg' });
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); URL.revokeObjectURL(url); };
+                img.src = url;
+            };
+
+            ws.onclose = () => {
+                clearInterval(interval);
+                if (_webcamStream) { _webcamStream.getTracks().forEach(t => t.stop()); _webcamStream = null; }
+                canvas.classList.add('hidden');
+                imgEl.classList.remove('hidden');
+            };
         }
 
         function startStream(nameLabel) {

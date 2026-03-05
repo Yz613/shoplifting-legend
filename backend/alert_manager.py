@@ -23,6 +23,9 @@ try:
 except ImportError:
     supabase = None
 
+from backend.notifier import NotificationService
+
+
 
 @dataclass
 class Alert:
@@ -163,8 +166,14 @@ class AlertManager:
                                 "alert_id": alert_id,
                                 "video_url": a.video_url
                             }))
-                    except Exception:
-                        pass
+                            
+                            # 5. Dispatch Real-time SMS & Email Outbound Alert
+                            loop.create_task(NotificationService.send_alert_notification(
+                                alert_dict=a.to_dict(),
+                                video_url=a.video_url
+                            ))
+                    except Exception as e:
+                        print(f"[AlertManager] Error dispatching async hooks: {e}")
                 break
 
     def archive_alert(self, alert_id: str) -> bool:

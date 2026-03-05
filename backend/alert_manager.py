@@ -106,14 +106,30 @@ class AlertManager:
         # Notify all WebSocket listeners
         for cb in self._callbacks:
             try:
-                import asyncio
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    loop.create_task(cb(alert.to_dict()))
+                cb(alert.to_dict())
             except Exception:
                 pass
 
+        # Send SMS & Email immediately (don't wait for video clip)
+        import threading
+        threading.Thread(
+            target=self._send_notification_sync,
+            args=(alert,),
+            daemon=True
+        ).start()
+
         return alert
+
+    def _send_notification_sync(self, alert: "Alert"):
+        """Fire-and-forget email+SMS on a background thread."""
+        try:
+            import asyncio
+            asyncio.run(NotificationService.send_alert_notification(
+                alert_dict=alert.to_dict(),
+                video_url=alert.video_url,
+            ))
+        except Exception as e:
+            print(f"[AlertManager] Notification error: {e}")
 
     def notify_video_ready(self, alert_id: str, video_filename: str):
         """Called by Detector when the asynchronous 6s MP4 finishes building."""
@@ -158,22 +174,23 @@ class AlertManager:
                 # 4. Broadcast the update to WebSockets
                 for cb in self._callbacks:
                     try:
-                        import asyncio
-                        loop = asyncio.get_event_loop()
-                        if loop.is_running():
-                            loop.create_task(cb({
-                                "type": "alert_video_ready",
-                                "alert_id": alert_id,
-                                "video_url": a.video_url
-                            }))
-                            
-                            # 5. Dispatch Real-time SMS & Email Outbound Alert
-                            loop.create_task(NotificationService.send_alert_notification(
-                                alert_dict=a.to_dict(),
-                                video_url=a.video_url
-                            ))
+                        cb({
+                            "type": "alert_video_ready",
+                            "alert_id": alert_id,
+                            "video_url": a.video_url
+                        })
                     except Exception as e:
-                        print(f"[AlertManager] Error dispatching async hooks: {e}")
+                        print(f"[AlertManager] Error dispatching ws broadcast: {e}")
+                
+                # 5. Dispatch Real-time SMS & Email Outbound Alert
+                try:
+                    import asyncio
+                    asyncio.run(NotificationService.send_alert_notification(
+                        alert_dict=a.to_dict(),
+                        video_url=a.video_url
+                    ))
+                except Exception as e:
+                    print(f"[AlertManager] Error dispatching outbound hooks: {e}")
                 break
 
     def archive_alert(self, alert_id: str) -> bool:

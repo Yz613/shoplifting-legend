@@ -116,17 +116,24 @@ async def broadcast(msg: dict):
         if d in ws_clients:
             ws_clients.remove(d)
 
+MAIN_LOOP = None
+
+@app.on_event("startup")
+async def startup():
+    global MAIN_LOOP
+    MAIN_LOOP = asyncio.get_running_loop()
+    print("[Server] Ready — waiting for video source.")
+
 alert_manager.register_callback(
     lambda a: _schedule_broadcast({"type": "alert", "data": a})
 )
 
 def _schedule_broadcast(msg: dict):
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(broadcast(msg))
-    except Exception:
-        pass
+    if MAIN_LOOP and not MAIN_LOOP.is_closed():
+        try:
+            asyncio.run_coroutine_threadsafe(broadcast(msg), MAIN_LOOP)
+        except Exception:
+            pass
 
 # ── Waiting frame ─────────────────────────────────────────────────────────────
 def _waiting_jpeg(text="Upload a video to begin", sub="") -> bytes:
@@ -155,6 +162,8 @@ def _run_detector(source, use_demo: bool):
             if not detector._running:
                 break
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         print(f"[Detector thread] {e}")
 
 def start_detector(source=None, use_demo: bool = False, filename: str = ""):
@@ -184,11 +193,6 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
     detector_thread = threading.Thread(target=_run_detector, args=(src, use_demo), daemon=True)
     detector_thread.start()
     print(f"[Server] Detector started — demo={use_demo}  source={src}  rec={rec_path}")
-
-# ── Startup ───────────────────────────────────────────────────────────────────
-@app.on_event("startup")
-async def startup():
-    print("[Server] Ready — waiting for video source.")
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
 @app.get("/health")

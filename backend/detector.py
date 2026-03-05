@@ -647,7 +647,7 @@ class Detector:
         ]
         p2 = persons[1]
         bag_box = (p2["x"]+12, p2["y"]+p2["h"]//2, p2["x"]+62, p2["y"]+p2["h"]//2+65)
-        bags = [bag_box]
+        bags = [(1, bag_box)]
 
         self.active_persons = len(persons)
 
@@ -664,7 +664,24 @@ class Detector:
             arms = [[[wx, wy - 40], [wx + 20, wy - 20], [wx, wy]]]
             head = [wx, wy - 80]
             
-            is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, head, bags, annotated.copy())
+            merch = []
+            # Demo: after frame 60, person 2 is shown concealing an item
+            if pid == 2 and self.frame_count > 60:
+                bx1, by1, bx2, by2 = bag_box
+                wx = (bx1 + bx2) / 2
+                wy = (by1 + by2) / 2
+                wrists = [[wx, wy]]
+                is_s = True
+                # Directly fire an alert (cooldown handles rate-limiting)
+                self.alert_manager.try_add_alert(
+                    person_id=pid,
+                    confidence=0.91,
+                    camera_id=self.camera_id,
+                    description="Person concealing item in bag (DEMO)",
+                    frame=annotated,
+                )
+            else:
+                is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, head, bags, merch, annotated.copy())
 
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color
@@ -674,14 +691,14 @@ class Detector:
                 cv2.rectangle(annotated, (x1-2, y1-2), (x2+2, y2+2), (0,0,255), 3)
 
             cv2.rectangle(annotated, (x1, y1), (x2, y2), border, thick)
-            label = f"P-{pid}" + ("  WARNING" if is_s else "")
+            label = f"P-{pid}" + ("  ⚠ CONCEALING" if is_s else "")
             cv2.putText(annotated, label, (x1, max(y1-8,12)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, border, 2)
             
             for rx, ry in wrists:
                 cv2.circle(annotated, (int(rx), int(ry)), 5, (0, 255, 0), -1)
 
-        for bx1, by1, bx2, by2 in bags:
+        for _, (bx1, by1, bx2, by2) in bags:
             cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (0,215,255), 2)
             cv2.putText(annotated, "Bag", (bx1, by1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0,215,255), 1)

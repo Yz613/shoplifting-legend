@@ -106,6 +106,7 @@ class Detector:
 
         self._lock           = threading.Lock()
         self._running        = False
+        self._demo_alerts_sent: set[int] = set()
         self._annotated_frame: Optional[np.ndarray] = None
         self._video_writer:   Optional[cv2.VideoWriter] = None
 
@@ -671,15 +672,18 @@ class Detector:
                 wx = (bx1 + bx2) / 2
                 wy = (by1 + by2) / 2
                 wrists = [[wx, wy]]
+                # Only send one alert per incident for this person
+                if pid not in getattr(self, "_demo_alerts_sent", set()):
+                    self._demo_alerts_sent = getattr(self, "_demo_alerts_sent", set()) # Ensure it exists
+                    self._demo_alerts_sent.add(pid)
+                    self.alert_manager.try_add_alert(
+                        person_id=pid,
+                        confidence=0.91,
+                        camera_id=self.camera_id,
+                        description="Person concealing item in bag (DEMO)",
+                        frame=annotated,
+                    )
                 is_s = True
-                # Directly fire an alert (cooldown handles rate-limiting)
-                self.alert_manager.try_add_alert(
-                    person_id=pid,
-                    confidence=0.91,
-                    camera_id=self.camera_id,
-                    description="Person concealing item in bag (DEMO)",
-                    frame=annotated,
-                )
             else:
                 is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, head, bags, merch, annotated.copy())
 

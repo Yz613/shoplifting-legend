@@ -63,7 +63,7 @@ class AlertManager:
         self._callbacks = []  # async callbacks for WebSocket push
         # Per-person cooldown: don't re-alert for same person within N seconds
         self._last_alert_time: dict[int, float] = {}
-        self.cooldown_seconds = 8
+        self.cooldown_seconds = 60  # increased to prevent rapid repeat alerts
 
     def register_callback(self, cb):
         self._callbacks.append(cb)

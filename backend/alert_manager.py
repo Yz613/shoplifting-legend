@@ -23,7 +23,7 @@ try:
 except ImportError:
     supabase = None
 
-from backend.notifier import NotificationService
+from notifier import NotificationService
 
 
 

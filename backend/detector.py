@@ -244,12 +244,24 @@ class Detector:
                 clip["frames_needed"] -= 1
             if clip["frames_needed"] == 0:
                 completed.append(clip)
-        
         for clip in completed:
-            self._pending_clips.remove(clip)
+            try:
+                self._pending_clips.remove(clip)
+            except ValueError:
+                pass
             threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
 
         return annotated
+
+    def flush_pending_clips(self):
+        """Immediately save any clips that were waiting for more frames."""
+        with self._lock:
+            for clip in list(self._pending_clips):
+                try:
+                    self._pending_clips.remove(clip)
+                except ValueError:
+                    pass
+                threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
 
     def _save_clip(self, clip: dict):
         alert_id = clip["alert_id"]

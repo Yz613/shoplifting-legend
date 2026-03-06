@@ -461,6 +461,7 @@ async def ws_stream(ws: WebSocket):
         print(f"[ws/stream] error: {e}")
     finally:
         if detector:
+            detector.flush_pending_clips()
             detector._running = False
 
 # ── Entry point ───────────────────────────────────────────────────────────────

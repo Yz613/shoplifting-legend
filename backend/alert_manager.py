@@ -103,6 +103,23 @@ class AlertManager:
         self._alerts.appendleft(alert)
         self._total_count += 1
 
+        # Immediately save to Supabase DB (video_url will be updated later)
+        if supabase is not None:
+            try:
+                timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+                supabase.table("alerts").insert({
+                    "id": alert.id,
+                    "camera_id": alert.camera_id,
+                    "description": alert.description,
+                    "confidence": alert.confidence,
+                    "timestamp": timestamp_iso,
+                    "video_url": None,
+                    "status": "active"
+                }).execute()
+                print(f"[Supabase] Inserted alert row {alert.id}")
+            except Exception as e:
+                print(f"[Supabase] DB Insert failed: {e}")
+
         # Notify all WebSocket listeners
         for cb in self._callbacks:
             try:
@@ -170,22 +187,15 @@ class AlertManager:
             if a.id == alert_id:
                 a.video_url = cloud_url if cloud_url else f"/alerts/{video_filename}"
                 
-                # 3. Insert Alert record into Supabase PostgreSQL
+                # 3. Update the alert row in Supabase with the video URL
                 if supabase is not None:
                     try:
-                        timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(a.timestamp))
-                        supabase.table("alerts").insert({
-                            "id": a.id,
-                            "camera_id": a.camera_id,
-                            "description": a.description,
-                            "confidence": a.confidence,
-                            "timestamp": timestamp_iso,
+                        supabase.table("alerts").update({
                             "video_url": a.video_url,
-                            "status": "active"
-                        }).execute()
-                        print(f"[Supabase] Inserted alert row {a.id}")
+                        }).eq("id", a.id).execute()
+                        print(f"[Supabase] Updated alert {a.id} with video URL")
                     except Exception as e:
-                        print(f"[Supabase] DB Insert failed: {e}")
+                        print(f"[Supabase] DB Update video_url failed: {e}")
 
                 # 4. Broadcast the update to WebSockets
                 for cb in self._callbacks:

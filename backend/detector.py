@@ -676,13 +676,23 @@ class Detector:
                 if pid not in getattr(self, "_demo_alerts_sent", set()):
                     self._demo_alerts_sent = getattr(self, "_demo_alerts_sent", set()) # Ensure it exists
                     self._demo_alerts_sent.add(pid)
-                    self.alert_manager.try_add_alert(
+                    alert = self.alert_manager.try_add_alert(
                         person_id=pid,
                         confidence=0.91,
                         camera_id=self.camera_id,
                         description="Person concealing item in bag (DEMO)",
                         frame=annotated,
                     )
+                    # Queue a video clip so it gets saved to Supabase + triggers notify_video_ready
+                    if alert:
+                        self._pending_clips.append({
+                            "alert_id": alert.id,
+                            "frames_collected": list(self._frame_buffer),
+                            "frames_needed": 15,
+                            "fps": max(self.fps_display, 5.0),
+                            "w": annotated.shape[1],
+                            "h": annotated.shape[0],
+                        })
                 is_s = True
             else:
                 is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, head, bags, merch, annotated.copy())

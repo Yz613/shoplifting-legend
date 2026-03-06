@@ -526,13 +526,18 @@
                     }
                 }
                 else if (msg.type === 'alert_video_ready') {
-                    // Inject video into the live alert sidebar card
-                    const mediaWrap = document.getElementById(`alert-media-${msg.alert_id}`);
-                    if (mediaWrap) {
-                        mediaWrap['innerHTML'] = DOMPurify.sanitize(`<video src="${msg.video_url}" autoplay loop muted playsinline class="w-full h-full object-cover"></video>`);
-                    }
+                    // Update stored alert data with video URL
                     if (activeAlerts.has(msg.alert_id)) {
                         activeAlerts.get(msg.alert_id).video_url = msg.video_url;
+                    }
+                    // Add a small video badge to the compact sidebar card
+                    const card = document.getElementById(`alert-card-${msg.alert_id}`);
+                    if (card) {
+                        const badge = document.createElement('span');
+                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
+                        badge.textContent = '▶ Clip';
+                        const descEl = card.querySelector('p');
+                        if (descEl) descEl.appendChild(badge);
                     }
                 }
                 else if (msg.type === 'alerts_cleared') {
@@ -607,7 +612,15 @@
 
             card.onclick = () => {
                 navSwitch('view-incident');
-                // You could pass alertData.id here if the incidents page could auto-select it.
+                // If this alert has a clip, auto-play it in the incident player
+                const data = activeAlerts.get(alertData.id) || alertData;
+                if (data.video_url) {
+                    document.getElementById('incident-empty').classList.add('hidden');
+                    const vid = document.getElementById('incident-video');
+                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                    vid.play();
+                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
+                }
             };
 
             card['innerHTML'] = DOMPurify.sanitize(`
@@ -729,8 +742,8 @@
                             ${statusBadge}
                         </td>
                         <td class="px-6 py-4 text-right">
-                            <button onclick="window.open('${a.video_url}', '_blank')" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">open_in_new</span>
+                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                                <span class="material-symbols-outlined text-xl">play_circle</span>
                                 <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
                             </button>
                         </td>

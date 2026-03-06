@@ -121,15 +121,31 @@ class AlertManager:
         return alert
 
     def _send_notification_sync(self, alert: "Alert"):
-        """Fire-and-forget email+SMS on a background thread."""
+        """Fire-and-forget email+SMS on a background thread — fully synchronous."""
         try:
-            import asyncio
-            asyncio.run(NotificationService.send_alert_notification(
-                alert_dict=alert.to_dict(),
-                video_url=alert.video_url,
-            ))
+            camera = alert.camera_id
+            confidence = alert.confidence
+            desc = alert.description
+
+            subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
+
+            body = f"SENTRY-AI LOSS PREVENTION ALERT\n"
+            body += f"Location: {camera}\n"
+            body += f"Action: {desc}\n"
+            body += f"Confidence: {int(confidence * 100)}%\n"
+
+            if alert.video_url:
+                body += f"\nReview Incident Video:\n{alert.video_url}\n"
+
+            body += "\nPlease review immediately."
+
+            # Call the synchronous methods directly — no asyncio needed
+            NotificationService._send_email_sync(subject, body)
+            NotificationService._send_sms_sync(body)
         except Exception as e:
+            import traceback
             print(f"[AlertManager] Notification error: {e}")
+            traceback.print_exc()
 
     def notify_video_ready(self, alert_id: str, video_filename: str):
         """Called by Detector when the asynchronous 6s MP4 finishes building."""
@@ -182,13 +198,23 @@ class AlertManager:
                     except Exception as e:
                         print(f"[AlertManager] Error dispatching ws broadcast: {e}")
                 
-                # 5. Dispatch Real-time SMS & Email Outbound Alert
+                # 5. Dispatch follow-up Email with video link
                 try:
-                    import asyncio
-                    asyncio.run(NotificationService.send_alert_notification(
-                        alert_dict=a.to_dict(),
-                        video_url=a.video_url
-                    ))
+                    subject = f"📹 Incident Video Ready: {a.camera_id} - SentryAI"
+                    body = f"SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
+                    body += f"Description: {a.description}\n"
+                    body += f"Confidence: {int(a.confidence * 100)}%\n"
+                    body += f"\nReview Video:\n{a.video_url}\n"
+                    body += "\nPlease review immediately."
+
+                    import threading
+                    threading.Thread(
+                        target=lambda: (
+                            NotificationService._send_email_sync(subject, body),
+                            NotificationService._send_sms_sync(body),
+                        ),
+                        daemon=True,
+                    ).start()
                 except Exception as e:
                     print(f"[AlertManager] Error dispatching outbound hooks: {e}")
                 break

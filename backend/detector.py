@@ -94,8 +94,8 @@ class Detector:
         self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
         self._intersect_ema:      dict[int, float] = defaultdict(float)
 
-        # Rolling Buffer for 6-second alert clips (~25fps * 6 = 150 frames)
-        self._frame_buffer: deque = deque(maxlen=150)
+        # Rolling Buffer for alert clips (pre-alert frames)
+        self._frame_buffer: deque = deque(maxlen=30)
         self._pending_clips: list[dict] = []
 
         # Stats
@@ -609,8 +609,8 @@ class Detector:
                 self._pending_clips.append({
                     "alert_id": alert.id,
                     "frames_collected": list(self._frame_buffer),
-                    "frames_needed": 75,  # 3 seconds at ~25fps
-                    "fps": 25.0,
+                    "frames_needed": 15,  # ~3-5 seconds of post-alert footage at ~3-5fps
+                    "fps": max(self.fps_display, 5.0),  # use actual fps, minimum 5
                     "w": snap.shape[1],
                     "h": snap.shape[0]
                 })

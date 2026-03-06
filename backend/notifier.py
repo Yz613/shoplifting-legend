@@ -17,10 +17,23 @@ ALERT_TARGET_PHONE = os.environ.get("ALERT_TARGET_PHONE")
 
 # SMTP
 SMTP_SERVER = os.environ.get("SMTP_SERVER", "smtp.gmail.com")
-SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
+if not SMTP_SERVER:
+    SMTP_SERVER = "smtp.gmail.com"
+
+_port_str = os.environ.get("SMTP_PORT", "587")
+SMTP_PORT = int(_port_str) if _port_str else 587
+
 SMTP_USERNAME = os.environ.get("SMTP_USERNAME")
+if not SMTP_USERNAME:
+    SMTP_USERNAME = None
+
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD")
+if not SMTP_PASSWORD:
+    SMTP_PASSWORD = None
+
 ALERT_TARGET_EMAIL = os.environ.get("ALERT_TARGET_EMAIL")
+if not ALERT_TARGET_EMAIL:
+    ALERT_TARGET_EMAIL = None
 
 try:
     from twilio.rest import Client as TwilioClient
@@ -63,8 +76,7 @@ class NotificationService:
             msg['From'] = SMTP_USERNAME
             msg['To'] = ALERT_TARGET_EMAIL
 
-            with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
-                server.starttls()
+            with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT) as server:
                 server.login(SMTP_USERNAME, SMTP_PASSWORD)
                 server.send_message(msg)
                 

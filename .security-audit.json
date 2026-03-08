@@ -1,0 +1,43 @@
+{
+  "backend/.env:1:Sensitive File Exposure": {
+    "scanner": "Sensitive File Exposure",
+    "severity": "critical",
+    "message": "Environment file \".env\" found — may contain secrets",
+    "file": "backend/.env",
+    "line": 1,
+    "code": "File: .env",
+    "remediation": "Add .env files to .gitignore. Never deploy .env files to production. Use server-side env vars instead.",
+    "status": "OPEN",
+    "firstSeen": "2026-03-02T16:53:08.947Z",
+    "resolvedAt": "2026-03-02T16:53:51.622Z",
+    "reopenedAt": "2026-03-05T18:59:59.145Z"
+  },
+  "frontend/index.html:13:Dependency Risks": {
+    "scanner": "Dependency Risks",
+    "severity": "medium",
+    "message": "External script loaded without Subresource Integrity (SRI)",
+    "file": "frontend/index.html",
+    "line": 13,
+    "code": "<script src=\"https://cdn.tailwindcss.com?plugins=forms,container-queries\"></script>",
+    "remediation": "Add integrity=\"sha384-...\" and crossorigin=\"anonymous\" attributes to CDN script tags.",
+    "status": "RESOLVED",
+    "firstSeen": "2026-03-05T18:59:59.151Z",
+    "resolvedAt": "2026-03-05T19:03:09.618Z",
+    "reopenedAt": "2026-03-05T19:01:26.089Z",
+    "fixApplied": "<script src=\"https&#x3A;//cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js\""
+  },
+  "frontend/index.html:15:Dependency Risks": {
+    "scanner": "Dependency Risks",
+    "severity": "medium",
+    "message": "External script loaded without Subresource Integrity (SRI)",
+    "file": "frontend/index.html",
+    "line": 15,
+    "code": "<script src=\"https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js\"",
+    "remediation": "Add integrity=\"sha384-...\" and crossorigin=\"anonymous\" attributes to CDN script tags.",
+    "status": "RESOLVED",
+    "firstSeen": "2026-03-05T18:59:59.151Z",
+    "resolvedAt": "2026-03-05T19:03:09.622Z",
+    "reopenedAt": "2026-03-05T19:01:26.093Z",
+    "fixApplied": "referrerpolicy=\"no-referrer\"></script>"
+  }
+}

@@ -1,114 +1,141 @@
-# RetailGuard AI — Shoplifting Detection Tool
+# ShopliftGuard AI
 
-> AI-powered real-time retail shoplifting detection system.
+Real-time shoplifting detection MVP with FastAPI, YOLO11 tracking/pose, and a live web dashboard.
 
-## What it Does
+## Current Capabilities
+- Detects and tracks people, bags, and merchandise with YOLO11 + BoTSORT.
+- Applies an evidence-chain state machine (Flow 1) and context-zone suppression (Flow 3).
+- Streams annotated video, pushes real-time alerts over WebSocket, and saves alert clips.
+- Supports uploaded videos, demo source, and browser webcam streaming (`/ws/stream`).
+- Can persist alerts/clips to Supabase and send optional Twilio/SMTP notifications.
 
-Monitors camera feeds using computer vision to:
-- **Detect** people, bags, and hands in every frame (YOLOv8)
-- **Track** each person across frames with persistent IDs (ByteTrack)
-- **Flag** suspicious behavior when hands interact with bags (concealment heuristic)
-- **Alert** security staff via a real-time web dashboard
+## Project Structure
+- `backend/`: FastAPI server + detection pipeline.
+- `frontend/`: single-page command center UI.
+- `shopliftguard-mobile/`: Expo WebView wrapper.
+- `ISSUES/`: flow evaluation notes and benchmark reports.
+- `eval_dataset.py`: full dataset benchmark runner.
 
-## Screenshots / Features
+## Prerequisites
+- Python 3.11+ (3.11 recommended)
+- pip
+- Git
+- Optional: Docker + Docker Compose
+- Optional (mobile): Node.js + npm
 
-| Feature | Details |
-|---|---|
-| 🎯 Detection | YOLOv8n (nano) — fast, runs on CPU |
-| 🧑 Tracking | ByteTrack — persistent person IDs |
-| 🚨 Alerts | Real-time WebSocket push to browser |
-| 📹 Sources | Webcam, uploaded video, RTSP URL |
-| 🎭 Demo Mode | Works without a GPU or camera |
-| 📊 Dashboard | Live MJPEG feed + alert panel + stats |
+## Required Environment Variables
+The app currently requires Google OAuth for dashboard access.
 
-## Quick Start
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- `SECRET_KEY`
 
-### 1. Install Python dependencies
+Optional integrations:
+- Supabase: `SUPABASE_URL`, `SUPABASE_KEY`
+- SMTP: `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ALERT_TARGET_EMAIL`
+- Twilio: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ALERT_TARGET_PHONE`
 
+## Local Setup (Fresh Clone)
+
+### 1) Clone
 ```bash
-cd shoplifting-detector/backend
-pip install -r requirements.txt
-```
-
-### 2. Run in Demo Mode (no webcam needed)
-
-```bash
-cd shoplifting-detector/backend
-DEMO_MODE=true python app.py
-```
-
-Then open **http://localhost:8000** in your browser.
-
-### 3. Run with Webcam
-
-```bash
-cd shoplifting-detector/backend
-DEMO_MODE=false DEFAULT_SOURCE=0 python app.py
-```
-
-### 4. Run with a Video File
-
-Upload a video file via the **📂 Upload Video** button in the dashboard.
-
-### 5. Docker (optional)
-
-```bash
+git clone https://github.com/Yz613/shoplifting-detector.git
 cd shoplifting-detector
-docker-compose up
 ```
 
----
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    FastAPI Server                        │
-│  GET /          → Dashboard HTML                        │
-│  GET /video_feed → MJPEG stream (annotated frames)      │
-│  GET /api/alerts → JSON alert history                   │
-│  GET /api/stats  → Live stats                           │
-│  WS  /ws        → Real-time alert push                  │
-│  POST /api/upload → Upload video file                   │
-└──────────────────────┬──────────────────────────────────┘
-                       │
-            ┌──────────▼──────────┐
-            │     Detector        │
-            │  YOLOv8 + ByteTrack │
-            │  Suspicious Action  │
-            │  Heuristic          │
-            └──────────┬──────────┘
-                       │
-            ┌──────────▼──────────┐
-            │   Alert Manager     │
-            │  Cooldown filter    │
-            │  Frame snapshot     │
-            │  WS broadcast       │
-            └─────────────────────┘
+### 2) Create virtualenv and install dependencies
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r backend/requirements.txt
 ```
 
-## How the Suspicious Behavior Heuristic Works
+### 3) Configure env
+```bash
+cp backend/.env.example backend/.env
+```
+Fill in at least:
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- `SECRET_KEY`
 
-1. For each tracked person, the "hand region" is approximated as the lower-middle 40% of their bounding box
-2. If the hand region overlaps (IoU ≥ 0.08) with a detected bag/backpack for 12+ consecutive frames → Alert
-3. Per-person cooldown (8 seconds) prevents duplicate alerts
+Google OAuth redirect URIs must include:
+- `http://localhost:8000/auth` (local)
+- your deployed `/auth` URL (for production)
 
-## Upgrading to Production
+### 4) Run backend
+```bash
+cd backend
+python app.py
+```
 
-| Enhancement | How |
-|---|---|
-| Better accuracy | Swap `yolov8n` → `yolov8m` or `yolov8l` |
-| Multi-camera | Run multiple `Detector` instances, one per stream |
-| Re-identification | Add SOLIDER-REID model for cross-camera tracking |
-| Action recognition | Add ACAR-Net for spatio-temporal action detection |
-| GPU acceleration | Install `ultralytics[gpu]` + CUDA |
-| TensorRT | Export model: `yolo export model=yolov8n.pt format=engine` |
-| Database | Replace in-memory alerts with PostgreSQL |
+### 5) Use the dashboard
+Open `http://localhost:8000`, login with Google, then select a source from the UI:
+- `Demo`
+- `Upload`
+- `Webcam` (browser camera stream to backend)
+
+## Workflows
+
+### A) Local Development
+Use this when editing backend/frontend behavior.
+```bash
+cd backend
+python app.py
+```
+
+### B) Demo Smoke Test
+Use this for fast validation without camera hardware.
+1. Start backend.
+2. Click `Demo` in the UI.
+
+### C) Upload Video Workflow
+Use this for deterministic reproduction.
+1. Start backend.
+2. Click `Upload` and choose a local mp4.
+
+### D) Browser Webcam Workflow
+Use this when server-side camera capture is unavailable.
+1. Start backend.
+2. Click `Webcam`.
+3. Allow browser camera permission.
+
+### E) Full Benchmark Evaluation
+Runs against `dataset/shoplifting/*.mp4` and `dataset/normal/*.mp4`.
+```bash
+cd /path/to/shoplifting-detector
+source .venv/bin/activate
+python eval_dataset.py
+```
+
+### F) Single Video Analysis
+```bash
+cd /path/to/shoplifting-detector
+source .venv/bin/activate
+python test_accuracy.py
+```
+
+### G) Docker
+```bash
+cd /path/to/shoplifting-detector
+docker compose up --build
+```
+
+### H) Mobile Wrapper (Expo)
+```bash
+cd shopliftguard-mobile
+npm install
+npm run start
+```
+
+## Important Notes
+- `DEMO_MODE` / `DEFAULT_SOURCE` env knobs are not used to auto-start a source in current backend flow.
+- Dataset videos and model weights are local assets (`dataset/`, `*.pt`) and are ignored by git.
+- `backend/alerts` and `backend/recordings` can grow quickly; add retention practices for long-running use.
 
 ## Tech Stack
-
-- **Detection**: [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics)
-- **Tracking**: ByteTrack (built into Ultralytics)
-- **Server**: [FastAPI](https://fastapi.tiangolo.com) + [Uvicorn](https://www.uvicorn.org)
-- **Video**: OpenCV
-- **Frontend**: Vanilla HTML/CSS/JS (no dependencies)
+- Detection/Tracking: Ultralytics YOLO11 + BoTSORT
+- Backend: FastAPI + Uvicorn + OpenCV
+- Frontend: Vanilla HTML/CSS/JS
+- Optional services: Supabase, Twilio, SMTP

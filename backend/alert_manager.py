@@ -23,7 +23,11 @@ try:
 except ImportError:
     supabase = None
 
-from notifier import NotificationService
+try:
+    from .notifier import NotificationService
+except ImportError:
+    # Fallback for direct script execution from backend/ cwd.
+    from notifier import NotificationService
 
 
 

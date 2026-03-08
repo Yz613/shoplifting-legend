@@ -8,6 +8,12 @@ Run in this order:
 
 Task 3 is intentionally deferred and does not block Task 4.
 
+## Current Status (Updated 2026-03-08)
+- Task 1: Completed
+- Task 2: Completed
+- Task 4: Completed
+- Task 3/5/6: Pending
+
 ---
 
 ## Priority Legend
@@ -25,6 +31,7 @@ Task 3 is intentionally deferred and does not block Task 4.
 ## Task List
 
 ### Task 1 - Consolidate Alert History API Behavior
+- Status: `Completed (2026-03-08)`
 - Priority: `P0`
 - Complexity: `Medium`
 - Why it exists:
@@ -41,6 +48,7 @@ Task 3 is intentionally deferred and does not block Task 4.
   - No regression in active alerts feed.
 
 ### Task 2 - Make Setup and Runtime Reproducible
+- Status: `Completed (2026-03-08)`
 - Priority: `P0`
 - Complexity: `Medium`
 - Why it exists:
@@ -71,6 +79,7 @@ Task 3 is intentionally deferred and does not block Task 4.
   - Explicit error output when config is invalid.
 
 ### Task 4 - Full Regression Benchmark and Report Refresh
+- Status: `Completed (2026-03-08)`
 - Priority: `P0` (after Tasks 1 and 2)
 - Complexity: `High`
 - Why it exists:
@@ -112,4 +121,3 @@ Task 3 is intentionally deferred and does not block Task 4.
 
 ## Immediate Next Action
 Start Task 1 now, then proceed to Task 2, then Task 4.
-

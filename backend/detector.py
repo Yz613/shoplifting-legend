@@ -20,7 +20,11 @@ try:
 except ImportError:
     YOLO_AVAILABLE = False
 
-from alert_manager import AlertManager
+try:
+    from .alert_manager import AlertManager
+except ImportError:
+    # Fallback for direct script execution from backend/ cwd.
+    from alert_manager import AlertManager
 
 # ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS  = 0

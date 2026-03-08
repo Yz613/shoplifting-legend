@@ -9,6 +9,16 @@
 - Working tree status at handoff: clean
 - Date of this handoff: 2026-03-07 (America/New_York)
 
+## Session Update (2026-03-08)
+This follow-up session completed the previously queued execution order:
+1. Task 1: `/api/alerts/history` duplication removed (single canonical route in `backend/app.py`)
+2. Task 2: setup reproducibility improvements (`README.md`, `.gitignore`, `backend/.env.example`)
+3. Task 4: full 182-video benchmark re-run completed and published
+
+Latest benchmark report:
+- `ISSUES/06_eval_rerun_2026-03-08.md`
+- Final metrics from re-run: TP 39, FN 53, FP 25, TN 65, Precision 0.61, Recall 0.42, F1 0.50
+
 ## What The Project Does
 This system detects possible shoplifting behavior from video streams by combining:
 - YOLO11 object + pose inference
@@ -394,4 +404,3 @@ Detailed task definitions are in `TASKS.md`.
 3. After each task:
 - Commit on `main` or a `codex/*` branch
 - Record test/validation evidence in `ISSUES/` or commit message
-

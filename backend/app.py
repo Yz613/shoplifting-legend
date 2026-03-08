@@ -240,6 +240,7 @@ async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
 
 @app.get("/api/alerts/history")
 async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
+    # Canonical history endpoint: includes both active + archived alerts.
     return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
 
 @app.post("/api/alerts/clear")
@@ -469,10 +470,3 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False, log_level="info")
-
-@app.get("/api/alerts/history")
-async def get_alerts_history(user: dict = Depends(require_auth)):
-    """Return all archived alerts for the history log."""
-    # We fetch underlying private deque to get all history
-    history = [a.to_dict() for a in alert_manager._alerts if a.archived]
-    return JSONResponse({"alerts": history})

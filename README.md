@@ -164,6 +164,7 @@ npm run start
 ## Important Notes
 - `DEMO_MODE` / `DEFAULT_SOURCE` env knobs are not used to auto-start a source in current backend flow.
 - Detection uses a pickup-chain heuristic: empty-hand source reach -> hand returns with item -> conceal to bag/pocket.
+- Precision-first behavior now requires explicit source contact (custom zone or recognized fixture like fridge/freezer). If you want low false positives on real store footage, draw zones over the merchandise areas you want monitored.
 - Dataset videos and model weights are local assets (`dataset/`, `*.pt`) and are ignored by git.
 - `backend/alerts` and `backend/recordings` can grow quickly; add retention practices for long-running use.
 

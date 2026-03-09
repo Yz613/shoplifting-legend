@@ -39,14 +39,14 @@ SOURCE_FIXTURE_CLASSES = {FRIDGE_CLASS}
 REACH_EMPTY_FRAMES = 2
 HOLD_CONFIRM_FRAMES = 2
 RETURN_CONFIRM_FRAMES = 2
-CONCEAL_CONFIRM_FRAMES = 3
-CONCEAL_FORCE_FRAMES = 8
-CHAIN_TIMEOUT_FRAMES = 140
+CONCEAL_CONFIRM_FRAMES = 4
+CONCEAL_FORCE_FRAMES = 10
+CHAIN_TIMEOUT_FRAMES = 120
 HOLD_EMA_ALPHA = 0.45
 HOLD_CONF_HIGH = 0.45
-HOLD_CONF_LOW = 0.22
+HOLD_CONF_LOW = 0.20
 RECENT_SOURCE_WINDOW = 90
-RECENT_HOLD_WINDOW = 120
+RECENT_HOLD_WINDOW = 90
 FLASH_PERIOD = 5
 
 
@@ -510,7 +510,7 @@ class Detector:
             self._state_age[tid] = 0
 
         p_width = pbox[2] - pbox[0]
-        dynamic_pocket_dist = max(15.0, min(80.0, p_width * 0.18))
+        dynamic_pocket_dist = max(12.0, min(56.0, p_width * 0.14))
 
         # Keep bag/person association stable across frames.
         bound_bag_id = self._person_bag_binding.get(tid)
@@ -553,16 +553,14 @@ class Detector:
                 if not wrist_in_box(wx, wy, item_box, pad=14):
                     continue
                 # If the item overlaps the person's body, treat it as "being carried".
-                if _iou(item_box, pbox) > 0.02:
+                if _iou(item_box, pbox) > 0.04:
                     holding_now = True
-                else:
-                    source_touch = True
 
         conceal_touch = False
         for wx, wy in wrists:
             # Into associated bag
             for bx1, by1, bx2, by2 in associated_bags:
-                if wrist_in_box(wx, wy, (bx1, by1, bx2, by2), pad=12):
+                if wrist_in_box(wx, wy, (bx1, by1, bx2, by2), pad=8):
                     conceal_touch = True
                     break
             if conceal_touch:
@@ -591,7 +589,7 @@ class Detector:
         for wx, wy in wrists:
             if wrist_in_box(wx, wy, torso_box, pad=8):
                 return_to_body = True
-            if _distance((wx, wy), (body_cx, body_cy)) > (0.38 * p_width) and wy < (avg_hip_y + 0.05 * p_height):
+            if _distance((wx, wy), (body_cx, body_cy)) > (0.48 * p_width) and wy < avg_hip_y:
                 reach_like = True
 
         # Smooth held-item signal so brief detector drops don't instantly flip state.
@@ -601,7 +599,9 @@ class Detector:
         empty_conf = self._hold_ema[tid] <= HOLD_CONF_LOW
 
         # Keep short recency windows so we can tolerate a few dropped detections.
-        source_evidence = source_touch or (reach_like and not conceal_touch)
+        # Precision-first mode: only explicit shelf/freezer/custom-zone contact counts
+        # as a valid source interaction. Generic reach motion is too noisy.
+        source_evidence = source_touch
         if source_evidence:
             self._recent_source_age[tid] = 0
         else:
@@ -645,7 +645,7 @@ class Detector:
             else:
                 self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
 
-            if self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES or self._return_hits[tid] >= RETURN_CONFIRM_FRAMES:
+            if self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES:
                 set_state("HAS_ITEM")
                 self._conceal_hits[tid] = 0
             elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0):
@@ -675,14 +675,14 @@ class Detector:
         recent_hold = (
             self._recent_hold_age[tid] <= RECENT_HOLD_WINDOW
             or self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES
-            or self._hold_ema[tid] >= 0.35
+            or self._hold_ema[tid] >= 0.38
         )
-        recent_return = self._return_hits[tid] >= RETURN_CONFIRM_FRAMES
         conceal_confirmed = self._conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
         force_confirmed = self._conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
+        item_disappeared = self._hold_ema[tid] <= HOLD_CONF_LOW
 
-        chain_evidence = (recent_source and (recent_hold or recent_return)) or (recent_hold and recent_return)
-        if (conceal_confirmed and chain_evidence) or (force_confirmed and (recent_hold or recent_return)):
+        chain_evidence = recent_source and recent_hold
+        if chain_evidence and ((conceal_confirmed and item_disappeared) or force_confirmed):
             conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,

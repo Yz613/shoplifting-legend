@@ -90,6 +90,8 @@ class Detector:
         self._hold_hits:          dict[int, int] = defaultdict(int)
         self._return_hits:        dict[int, int] = defaultdict(int)
         self._conceal_hits:       dict[int, int] = defaultdict(int)
+        self._bag_conceal_hits:   dict[int, int] = defaultdict(int)
+        self._pocket_conceal_hits: dict[int, int] = defaultdict(int)
         self._hold_ema:           dict[int, float] = defaultdict(float)
         self._recent_source_age:  dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
         self._recent_hold_age:    dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
@@ -231,6 +233,8 @@ class Detector:
         self._hold_hits.clear()
         self._return_hits.clear()
         self._conceal_hits.clear()
+        self._bag_conceal_hits.clear()
+        self._pocket_conceal_hits.clear()
         self._hold_ema.clear()
         self._recent_source_age.clear()
         self._recent_hold_age.clear()
@@ -263,6 +267,8 @@ class Detector:
             self._hold_hits,
             self._return_hits,
             self._conceal_hits,
+            self._bag_conceal_hits,
+            self._pocket_conceal_hits,
             self._hold_ema,
             self._recent_source_age,
             self._recent_hold_age,
@@ -556,23 +562,25 @@ class Detector:
                 if _iou(item_box, pbox) > 0.04:
                     holding_now = True
 
-        conceal_touch = False
+        bag_conceal_touch = False
+        pocket_conceal_touch = False
         for wx, wy in wrists:
             # Into associated bag
             for bx1, by1, bx2, by2 in associated_bags:
                 if wrist_in_box(wx, wy, (bx1, by1, bx2, by2), pad=8):
-                    conceal_touch = True
+                    bag_conceal_touch = True
                     break
-            if conceal_touch:
+            if bag_conceal_touch:
                 break
 
             # Into pocket region (close to either hip)
             for hx, hy in hips:
                 if _distance((wx, wy), (hx, hy)) < dynamic_pocket_dist:
-                    conceal_touch = True
+                    pocket_conceal_touch = True
                     break
-            if conceal_touch:
+            if pocket_conceal_touch:
                 break
+        conceal_touch = bag_conceal_touch or pocket_conceal_touch
 
         body_cx = (pbox[0] + pbox[2]) * 0.5
         body_cy = (pbox[1] + pbox[3]) * 0.5
@@ -622,6 +630,8 @@ class Detector:
 
         if state == "IDLE":
             self._conceal_hits[tid] = 0
+            self._bag_conceal_hits[tid] = 0
+            self._pocket_conceal_hits[tid] = 0
             self._hold_hits[tid] = max(0, self._hold_hits[tid] - 1)
             self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
             if source_evidence and empty_conf:
@@ -661,6 +671,16 @@ class Detector:
         else:
             self._conceal_hits[tid] = max(0, self._conceal_hits[tid] - 1)
 
+        if bag_conceal_touch:
+            self._bag_conceal_hits[tid] += 1
+        else:
+            self._bag_conceal_hits[tid] = max(0, self._bag_conceal_hits[tid] - 1)
+
+        if pocket_conceal_touch:
+            self._pocket_conceal_hits[tid] += 1
+        else:
+            self._pocket_conceal_hits[tid] = max(0, self._pocket_conceal_hits[tid] - 1)
+
         if holding_now or holding_conf:
             self._hold_hits[tid] = min(self._hold_hits[tid] + 1, CONCEAL_FORCE_FRAMES + 2)
         else:
@@ -677,12 +697,13 @@ class Detector:
             or self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES
             or self._hold_ema[tid] >= 0.38
         )
-        conceal_confirmed = self._conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
-        force_confirmed = self._conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
+        bag_conceal_confirmed = self._bag_conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
+        pocket_conceal_confirmed = self._pocket_conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
         item_disappeared = self._hold_ema[tid] <= HOLD_CONF_LOW
 
         chain_evidence = recent_source and recent_hold
-        if chain_evidence and ((conceal_confirmed and item_disappeared) or force_confirmed):
+        conceal_evidence = (bag_conceal_confirmed or pocket_conceal_confirmed) and item_disappeared
+        if chain_evidence and conceal_evidence:
             conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
@@ -705,6 +726,8 @@ class Detector:
                 self._hold_hits[tid] = 0
                 self._return_hits[tid] = 0
                 self._conceal_hits[tid] = 0
+                self._bag_conceal_hits[tid] = 0
+                self._pocket_conceal_hits[tid] = 0
                 self._hold_ema[tid] = 0.0
                 self._recent_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
                 self._recent_hold_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
@@ -716,11 +739,15 @@ class Detector:
             self._hold_hits[tid] = 0
             self._return_hits[tid] = 0
             self._conceal_hits[tid] = 0
+            self._bag_conceal_hits[tid] = 0
+            self._pocket_conceal_hits[tid] = 0
             return False
 
         if empty_conf and not conceal_touch and state_age > 35:
             set_state("IDLE")
             self._conceal_hits[tid] = 0
+            self._bag_conceal_hits[tid] = 0
+            self._pocket_conceal_hits[tid] = 0
             return False
         return conceal_touch and self._conceal_hits[tid] >= 2
 

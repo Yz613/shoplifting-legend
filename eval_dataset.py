@@ -1,6 +1,8 @@
 import os
 import glob
+import json
 import time
+from pathlib import Path
 
 os.environ["YOLO_VERBOSE"] = "False"
 
@@ -21,9 +23,22 @@ def evaluate_video(video_path: str, detector: Detector) -> bool:
         
     return manager.total_count > 0
 
+def _slice_videos(videos: list[str], start: int, end: int) -> list[str]:
+    start = max(0, start)
+    end = len(videos) if end < 0 else min(len(videos), end)
+    return videos[start:end]
+
 def run_evaluation(model_size: str, confidence: float):
-    shoplifting_vids = sorted(glob.glob("dataset/shoplifting/*.mp4"))
-    normal_vids = sorted(glob.glob("dataset/normal/*.mp4"))
+    shoplifting_all = sorted(glob.glob("dataset/shoplifting/*.mp4"))
+    normal_all = sorted(glob.glob("dataset/normal/*.mp4"))
+
+    pos_start = int(os.environ.get("EVAL_POS_START", "0"))
+    pos_end = int(os.environ.get("EVAL_POS_END", "-1"))
+    neg_start = int(os.environ.get("EVAL_NEG_START", "0"))
+    neg_end = int(os.environ.get("EVAL_NEG_END", "-1"))
+
+    shoplifting_vids = _slice_videos(shoplifting_all, pos_start, pos_end)
+    normal_vids = _slice_videos(normal_all, neg_start, neg_end)
     
     # metrics
     TP = 0
@@ -70,11 +85,36 @@ def run_evaluation(model_size: str, confidence: float):
     precision = TP / (TP + FP) if (TP + FP) > 0 else 0.0
     recall = TP / (TP + FN) if (TP + FN) > 0 else 0.0
     f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
+    total = TP + FN + FP + TN
+    accuracy = (TP + TN) / total if total > 0 else 0.0
     
     print("\n--- Final Metrics ---")
     print(f"Precision: {precision:.2f} (When it alerts, how often is it right?)")
     print(f"Recall:    {recall:.2f} (How much of the total theft did it catch?)")
     print(f"F1 Score:  {f1:.2f} (Harmonic Mean)")
+    print(f"Accuracy:  {accuracy:.2f} (Overall correctness)")
+
+    output_path = os.environ.get("EVAL_OUTPUT_JSON", "").strip()
+    if output_path:
+        payload = {
+            "model": model_size,
+            "confidence": confidence,
+            "pos_start": pos_start,
+            "pos_end": pos_end if pos_end >= 0 else len(shoplifting_all),
+            "neg_start": neg_start,
+            "neg_end": neg_end if neg_end >= 0 else len(normal_all),
+            "shoplifting_videos": len(shoplifting_vids),
+            "normal_videos": len(normal_vids),
+            "tp": TP,
+            "fn": FN,
+            "fp": FP,
+            "tn": TN,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "accuracy": accuracy,
+        }
+        Path(output_path).write_text(json.dumps(payload, indent=2))
 
 if __name__ == "__main__":
     model_size = os.environ.get("EVAL_MODEL", "yolo11n")

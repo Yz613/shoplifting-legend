@@ -36,8 +36,33 @@ on:
 
 jobs:
   benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: shard-1
+            pos_start: 0
+            pos_end: 23
+            neg_start: 0
+            neg_end: 23
+          - shard: shard-2
+            pos_start: 23
+            pos_end: 46
+            neg_start: 23
+            neg_end: 46
+          - shard: shard-3
+            pos_start: 46
+            pos_end: 69
+            neg_start: 46
+            neg_end: 68
+          - shard: shard-4
+            pos_start: 69
+            pos_end: 92
+            neg_start: 68
+            neg_end: 90
+
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 180
     permissions:
       contents: read
     env:
@@ -49,6 +74,11 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       EVAL_MODEL: ${{ inputs.model }}
       EVAL_CONFIDENCE: ${{ inputs.confidence }}
+      EVAL_POS_START: ${{ matrix.pos_start }}
+      EVAL_POS_END: ${{ matrix.pos_end }}
+      EVAL_NEG_START: ${{ matrix.neg_start }}
+      EVAL_NEG_END: ${{ matrix.neg_end }}
+      EVAL_OUTPUT_JSON: benchmark_metrics.json
 
     steps:
       - name: Checkout
@@ -61,8 +91,93 @@ jobs:
           cache: "pip"
           cache-dependency-path: backend/requirements.txt
 
-      - name: Run full benchmark
+      - name: Run shard benchmark
         run: bash .github/scripts/run_benchmark_vm.sh
+
+      - name: Upload shard artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-benchmark-results-${{ matrix.shard }}
+          path: |
+            benchmark.log
+            benchmark_metrics.json
+            benchmark_summary.json
+            benchmark_summary.md
+
+  aggregate:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: full-benchmark-results-*
+          path: shard_artifacts
+
+      - name: Aggregate benchmark totals
+        run: |
+          python3 - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          files = sorted(Path("shard_artifacts").glob("**/benchmark_summary.json"))
+          if not files:
+              raise SystemExit("No shard benchmark_summary.json files found")
+
+          total = {"tp": 0, "fn": 0, "fp": 0, "tn": 0}
+          for path in files:
+              data = json.loads(path.read_text())
+              total["tp"] += int(data.get("tp", 0))
+              total["fn"] += int(data.get("fn", 0))
+              total["fp"] += int(data.get("fp", 0))
+              total["tn"] += int(data.get("tn", 0))
+
+          denom_p = total["tp"] + total["fp"]
+          denom_r = total["tp"] + total["fn"]
+          total_videos = total["tp"] + total["fn"] + total["fp"] + total["tn"]
+          precision = (total["tp"] / denom_p) if denom_p else 0.0
+          recall = (total["tp"] / denom_r) if denom_r else 0.0
+          f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
+          accuracy = ((total["tp"] + total["tn"]) / total_videos) if total_videos else 0.0
+
+          summary = {
+              "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+              "shards": len(files),
+              "tp": total["tp"],
+              "fn": total["fn"],
+              "fp": total["fp"],
+              "tn": total["tn"],
+              "precision": round(precision, 4),
+              "recall": round(recall, 4),
+              "f1": round(f1, 4),
+              "accuracy": round(accuracy, 4),
+              "total_videos": total_videos,
+          }
+
+          Path("benchmark_summary.json").write_text(json.dumps(summary, indent=2))
+          md = "\n".join([
+              "# 182-Video Benchmark Summary",
+              "",
+              f"- Timestamp (UTC): {summary['timestamp_utc']}",
+              f"- Shards: {summary['shards']}",
+              f"- Total videos: {summary['total_videos']}",
+              f"- TP: {summary['tp']}",
+              f"- FN: {summary['fn']}",
+              f"- FP: {summary['fp']}",
+              f"- TN: {summary['tn']}",
+              f"- Precision: {summary['precision']}",
+              f"- Recall: {summary['recall']}",
+              f"- F1: {summary['f1']}",
+              f"- Accuracy: {summary['accuracy']}",
+              "",
+          ])
+          Path("benchmark_summary.md").write_text(md)
+          print(md)
+          PY
 
       - name: Publish summary
         if: always()
@@ -73,12 +188,11 @@ jobs:
             echo "No benchmark summary generated." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload benchmark artifacts
+      - name: Upload aggregate artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: full-benchmark-results
+          name: full-benchmark-results-aggregate
           path: |
-            benchmark.log
             benchmark_summary.json
             benchmark_summary.md

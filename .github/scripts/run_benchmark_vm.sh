@@ -13,6 +13,11 @@ GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 EVAL_MODEL="${EVAL_MODEL:-yolo11n}"
 EVAL_CONFIDENCE="${EVAL_CONFIDENCE:-0.35}"
+EVAL_POS_START="${EVAL_POS_START:-0}"
+EVAL_POS_END="${EVAL_POS_END:--1}"
+EVAL_NEG_START="${EVAL_NEG_START:-0}"
+EVAL_NEG_END="${EVAL_NEG_END:--1}"
+EVAL_OUTPUT_JSON="${EVAL_OUTPUT_JSON:-}"
 
 echo "==> Python environment"
 python3 -m venv .venv
@@ -208,6 +213,11 @@ export ALERT_TARGET_PHONE=
 export PYTHONUNBUFFERED=1
 export EVAL_MODEL
 export EVAL_CONFIDENCE
+export EVAL_POS_START
+export EVAL_POS_END
+export EVAL_NEG_START
+export EVAL_NEG_END
+export EVAL_OUTPUT_JSON
 
 python eval_dataset.py
 
@@ -218,6 +228,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+metrics_path = Path("benchmark_metrics.json")
 log_text = Path("benchmark.log").read_text(errors="ignore")
 
 def get_int(pattern: str) -> int:
@@ -228,15 +239,27 @@ def get_float(pattern: str) -> float:
     m = re.search(pattern, log_text)
     return float(m.group(1)) if m else 0.0
 
-tp = get_int(r"True Positives .*?:\s+(\d+)")
-fn = get_int(r"False Negatives .*?:\s+(\d+)")
-fp = get_int(r"False Positives .*?:\s+(\d+)")
-tn = get_int(r"True Negatives .*?:\s+(\d+)")
-precision = get_float(r"Precision:\s+([0-9.]+)")
-recall = get_float(r"Recall:\s+([0-9.]+)")
-f1 = get_float(r"F1 Score:\s+([0-9.]+)")
-total = tp + fn + fp + tn
-accuracy = ((tp + tn) / total) if total else 0.0
+if metrics_path.exists():
+    metrics = json.loads(metrics_path.read_text())
+    tp = int(metrics.get("tp", 0))
+    fn = int(metrics.get("fn", 0))
+    fp = int(metrics.get("fp", 0))
+    tn = int(metrics.get("tn", 0))
+    precision = float(metrics.get("precision", 0.0))
+    recall = float(metrics.get("recall", 0.0))
+    f1 = float(metrics.get("f1", 0.0))
+    accuracy = float(metrics.get("accuracy", 0.0))
+    total = tp + fn + fp + tn
+else:
+    tp = get_int(r"True Positives .*?:\s+(\d+)")
+    fn = get_int(r"False Negatives .*?:\s+(\d+)")
+    fp = get_int(r"False Positives .*?:\s+(\d+)")
+    tn = get_int(r"True Negatives .*?:\s+(\d+)")
+    precision = get_float(r"Precision:\s+([0-9.]+)")
+    recall = get_float(r"Recall:\s+([0-9.]+)")
+    f1 = get_float(r"F1 Score:\s+([0-9.]+)")
+    total = tp + fn + fp + tn
+    accuracy = ((tp + tn) / total) if total else 0.0
 
 summary = {
     "timestamp_utc": datetime.now(timezone.utc).isoformat(),

@@ -47,6 +47,7 @@ HOLD_CONF_HIGH = 0.45
 HOLD_CONF_LOW = 0.20
 RECENT_SOURCE_WINDOW = 90
 RECENT_HOLD_WINDOW = 90
+POCKET_EXTRA_CONFIRM_FRAMES = 2
 FLASH_PERIOD = 5
 
 
@@ -94,6 +95,7 @@ class Detector:
         self._pocket_conceal_hits: dict[int, int] = defaultdict(int)
         self._hold_ema:           dict[int, float] = defaultdict(float)
         self._recent_source_age:  dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
+        self._recent_explicit_source_age: dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
         self._recent_hold_age:    dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
         # Keep bag/person binding so concealment is tied to a specific carried bag.
         self._person_bag_binding: dict[int, int] = {} # {tid: obj_id}
@@ -607,13 +609,18 @@ class Detector:
         empty_conf = self._hold_ema[tid] <= HOLD_CONF_LOW
 
         # Keep short recency windows so we can tolerate a few dropped detections.
-        # Precision-first mode: only explicit shelf/freezer/custom-zone contact counts
-        # as a valid source interaction. Generic reach motion is too noisy.
-        source_evidence = source_touch
+        # Balanced low-FP mode:
+        # keep high-recall source evidence, but rely on stricter conceal confirmation later
+        # to prevent spurious alerts.
+        source_evidence = source_touch or (reach_like and not conceal_touch)
         if source_evidence:
             self._recent_source_age[tid] = 0
         else:
             self._recent_source_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_source_age[tid] + 1)
+        if source_touch:
+            self._recent_explicit_source_age[tid] = 0
+        else:
+            self._recent_explicit_source_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_explicit_source_age[tid] + 1)
 
         if holding_now or holding_conf:
             self._recent_hold_age[tid] = 0
@@ -655,7 +662,7 @@ class Detector:
             else:
                 self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
 
-            if self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES:
+            if self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES or self._return_hits[tid] >= RETURN_CONFIRM_FRAMES:
                 set_state("HAS_ITEM")
                 self._conceal_hits[tid] = 0
             elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0):
@@ -695,21 +702,31 @@ class Detector:
         recent_hold = (
             self._recent_hold_age[tid] <= RECENT_HOLD_WINDOW
             or self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES
-            or self._hold_ema[tid] >= 0.38
+            or self._hold_ema[tid] >= 0.35
         )
+        recent_return = self._return_hits[tid] >= RETURN_CONFIRM_FRAMES
         bag_conceal_confirmed = self._bag_conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
-        pocket_conceal_confirmed = self._pocket_conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
+        bag_force_confirmed = self._bag_conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
+        pocket_conceal_confirmed = self._pocket_conceal_hits[tid] >= (CONCEAL_FORCE_FRAMES + POCKET_EXTRA_CONFIRM_FRAMES)
         item_disappeared = self._hold_ema[tid] <= HOLD_CONF_LOW
+        recent_explicit_source = self._recent_explicit_source_age[tid] <= (RECENT_SOURCE_WINDOW // 2)
 
-        chain_evidence = recent_source and recent_hold
-        conceal_evidence = (bag_conceal_confirmed or pocket_conceal_confirmed) and item_disappeared
+        chain_evidence = recent_source and (recent_hold or recent_return)
+        bag_conceal_evidence = (
+            bag_conceal_confirmed
+            and (item_disappeared or bag_force_confirmed)
+            and (recent_explicit_source or recent_return)
+        )
+        pocket_conceal_evidence = pocket_conceal_confirmed and item_disappeared and recent_explicit_source and recent_hold
+        conceal_evidence = bag_conceal_evidence or pocket_conceal_evidence
+        conceal_mode = "bag" if bag_conceal_evidence else ("pocket" if pocket_conceal_evidence else None)
         if chain_evidence and conceal_evidence:
             conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
                 camera_id=self.camera_id,
-                description=f"Person #{tid}: empty-hand shelf reach -> item pickup -> conceal in bag/pocket",
+                description=f"Person #{tid}: empty-hand shelf reach -> item pickup -> conceal in {conceal_mode or 'bag/pocket'}",
                 frame=snap,
             )
             if alert:
@@ -730,6 +747,7 @@ class Detector:
                 self._pocket_conceal_hits[tid] = 0
                 self._hold_ema[tid] = 0.0
                 self._recent_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
+                self._recent_explicit_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
                 self._recent_hold_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
                 return True
 

@@ -34,6 +34,7 @@ Optional integrations:
 - Supabase: `SUPABASE_URL`, `SUPABASE_KEY`
 - SMTP: `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ALERT_TARGET_EMAIL`
 - Twilio: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ALERT_TARGET_PHONE`
+- Detector model override: `DETECTOR_MODEL` (default: `yolo11s`)
 
 ## Local Setup (Fresh Clone)
 
@@ -131,6 +132,7 @@ npm run start
 
 ## Important Notes
 - `DEMO_MODE` / `DEFAULT_SOURCE` env knobs are not used to auto-start a source in current backend flow.
+- Detection uses a pickup-chain heuristic: empty-hand source reach -> hand returns with item -> conceal to bag/pocket.
 - Dataset videos and model weights are local assets (`dataset/`, `*.pt`) and are ignored by git.
 - `backend/alerts` and `backend/recordings` can grow quickly; add retention practices for long-running use.
 

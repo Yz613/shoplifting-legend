@@ -181,9 +181,12 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
         base = Path(filename).stem if filename else "recording"
         rec_path = str(RECORDINGS_DIR / f"{base}_{ts}.mp4")
 
+    model_size = os.environ.get("DETECTOR_MODEL", "yolo11s")
+
     detector = Detector(
         alert_manager=alert_manager,
         camera_id=f"CAM-{int(time.time()) % 1000:03d}",
+        model_size=model_size,
         use_demo_mode=use_demo,
         recording_path=rec_path,
         custom_zone=current_custom_zone,
@@ -435,6 +438,7 @@ async def ws_stream(ws: WebSocket):
         detector = Detector(
             alert_manager=alert_manager,
             camera_id="BROWSER-CAM",
+            model_size=os.environ.get("DETECTOR_MODEL", "yolo11s"),
             use_demo_mode=False,
             custom_zone=current_custom_zone,
         )

@@ -1,11 +1,11 @@
 """
-Detector — YOLOv8 person/bag/hand detection + BoTSORT tracking
-+ hand-concealment suspicious action recognition
+Detector — YOLO11 person/pose/object detection + BoTSORT tracking
++ pickup-chain suspicious action logic:
+  empty hand reaches source -> hand returns with item -> conceal to bag/pocket
 + flashing hand highlight + video recording output
 """
 
 import time
-import math
 import threading
 from collections import defaultdict, deque
 from pathlib import Path
@@ -29,14 +29,19 @@ except ImportError:
 # ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS  = 0
 BAG_CLASSES   = {24, 26, 28}   # backpack, handbag, suitcase
-MERCH_CLASSES = {39, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 64, 65, 67, 73, 74, 75, 76, 77, 79}
-# Includes: bottle, cup, fork, knife, spoon, bowl, banana, apple, sandwich, orange, broccoli, carrot, hot dog, 
-# pizza, donut, cake, mouse, remote, cell phone, book, clock, vase, scissors, teddy bear, toothbrush
+FRIDGE_CLASS = 72
+COCO_CLASS_COUNT = 80
+# "Something in hand" logic: treat any non-person/non-bag/non-fridge class as a potential item.
+HAND_ITEM_CLASSES = set(range(COCO_CLASS_COUNT)) - {PERSON_CLASS} - BAG_CLASSES - {FRIDGE_CLASS}
+SOURCE_FIXTURE_CLASSES = {FRIDGE_CLASS}
 
-# ── Tuning ────────────────────────────────────────────────────────────────────
-SUSPICIOUS_FRAMES_THRESHOLD = 10    # frames before alert
-SUSPICIOUS_IOU_THRESHOLD    = 0.07  # hand/bag IoU
-FLASH_PERIOD                = 5     # frames per flash cycle
+# ── Pickup-chain tuning ───────────────────────────────────────────────────────
+REACH_EMPTY_FRAMES = 3
+CONCEAL_CONFIRM_FRAMES = 6
+CONCEAL_FORCE_FRAMES = 12
+CHAIN_TIMEOUT_FRAMES = 90
+HOLD_EMA_ALPHA = 0.40
+FLASH_PERIOD = 5
 
 
 # ── Geometry helpers ──────────────────────────────────────────────────────────
@@ -53,26 +58,12 @@ def _iou(a, b) -> float:
 def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
 
-def _angle_3pt(a, b, c) -> float:
-    """Calculate the inner angle at b between lines ab and bc."""
-    if not all((a, b, c)):
-        return 180.0
-    ab = (a[0] - b[0], a[1] - b[1])
-    cb = (c[0] - b[0], c[1] - b[1])
-    norm_ab = (ab[0]**2 + ab[1]**2)**0.5
-    norm_cb = (cb[0]**2 + cb[1]**2)**0.5
-    if norm_ab * norm_cb == 0:
-        return 180.0
-    val = (ab[0]*cb[0] + ab[1]*cb[1]) / (norm_ab * norm_cb)
-    val = max(-1.0, min(1.0, val))  # clamp for acos
-    return math.degrees(math.acos(val))
-
 class Detector:
     def __init__(
         self,
         alert_manager: AlertManager,
         camera_id:  str = "CAM-01",
-        model_size: str = "yolo11n",
+        model_size: str = "yolo11s",
         confidence: float = 0.35,
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
@@ -86,17 +77,14 @@ class Detector:
         self.custom_zone = custom_zone
 
         # Per-track state
-        self._suspicious_counter: dict[int, int] = defaultdict(int)
         self._person_colors:      dict[int, tuple] = {}
-        # Historical sliding window for calculating velocity {person_id: [(wx, wy), ...]}
-        self._wrist_history:      dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
-        # FSM and Flow 1 state
-        self._person_state:       dict[int, str] = defaultdict(lambda: "IDLE") # FSM
+        self._person_state:       dict[int, str] = defaultdict(lambda: "IDLE")
+        self._state_age:          dict[int, int] = defaultdict(int)
+        self._empty_source_hits:  dict[int, int] = defaultdict(int)
+        self._conceal_hits:       dict[int, int] = defaultdict(int)
+        self._hold_ema:           dict[int, float] = defaultdict(float)
+        # Keep bag/person binding so concealment is tied to a specific carried bag.
         self._person_bag_binding: dict[int, int] = {} # {tid: obj_id}
-        self._item_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=30)) # {obj_id: [cx, cy, ...]}
-        self._head_history:       dict[int, deque] = defaultdict(lambda: deque(maxlen=15))
-        self._loiter_data:        dict[int, tuple] = {} # {tid: (time_started, cx, cy)}
-        self._intersect_ema:      dict[int, float] = defaultdict(float)
 
         # Rolling Buffer for alert clips (pre-alert frames)
         self._frame_buffer: deque = deque(maxlen=30)
@@ -219,6 +207,20 @@ class Detector:
     def stop(self):
         self._running = False
 
+    def _cleanup_track_state(self, active_tids: set[int]):
+        tracked_maps = [
+            self._person_state,
+            self._state_age,
+            self._empty_source_hits,
+            self._conceal_hits,
+            self._hold_ema,
+            self._person_bag_binding,
+        ]
+        for mapping in tracked_maps:
+            for tid in list(mapping.keys()):
+                if tid not in active_tids:
+                    del mapping[tid]
+
     # ── Core frame processing ─────────────────────────────────────────────────
 
     def _process_frame(self, frame: np.ndarray) -> np.ndarray:
@@ -308,7 +310,7 @@ class Detector:
             tracker="botsort.yaml",
             conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
             iou=0.45,
-            classes=list(BAG_CLASSES | MERCH_CLASSES),
+            classes=sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES)),
             verbose=False,
             device=self.device,
             half=self.use_half,
@@ -316,7 +318,8 @@ class Detector:
         )
 
         bags = []
-        merch = []
+        hand_items = []
+        source_fixtures = []
         if results_bags and results_bags[0].boxes is not None:
             boxes = results_bags[0].boxes
             for i in range(len(boxes)):
@@ -325,8 +328,10 @@ class Detector:
                 obj_id = int(boxes.id[i]) if boxes.id is not None else -1
                 if cls_id in BAG_CLASSES:
                     bags.append((obj_id, box))
-                elif cls_id in MERCH_CLASSES:
-                    merch.append((obj_id, box))
+                elif cls_id in SOURCE_FIXTURE_CLASSES:
+                    source_fixtures.append((obj_id, cls_id, box))
+                elif cls_id in HAND_ITEM_CLASSES:
+                    hand_items.append((obj_id, cls_id, box))
 
         persons = []
         if results_pose and results_pose[0].boxes is not None:
@@ -368,16 +373,22 @@ class Detector:
 
         self.active_persons = len(persons)
 
-        # Cleanup lost tracks from loiter data
         active_tids = {p[0] for p in persons if p[0] is not None}
-        for abandoned_tid in list(self._loiter_data.keys()):
-            if abandoned_tid not in active_tids:
-                del self._loiter_data[abandoned_tid]
+        self._cleanup_track_state(active_tids)
 
         for tid, pbox, conf, wrists, hips, arms, head in persons:
             color = self._color(tid or 0)
             
-            is_susp  = self._evaluate_suspicious(tid, pbox, wrists, hips, arms, head, bags, merch, annotated.copy())
+            is_susp  = self._evaluate_suspicious(
+                tid=tid,
+                pbox=pbox,
+                wrists=wrists,
+                hips=hips,
+                bags=bags,
+                hand_items=hand_items,
+                source_fixtures=source_fixtures,
+                snap=annotated.copy(),
+            )
 
             x1, y1, x2, y2 = map(int, pbox)
 
@@ -406,7 +417,7 @@ class Detector:
             cv2.putText(annotated, f"Bag-{bid}", (bx1, by1-5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 215, 255), 1)
 
-        for mid, mbox in merch:
+        for mid, _, mbox in hand_items:
             mx1, my1, mx2, my2 = map(int, mbox)
             cv2.rectangle(annotated, (mx1, my1), (mx2, my2), (255, 100, 200), 1)
             cv2.putText(annotated, f"Item-{mid}", (mx1, my1-5),
@@ -418,42 +429,45 @@ class Detector:
 
     # ── Suspicious action evaluator ────────────────────────────────────────────
 
-    def _evaluate_suspicious(self, tid, pbox, wrists, hips, arms, head, bags, merch, snap) -> bool:
+    def _evaluate_suspicious(
+        self,
+        tid,
+        pbox,
+        wrists,
+        hips,
+        bags,
+        hand_items,
+        source_fixtures,
+        snap,
+    ) -> bool:
+        """
+        Pickup-chain logic:
+        1) Hand reaches a source area while empty
+        2) Hand returns holding something
+        3) Hand goes to pocket or bag and item disappears (or remains concealed long enough)
+        """
         if tid is None or not wrists:
             return False
-            
-        intersect = False
-        
-        # --- FLOW 3: Context Zones & Spatial Scaling ---
-        px_center, py_center = (pbox[0] + pbox[2]) / 2, (pbox[1] + pbox[3]) / 2
+
+        def wrist_in_box(wx, wy, box, pad=0.0):
+            x1, y1, x2, y2 = box
+            return (x1 - pad) <= wx <= (x2 + pad) and (y1 - pad) <= wy <= (y2 + pad)
+
+        def set_state(new_state: str):
+            self._person_state[tid] = new_state
+            self._state_age[tid] = 0
+
         p_width = pbox[2] - pbox[0]
-        p_height = pbox[3] - pbox[1]
-        
-        # 1. Checkout Zone Suppression
-        # Use custom drawn zone if available, otherwise fallback to mock zone
-        is_in_checkout = False
-        if getattr(self, 'custom_zone', None) and len(self.custom_zone) > 2:
-            H, W = snap.shape[:2]
-            pts = np.array([[(p['x']*W), (p['y']*H)] for p in self.custom_zone], np.int32)
-            is_in_checkout = cv2.pointPolygonTest(pts, (px_center, py_center), False) >= 0
-        else:
-            is_in_checkout = (px_center < 400 and py_center > 400)
-        
-        # Scale the "Pocket Region" threshold dynamically based on how far away the person is.
         dynamic_pocket_dist = max(15.0, min(80.0, p_width * 0.18))
 
-        # --- FLOW 1: Container Binding (Person -> Bag ID) ---
+        # Keep bag/person association stable across frames.
         bound_bag_id = self._person_bag_binding.get(tid)
         bound_bag = None
-        
         if bound_bag_id is not None:
-            # Check if this bag is still tracked this frame
             for bid, bbox in bags:
                 if bid == bound_bag_id:
                     bound_bag = bbox
                     break
-                    
-        # If no bag is bound, or bound bag is lost, look for a new one intersecting the person
         if bound_bag is None:
             best_iou = 0.0
             for bid, bbox in bags:
@@ -463,175 +477,132 @@ class Detector:
                     bound_bag = bbox
                     if bid != -1:
                         self._person_bag_binding[tid] = bid
-        
-        associated_bags = [bound_bag] if bound_bag else []
+        associated_bags = [bound_bag] if bound_bag is not None else []
 
-        # 2. Check High-Fidelity Pose Triggers (Wrists into Bag or Pocket)
+        source_touch = False
+        holding_now = False
+
+        # Custom zone can be used as a "source zone" (shelves/freezers/racks).
+        zone_pts = None
+        if getattr(self, "custom_zone", None) and len(self.custom_zone) > 2:
+            H, W = snap.shape[:2]
+            zone_pts = np.array([[(p["x"] * W), (p["y"] * H)] for p in self.custom_zone], np.int32)
+
         for wx, wy in wrists:
-            # 2a. Bag concealment check
-            for bx1, by1, bx2, by2 in associated_bags:
-                pad = 12
-                if (bx1 - pad) <= wx <= (bx2 + pad) and (by1 - pad) <= wy <= (by2 + pad):
-                    intersect = True
+            if zone_pts is not None and cv2.pointPolygonTest(zone_pts, (wx, wy), False) >= 0:
+                source_touch = True
+
+            for _, _, fixture_box in source_fixtures:
+                if wrist_in_box(wx, wy, fixture_box, pad=16):
+                    source_touch = True
                     break
-            if intersect: break
-            
-            # 2b. Pocket concealment check (wrist in extreme proximity to hip)
-            if hips:
-                for hx, hy in hips:
-                    # Flow 3: Use dynamic width-based bounding scaling instead of hard 40px
-                    if _distance((wx, wy), (hx, hy)) < dynamic_pocket_dist:
-                        intersect = True
-                        break
-                if intersect: break
 
-        # 2.5 Explicit Merchandise Tracking & FSM Transitions
-        
-        # Track items for disappearances
-        visible_merch_ids = set()
-        for mid, mbox in merch:
-            if mid != -1:
-                cx, cy = (mbox[0] + mbox[2]) / 2, (mbox[1] + mbox[3]) / 2
-                self._item_history[mid].append((cx, cy))
-                visible_merch_ids.add(mid)
-        
-        holding_item_id = None
-        for wx, wy in wrists:
-            for mid, mbox in merch:
-                pad = 10
-                if (mbox[0] - pad) <= wx <= (mbox[2] + pad) and (mbox[1] - pad) <= wy <= (mbox[3] + pad):
-                    holding_item_id = mid
-                    break
-            if holding_item_id: break
-
-        # Time-Series Smoothing: Exponential Moving Average
-        alpha = 0.35
-        current_val = 1.0 if intersect else 0.0
-        self._intersect_ema[tid] = (alpha * current_val) + ((1.0 - alpha) * self._intersect_ema[tid])
-        
-        # Consider it effectively intersecting if EMA > 0.4 (allows 2-3 dropped frames without resetting)
-        effective_intersect = self._intersect_ema[tid] > 0.4
-
-        # FSM State Transitions
-        current_state = self._person_state[tid]
-        
-        # IDLE -> HAS_ITEM
-        if current_state == "IDLE" and holding_item_id is not None:
-            # E.g. Require holding for N frames (simplified here to instant for demonstration)
-            self._person_state[tid] = "HAS_ITEM"
-            current_state = "HAS_ITEM"
-            
-        # HAS_ITEM -> ATTEMPT_CONCEAL
-        if current_state == "HAS_ITEM" and effective_intersect:
-            # E.g. Require M frames of intersection (simplified to instant)
-            self._person_state[tid] = "ATTEMPT_CONCEAL"
-            current_state = "ATTEMPT_CONCEAL"
-            
-        # ATTEMPT_CONCEAL -> CONCEAL_LIKELY (or revert to IDLE/HAS_ITEM)
-        if current_state == "ATTEMPT_CONCEAL":
-            if not effective_intersect:
-                if holding_item_id is not None:
-                    self._person_state[tid] = "HAS_ITEM" # Item came back out
+            for _, _, item_box in hand_items:
+                if not wrist_in_box(wx, wy, item_box, pad=14):
+                    continue
+                # If the item overlaps the person's body, treat it as "being carried".
+                if _iou(item_box, pbox) > 0.02:
+                    holding_now = True
                 else:
-                    # Item disappeared after entering bag!
-                    self._person_state[tid] = "CONCEAL_LIKELY"
-                    current_state = "CONCEAL_LIKELY"
-                    
-        # Return to normal suppression
-        if current_state == "CONCEAL_LIKELY" and holding_item_id is not None:
-            self._person_state[tid] = "HAS_ITEM" # False alarm, item reappeared
-            current_state = "HAS_ITEM"
+                    source_touch = True
 
-        # 3. Behavioral Heuristics (Loitering & Checking)
-        behavioral_score = 0.0
-        now = time.time()
-        cx, cy = (pbox[0] + pbox[2]) / 2, (pbox[1] + pbox[3]) / 2
-        
-        # Loitering Check
-        if tid not in self._loiter_data:
-            self._loiter_data[tid] = (now, cx, cy)
-        else:
-            start_time, start_cx, start_cy = self._loiter_data[tid]
-            # Reset anchor if they moved significantly (>100px)
-            if _distance((cx, cy), (start_cx, start_cy)) > 100:
-                self._loiter_data[tid] = (now, cx, cy)
+        conceal_touch = False
+        for wx, wy in wrists:
+            # Into associated bag
+            for bx1, by1, bx2, by2 in associated_bags:
+                if wrist_in_box(wx, wy, (bx1, by1, bx2, by2), pad=12):
+                    conceal_touch = True
+                    break
+            if conceal_touch:
+                break
+
+            # Into pocket region (close to either hip)
+            for hx, hy in hips:
+                if _distance((wx, wy), (hx, hy)) < dynamic_pocket_dist:
+                    conceal_touch = True
+                    break
+            if conceal_touch:
+                break
+
+        # Smooth held-item signal so brief detector drops don't instantly flip state.
+        prev_hold = self._hold_ema[tid]
+        self._hold_ema[tid] = (HOLD_EMA_ALPHA * (1.0 if holding_now else 0.0)) + ((1.0 - HOLD_EMA_ALPHA) * prev_hold)
+        holding_conf = self._hold_ema[tid] > 0.52
+        empty_conf = self._hold_ema[tid] < 0.25
+
+        state = self._person_state[tid]
+        if state not in {"IDLE", "REACH_EMPTY", "HAS_ITEM"}:
+            set_state("IDLE")
+            state = "IDLE"
+
+        self._state_age[tid] += 1
+        state_age = self._state_age[tid]
+
+        if state == "IDLE":
+            self._conceal_hits[tid] = 0
+            if source_touch and empty_conf:
+                self._empty_source_hits[tid] += 1
+                if self._empty_source_hits[tid] >= REACH_EMPTY_FRAMES:
+                    set_state("REACH_EMPTY")
             else:
-                loiter_duration = now - start_time
-                if loiter_duration > 8.0: # 8 seconds relatively stationary
-                    behavioral_score += 0.3
-
-        # Checking behavior (Head scanning)
-        if head:
-            self._head_history[tid].append(head)
-        h_hist = self._head_history[tid]
-        if len(h_hist) >= 10:
-            # Sum of head movement distance over last 10 frames
-            head_travel = sum(_distance(h_hist[i], h_hist[i-1]) for i in range(1, len(h_hist)))
-            # If head is swiveling rapidly but body is loitering (classic scanning for cameras)
-            if head_travel > 60.0 and behavioral_score > 0:
-                behavioral_score += 0.4
-
-        # 4. Kinematic Heuristics (Velocity & Angle)
-        kinematic_score = 0.0
-        
-        # Update hand history
-        if wrists:
-            self._wrist_history[tid].append(wrists[0])
-            
-        history = self._wrist_history[tid]
-        if len(history) >= 5:
-            # Calculate velocity over the last 5 frames
-            dist_moved = _distance(history[-1], history[-5])
-            # If hand moved fast recently (>45px per 5 frames) right before concealment
-            if dist_moved > 45.0:
-                kinematic_score += 0.4
-                
-        # Calculate arm angle
-        if arms:
-            for s, e, w in arms:
-                angle = _angle_3pt(s, e, w)
-                # If arm is bent sharply (e.g. less than 135 degrees)
-                if angle < 135.0:
-                    kinematic_score += 0.4
-
-        total_multiplier = kinematic_score + behavioral_score
-
-        # Flow 3: Heavily penalize the counter if the person is in the checkout zone
-        if is_in_checkout:
-            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 3)
+                self._empty_source_hits[tid] = max(0, self._empty_source_hits[tid] - 1)
             return False
 
-        # Flow 1: We trigger if there's a concealment intersection AND FSM says CONCEAL_LIKELY
-        if current_state == "CONCEAL_LIKELY":
-            self._suspicious_counter[tid] += 2 + math.floor(total_multiplier)
-        elif current_state == "ATTEMPT_CONCEAL":
-            self._suspicious_counter[tid] += 1
-        else:
-            # Huge penalty for empty-handed motions (False Positives) or returning to IDLE
-            self._suspicious_counter[tid] = max(0, self._suspicious_counter[tid] - 2)
+        if state == "REACH_EMPTY":
+            if holding_conf and not source_touch:
+                set_state("HAS_ITEM")
+                self._conceal_hits[tid] = 0
+            elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_touch and empty_conf):
+                set_state("IDLE")
+                self._empty_source_hits[tid] = 0
+            return False
 
-        count = self._suspicious_counter[tid]
-        if count >= SUSPICIOUS_FRAMES_THRESHOLD:
-            conf = min(0.98, 0.50 + (count - SUSPICIOUS_FRAMES_THRESHOLD) * 0.02 + total_multiplier * 0.1)
+        # HAS_ITEM stage
+        if conceal_touch:
+            self._conceal_hits[tid] += 1
+        else:
+            self._conceal_hits[tid] = max(0, self._conceal_hits[tid] - 1)
+
+        if state_age > CHAIN_TIMEOUT_FRAMES:
+            set_state("IDLE")
+            self._conceal_hits[tid] = 0
+            self._empty_source_hits[tid] = 0
+            return False
+
+        conceal_confirmed = self._conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
+        force_confirmed = self._conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
+        item_disappeared = self._hold_ema[tid] < 0.25
+
+        if conceal_confirmed and (item_disappeared or force_confirmed):
+            conf = min(0.96, 0.58 + (0.02 * self._conceal_hits[tid]))
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
                 camera_id=self.camera_id,
-                description=f"Person #{tid} detected concealing merchandise",
+                description=f"Person #{tid}: empty-hand shelf reach -> item pickup -> conceal in bag/pocket",
                 frame=snap,
             )
-            # If a new alert was successfully registered, queue a video clip
             if alert:
                 self._pending_clips.append({
                     "alert_id": alert.id,
                     "frames_collected": list(self._frame_buffer),
-                    "frames_needed": 15,  # ~3-5 seconds of post-alert footage at ~3-5fps
-                    "fps": max(self.fps_display, 5.0),  # use actual fps, minimum 5
+                    "frames_needed": 15,
+                    "fps": max(self.fps_display, 5.0),
                     "w": snap.shape[1],
-                    "h": snap.shape[0]
+                    "h": snap.shape[0],
                 })
-            return True
-        return False
+                set_state("IDLE")
+                self._empty_source_hits[tid] = 0
+                self._conceal_hits[tid] = 0
+                self._hold_ema[tid] = 0.0
+                return True
+
+        # Keep warning border during active concealment attempt.
+        if not holding_conf and state_age > 20:
+            set_state("IDLE")
+            self._conceal_hits[tid] = 0
+            return False
+        return conceal_touch and self._conceal_hits[tid] >= 2
 
         # Removed legacy fallback `_draw_hand_box` and unused store BG generators
 
@@ -681,7 +652,8 @@ class Detector:
             arms = [[[wx, wy - 40], [wx + 20, wy - 20], [wx, wy]]]
             head = [wx, wy - 80]
             
-            merch = []
+            hand_items = []
+            source_fixtures = []
             # Demo: after frame 60, person 2 is shown concealing an item
             if pid == 2 and self.frame_count > 60:
                 bx1, by1, bx2, by2 = bag_box
@@ -711,7 +683,16 @@ class Detector:
                         })
                 is_s = True
             else:
-                is_s = self._evaluate_suspicious(pid, pbox, wrists, hips, arms, head, bags, merch, annotated.copy())
+                is_s = self._evaluate_suspicious(
+                    tid=pid,
+                    pbox=pbox,
+                    wrists=wrists,
+                    hips=hips,
+                    bags=bags,
+                    hand_items=hand_items,
+                    source_fixtures=source_fixtures,
+                    snap=annotated.copy(),
+                )
 
             color  = self._color(pid)
             border = (0, 0, 220) if is_s else color

@@ -3,13 +3,12 @@ set -euo pipefail
 
 DATASET_URL="${DATASET_URL:-}"
 DATASET_SHA256="${DATASET_SHA256:-}"
+DATASET_RELEASE_TAG="${DATASET_RELEASE_TAG:-}"
+DATASET_RELEASE_ASSET_NAME="${DATASET_RELEASE_ASSET_NAME:-}"
+GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 EVAL_MODEL="${EVAL_MODEL:-yolo11n}"
 EVAL_CONFIDENCE="${EVAL_CONFIDENCE:-0.35}"
-
-if [[ -z "${DATASET_URL}" ]]; then
-  echo "ERROR: DATASET_URL is empty. Provide workflow input 'dataset_url' or set secret DATASET_ARCHIVE_URL."
-  exit 1
-fi
 
 echo "==> Python environment"
 python3 -m venv .venv
@@ -19,7 +18,64 @@ pip install -r backend/requirements.txt
 
 echo "==> Download dataset archive"
 ARCHIVE_PATH="/tmp/dataset_archive"
-curl -fL --retry 5 --retry-all-errors "${DATASET_URL}" -o "${ARCHIVE_PATH}"
+
+if [[ -n "${DATASET_URL}" ]]; then
+  echo "Using DATASET_URL input/secret"
+  curl -fL --retry 5 --retry-all-errors "${DATASET_URL}" -o "${ARCHIVE_PATH}"
+elif [[ -n "${DATASET_RELEASE_TAG}" && -n "${DATASET_RELEASE_ASSET_NAME}" ]]; then
+  if [[ -z "${GITHUB_REPOSITORY}" || -z "${GITHUB_TOKEN}" ]]; then
+    echo "ERROR: Missing GITHUB_REPOSITORY or GITHUB_TOKEN for private release asset download."
+    exit 1
+  fi
+  echo "Using GitHub release asset: tag=${DATASET_RELEASE_TAG} asset=${DATASET_RELEASE_ASSET_NAME}"
+  RELEASE_JSON="/tmp/release.json"
+  curl -fsSL \
+    -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${DATASET_RELEASE_TAG}" \
+    -o "${RELEASE_JSON}"
+
+  ASSET_ID="$(python - <<'PY'
+import json
+import os
+from pathlib import Path
+
+release = json.loads(Path("/tmp/release.json").read_text())
+name = os.environ["DATASET_RELEASE_ASSET_NAME"]
+for asset in release.get("assets", []):
+    if asset.get("name") == name:
+        print(asset.get("id", ""))
+        break
+else:
+    print("")
+PY
+)"
+
+  if [[ -z "${ASSET_ID}" ]]; then
+    echo "ERROR: Asset '${DATASET_RELEASE_ASSET_NAME}' not found under release tag '${DATASET_RELEASE_TAG}'."
+    echo "Available assets:"
+    python - <<'PY'
+import json
+from pathlib import Path
+release = json.loads(Path("/tmp/release.json").read_text())
+for asset in release.get("assets", []):
+    print(f"- {asset.get('name')}")
+PY
+    exit 1
+  fi
+
+  curl -fL --retry 5 --retry-all-errors \
+    -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    -H "Accept: application/octet-stream" \
+    "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" \
+    -o "${ARCHIVE_PATH}"
+else
+  echo "ERROR: No dataset source configured."
+  echo "Provide one of:"
+  echo "  1) DATASET_URL (workflow input dataset_url or secret DATASET_ARCHIVE_URL)"
+  echo "  2) release_tag + release_asset_name workflow inputs for private GitHub release asset download"
+  exit 1
+fi
 
 if [[ -n "${DATASET_SHA256}" ]]; then
   echo "==> Verifying SHA256"

@@ -13,6 +13,16 @@ on:
         required: false
         default: ""
         type: string
+      release_tag:
+        description: "Optional GitHub release tag to download dataset asset from (private repo supported)."
+        required: false
+        default: ""
+        type: string
+      release_asset_name:
+        description: "Optional release asset filename (example: dataset-182.zip). Used with release_tag."
+        required: false
+        default: ""
+        type: string
       model:
         description: "Model size to evaluate (example: yolo11n, yolo11s)."
         required: false
@@ -33,6 +43,10 @@ jobs:
     env:
       DATASET_URL: ${{ inputs.dataset_url || secrets.DATASET_ARCHIVE_URL }}
       DATASET_SHA256: ${{ inputs.dataset_sha256 || secrets.DATASET_ARCHIVE_SHA256 }}
+      DATASET_RELEASE_TAG: ${{ inputs.release_tag }}
+      DATASET_RELEASE_ASSET_NAME: ${{ inputs.release_asset_name }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       EVAL_MODEL: ${{ inputs.model }}
       EVAL_CONFIDENCE: ${{ inputs.confidence }}
 

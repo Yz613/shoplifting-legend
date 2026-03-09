@@ -116,15 +116,21 @@ Use this to run the full 182-video benchmark in GitHub Actions instead of your l
 1. Prepare a dataset archive (`zip` or `tar.*`) that contains:
    - `shoplifting/*.mp4`
    - `normal/*.mp4`
-2. In GitHub repo settings, add secret:
+2. In GitHub repo settings, add secret (public/signed URL path):
    - `DATASET_ARCHIVE_URL` (required unless you pass `dataset_url` manually at dispatch time)
 3. Optional secret:
    - `DATASET_ARCHIVE_SHA256` (recommended integrity check)
 4. Open Actions -> `Full Benchmark VM` -> `Run workflow`.
+5. For private repos, prefer release asset mode:
+   - Leave `dataset_url` empty
+   - Set `release_tag` (for example `dataset-v1`)
+   - Set `release_asset_name` (exact filename, for example `dataset-182.zip`)
 
 Optional CLI trigger:
 ```bash
 gh workflow run "Full Benchmark VM" \
+  --field release_tag="dataset-v1" \
+  --field release_asset_name="dataset-182.zip" \
   --field model="yolo11n" \
   --field confidence="0.35"
 ```

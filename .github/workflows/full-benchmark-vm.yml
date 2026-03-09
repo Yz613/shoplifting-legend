@@ -1,0 +1,70 @@
+name: Full Benchmark VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_url:
+        description: "Optional public/signed archive URL for dataset (zip or tar). If empty, uses secret DATASET_ARCHIVE_URL."
+        required: false
+        default: ""
+        type: string
+      dataset_sha256:
+        description: "Optional SHA256 checksum for archive verification. If empty, uses secret DATASET_ARCHIVE_SHA256."
+        required: false
+        default: ""
+        type: string
+      model:
+        description: "Model size to evaluate (example: yolo11n, yolo11s)."
+        required: false
+        default: "yolo11n"
+        type: string
+      confidence:
+        description: "Detection confidence threshold."
+        required: false
+        default: "0.35"
+        type: string
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    env:
+      DATASET_URL: ${{ inputs.dataset_url || secrets.DATASET_ARCHIVE_URL }}
+      DATASET_SHA256: ${{ inputs.dataset_sha256 || secrets.DATASET_ARCHIVE_SHA256 }}
+      EVAL_MODEL: ${{ inputs.model }}
+      EVAL_CONFIDENCE: ${{ inputs.confidence }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Run full benchmark
+        run: bash .github/scripts/run_benchmark_vm.sh
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f benchmark_summary.md ]; then
+            cat benchmark_summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No benchmark summary generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-benchmark-results
+          path: |
+            benchmark.log
+            benchmark_summary.json
+            benchmark_summary.md

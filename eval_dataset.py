@@ -7,14 +7,14 @@ os.environ["YOLO_VERBOSE"] = "False"
 from backend.alert_manager import AlertManager
 from backend.detector import Detector
 
-def evaluate_video(video_path: str) -> bool:
+def evaluate_video(video_path: str, model_size: str, confidence: float) -> bool:
     """Returns True if an alert was triggered, False otherwise."""
     manager = AlertManager()
     detector = Detector(
         alert_manager=manager,
         camera_id="EVAL",
-        model_size="yolo11n",
-        confidence=0.35, # Default confidence
+        model_size=model_size,
+        confidence=confidence,
         use_demo_mode=False
     )
     
@@ -27,7 +27,7 @@ def evaluate_video(video_path: str) -> bool:
         
     return manager.total_count > 0
 
-def run_evaluation():
+def run_evaluation(model_size: str, confidence: float):
     shoplifting_vids = sorted(glob.glob("dataset/shoplifting/*.mp4"))
     normal_vids = sorted(glob.glob("dataset/normal/*.mp4"))
     
@@ -39,7 +39,7 @@ def run_evaluation():
     
     print(f"Evaluating {len(shoplifting_vids)} shoplifting videos...")
     for i, vid in enumerate(shoplifting_vids):
-        result = evaluate_video(vid)
+        result = evaluate_video(vid, model_size=model_size, confidence=confidence)
         if result:
             TP += 1
             print(f"  [+] {vid} -> ALERT (TP)")
@@ -49,7 +49,7 @@ def run_evaluation():
 
     print(f"\nEvaluating {len(normal_vids)} normal videos...")
     for i, vid in enumerate(normal_vids):
-        result = evaluate_video(vid)
+        result = evaluate_video(vid, model_size=model_size, confidence=confidence)
         if result:
             FP += 1
             print(f"  [+] {vid} -> ALERT (FP)")
@@ -75,6 +75,9 @@ def run_evaluation():
     print(f"F1 Score:  {f1:.2f} (Harmonic Mean)")
 
 if __name__ == "__main__":
+    model_size = os.environ.get("EVAL_MODEL", "yolo11n")
+    confidence = float(os.environ.get("EVAL_CONFIDENCE", "0.35"))
+    print(f"Evaluation config: model={model_size} confidence={confidence}")
     t0 = time.time()
-    run_evaluation()
+    run_evaluation(model_size=model_size, confidence=confidence)
     print(f"\nTotal Evaluation Time: {time.time() - t0:.1f}s")

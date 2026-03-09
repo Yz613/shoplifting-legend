@@ -110,6 +110,30 @@ source .venv/bin/activate
 python eval_dataset.py
 ```
 
+### E2) Full Benchmark On GitHub VM (No Local Compute)
+Use this to run the full 182-video benchmark in GitHub Actions instead of your local machine.
+
+1. Prepare a dataset archive (`zip` or `tar.*`) that contains:
+   - `shoplifting/*.mp4`
+   - `normal/*.mp4`
+2. In GitHub repo settings, add secret:
+   - `DATASET_ARCHIVE_URL` (required unless you pass `dataset_url` manually at dispatch time)
+3. Optional secret:
+   - `DATASET_ARCHIVE_SHA256` (recommended integrity check)
+4. Open Actions -> `Full Benchmark VM` -> `Run workflow`.
+
+Optional CLI trigger:
+```bash
+gh workflow run "Full Benchmark VM" \
+  --field model="yolo11n" \
+  --field confidence="0.35"
+```
+
+Artifacts uploaded by workflow:
+- `benchmark.log`
+- `benchmark_summary.json`
+- `benchmark_summary.md`
+
 ### F) Single Video Analysis
 ```bash
 cd /path/to/shoplifting-detector

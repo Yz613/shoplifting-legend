@@ -217,6 +217,44 @@ class Detector:
     def stop(self):
         self._running = False
 
+    def reset_for_new_source(self, alert_manager: Optional[AlertManager] = None, camera_id: Optional[str] = None):
+        """Reset per-video runtime state while keeping loaded models in memory."""
+        if alert_manager is not None:
+            self.alert_manager = alert_manager
+        if camera_id is not None:
+            self.camera_id = camera_id
+
+        self._person_colors.clear()
+        self._person_state.clear()
+        self._state_age.clear()
+        self._empty_source_hits.clear()
+        self._hold_hits.clear()
+        self._return_hits.clear()
+        self._conceal_hits.clear()
+        self._hold_ema.clear()
+        self._recent_source_age.clear()
+        self._recent_hold_age.clear()
+        self._person_bag_binding.clear()
+        self._frame_buffer.clear()
+        self._pending_clips.clear()
+        self._fps_times.clear()
+        self._demo_alerts_sent.clear()
+        self.frame_count = 0
+        self.active_persons = 0
+        self.fps_display = 0.0
+        self._annotated_frame = None
+        self._running = False
+
+        # BoTSORT state persists on the predictor; reset it so clips remain independent.
+        for model in (self.model_bag, self.model_pose):
+            predictor = getattr(model, "predictor", None)
+            trackers = getattr(predictor, "trackers", None)
+            if not trackers:
+                continue
+            for tracker in trackers:
+                if hasattr(tracker, "reset"):
+                    tracker.reset()
+
     def _cleanup_track_state(self, active_tids: set[int]):
         tracked_maps = [
             self._person_state,

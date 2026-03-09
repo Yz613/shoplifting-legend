@@ -7,17 +7,11 @@ os.environ["YOLO_VERBOSE"] = "False"
 from backend.alert_manager import AlertManager
 from backend.detector import Detector
 
-def evaluate_video(video_path: str, model_size: str, confidence: float) -> bool:
+def evaluate_video(video_path: str, detector: Detector) -> bool:
     """Returns True if an alert was triggered, False otherwise."""
     manager = AlertManager()
-    detector = Detector(
-        alert_manager=manager,
-        camera_id="EVAL",
-        model_size=model_size,
-        confidence=confidence,
-        use_demo_mode=False
-    )
-    
+    detector.reset_for_new_source(alert_manager=manager, camera_id="EVAL")
+
     try:
         frame_gen = detector.process_source(video_path)
         for frame in frame_gen:
@@ -36,10 +30,18 @@ def run_evaluation(model_size: str, confidence: float):
     FN = 0
     FP = 0
     TN = 0
+
+    detector = Detector(
+        alert_manager=AlertManager(),
+        camera_id="EVAL",
+        model_size=model_size,
+        confidence=confidence,
+        use_demo_mode=False
+    )
     
     print(f"Evaluating {len(shoplifting_vids)} shoplifting videos...")
     for i, vid in enumerate(shoplifting_vids):
-        result = evaluate_video(vid, model_size=model_size, confidence=confidence)
+        result = evaluate_video(vid, detector=detector)
         if result:
             TP += 1
             print(f"  [+] {vid} -> ALERT (TP)")
@@ -49,7 +51,7 @@ def run_evaluation(model_size: str, confidence: float):
 
     print(f"\nEvaluating {len(normal_vids)} normal videos...")
     for i, vid in enumerate(normal_vids):
-        result = evaluate_video(vid, model_size=model_size, confidence=confidence)
+        result = evaluate_video(vid, detector=detector)
         if result:
             FP += 1
             print(f"  [+] {vid} -> ALERT (FP)")

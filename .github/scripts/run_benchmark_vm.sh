@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+LOG_PATH="${LOG_PATH:-benchmark.log}"
+touch "${LOG_PATH}"
+exec > >(tee -a "${LOG_PATH}") 2>&1
+
 DATASET_URL="${DATASET_URL:-}"
 DATASET_SHA256="${DATASET_SHA256:-}"
 DATASET_RELEASE_TAG="${DATASET_RELEASE_TAG:-}"
@@ -142,7 +146,7 @@ export PYTHONUNBUFFERED=1
 export EVAL_MODEL
 export EVAL_CONFIDENCE
 
-python eval_dataset.py | tee benchmark.log
+python eval_dataset.py
 
 echo "==> Build benchmark summary"
 python - <<'PY'

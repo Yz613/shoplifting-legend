@@ -25,7 +25,70 @@ ARCHIVE_PATH="/tmp/dataset_archive"
 
 if [[ -n "${DATASET_URL}" ]]; then
   echo "Using DATASET_URL input/secret"
-  curl -fL --retry 5 --retry-all-errors "${DATASET_URL}" -o "${ARCHIVE_PATH}"
+  if [[ "${DATASET_URL}" =~ ^https://github.com/([^/]+)/([^/]+)/releases/tag/(.+)$ ]]; then
+    URL_OWNER="${BASH_REMATCH[1]}"
+    URL_REPO="${BASH_REMATCH[2]}"
+    URL_TAG="${BASH_REMATCH[3]}"
+    if [[ -z "${GITHUB_TOKEN}" ]]; then
+      echo "ERROR: DATASET_URL points to a GitHub release tag page and requires GITHUB_TOKEN to resolve private assets."
+      exit 1
+    fi
+    echo "Detected release tag URL. Resolving assets via GitHub API (${URL_OWNER}/${URL_REPO} tag=${URL_TAG})"
+    RELEASE_JSON="/tmp/release_from_url.json"
+    curl -fsSL \
+      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/${URL_OWNER}/${URL_REPO}/releases/tags/${URL_TAG}" \
+      -o "${RELEASE_JSON}"
+
+    ASSET_ID="$(python - <<'PY'
+import json
+import os
+from pathlib import Path
+
+release = json.loads(Path("/tmp/release_from_url.json").read_text())
+prefer_name = os.environ.get("DATASET_RELEASE_ASSET_NAME", "").strip()
+assets = release.get("assets", [])
+
+if prefer_name:
+    for asset in assets:
+        if asset.get("name") == prefer_name:
+            print(asset.get("id", ""))
+            raise SystemExit(0)
+
+allowed = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz")
+for asset in assets:
+    n = (asset.get("name") or "").lower()
+    if n.endswith(allowed):
+        print(asset.get("id", ""))
+        raise SystemExit(0)
+
+print("")
+PY
+)"
+
+    if [[ -z "${ASSET_ID}" ]]; then
+      echo "ERROR: Could not resolve a downloadable archive asset from release tag URL."
+      echo "Set release_asset_name input explicitly, or upload a .zip/.tar.* asset."
+      python - <<'PY'
+import json
+from pathlib import Path
+release = json.loads(Path("/tmp/release_from_url.json").read_text())
+print("Available assets:")
+for asset in release.get("assets", []):
+    print(f"- {asset.get('name')}")
+PY
+      exit 1
+    fi
+
+    curl -fL --retry 5 --retry-all-errors \
+      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      -H "Accept: application/octet-stream" \
+      "https://api.github.com/repos/${URL_OWNER}/${URL_REPO}/releases/assets/${ASSET_ID}" \
+      -o "${ARCHIVE_PATH}"
+  else
+    curl -fL --retry 5 --retry-all-errors "${DATASET_URL}" -o "${ARCHIVE_PATH}"
+  fi
 elif [[ -n "${DATASET_RELEASE_TAG}" && -n "${DATASET_RELEASE_ASSET_NAME}" ]]; then
   if [[ -z "${GITHUB_REPOSITORY}" || -z "${GITHUB_TOKEN}" ]]; then
     echo "ERROR: Missing GITHUB_REPOSITORY or GITHUB_TOKEN for private release asset download."

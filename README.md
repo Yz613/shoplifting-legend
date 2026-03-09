@@ -125,6 +125,7 @@ Use this to run the full 182-video benchmark in GitHub Actions instead of your l
    - Leave `dataset_url` empty
    - Set `release_tag` (for example `dataset-v1`)
    - Set `release_asset_name` (exact filename, for example `dataset-182.zip`)
+6. If you accidentally pass a GitHub release tag page URL as `dataset_url` (for example `.../releases/tag/...`), the workflow now auto-resolves a zip/tar asset from that release.
 
 Optional CLI trigger:
 ```bash

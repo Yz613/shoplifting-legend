@@ -36,11 +36,17 @@ HAND_ITEM_CLASSES = set(range(COCO_CLASS_COUNT)) - {PERSON_CLASS} - BAG_CLASSES 
 SOURCE_FIXTURE_CLASSES = {FRIDGE_CLASS}
 
 # ── Pickup-chain tuning ───────────────────────────────────────────────────────
-REACH_EMPTY_FRAMES = 3
-CONCEAL_CONFIRM_FRAMES = 6
-CONCEAL_FORCE_FRAMES = 12
-CHAIN_TIMEOUT_FRAMES = 90
-HOLD_EMA_ALPHA = 0.40
+REACH_EMPTY_FRAMES = 2
+HOLD_CONFIRM_FRAMES = 2
+RETURN_CONFIRM_FRAMES = 2
+CONCEAL_CONFIRM_FRAMES = 3
+CONCEAL_FORCE_FRAMES = 8
+CHAIN_TIMEOUT_FRAMES = 140
+HOLD_EMA_ALPHA = 0.45
+HOLD_CONF_HIGH = 0.45
+HOLD_CONF_LOW = 0.22
+RECENT_SOURCE_WINDOW = 90
+RECENT_HOLD_WINDOW = 120
 FLASH_PERIOD = 5
 
 
@@ -81,8 +87,12 @@ class Detector:
         self._person_state:       dict[int, str] = defaultdict(lambda: "IDLE")
         self._state_age:          dict[int, int] = defaultdict(int)
         self._empty_source_hits:  dict[int, int] = defaultdict(int)
+        self._hold_hits:          dict[int, int] = defaultdict(int)
+        self._return_hits:        dict[int, int] = defaultdict(int)
         self._conceal_hits:       dict[int, int] = defaultdict(int)
         self._hold_ema:           dict[int, float] = defaultdict(float)
+        self._recent_source_age:  dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
+        self._recent_hold_age:    dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
         # Keep bag/person binding so concealment is tied to a specific carried bag.
         self._person_bag_binding: dict[int, int] = {} # {tid: obj_id}
 
@@ -106,7 +116,7 @@ class Detector:
         if YOLO_AVAILABLE and not use_demo_mode:
             print(f"[Detector] Loading {model_size}.pt and {model_size}-pose.pt …")
             
-            if getattr(torch, "has_mps", False) or (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
                 self.device = "mps"
                 self.use_half = True
             elif torch.cuda.is_available():
@@ -212,8 +222,12 @@ class Detector:
             self._person_state,
             self._state_age,
             self._empty_source_hits,
+            self._hold_hits,
+            self._return_hits,
             self._conceal_hits,
             self._hold_ema,
+            self._recent_source_age,
+            self._recent_hold_age,
             self._person_bag_binding,
         ]
         for mapping in tracked_maps:
@@ -524,11 +538,41 @@ class Detector:
             if conceal_touch:
                 break
 
+        body_cx = (pbox[0] + pbox[2]) * 0.5
+        body_cy = (pbox[1] + pbox[3]) * 0.5
+        p_height = pbox[3] - pbox[1]
+        avg_hip_y = (sum(h[1] for h in hips) / len(hips)) if hips else (pbox[1] + 0.72 * p_height)
+        torso_box = (
+            pbox[0] + (0.22 * p_width),
+            pbox[1] + (0.18 * p_height),
+            pbox[2] - (0.22 * p_width),
+            pbox[3] - (0.10 * p_height),
+        )
+        reach_like = False
+        return_to_body = False
+        for wx, wy in wrists:
+            if wrist_in_box(wx, wy, torso_box, pad=8):
+                return_to_body = True
+            if _distance((wx, wy), (body_cx, body_cy)) > (0.38 * p_width) and wy < (avg_hip_y + 0.05 * p_height):
+                reach_like = True
+
         # Smooth held-item signal so brief detector drops don't instantly flip state.
         prev_hold = self._hold_ema[tid]
         self._hold_ema[tid] = (HOLD_EMA_ALPHA * (1.0 if holding_now else 0.0)) + ((1.0 - HOLD_EMA_ALPHA) * prev_hold)
-        holding_conf = self._hold_ema[tid] > 0.52
-        empty_conf = self._hold_ema[tid] < 0.25
+        holding_conf = self._hold_ema[tid] >= HOLD_CONF_HIGH
+        empty_conf = self._hold_ema[tid] <= HOLD_CONF_LOW
+
+        # Keep short recency windows so we can tolerate a few dropped detections.
+        source_evidence = source_touch or (reach_like and not conceal_touch)
+        if source_evidence:
+            self._recent_source_age[tid] = 0
+        else:
+            self._recent_source_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_source_age[tid] + 1)
+
+        if holding_now or holding_conf:
+            self._recent_hold_age[tid] = 0
+        else:
+            self._recent_hold_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_hold_age[tid] + 1)
 
         state = self._person_state[tid]
         if state not in {"IDLE", "REACH_EMPTY", "HAS_ITEM"}:
@@ -540,21 +584,37 @@ class Detector:
 
         if state == "IDLE":
             self._conceal_hits[tid] = 0
-            if source_touch and empty_conf:
+            self._hold_hits[tid] = max(0, self._hold_hits[tid] - 1)
+            self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
+            if source_evidence and empty_conf:
                 self._empty_source_hits[tid] += 1
                 if self._empty_source_hits[tid] >= REACH_EMPTY_FRAMES:
                     set_state("REACH_EMPTY")
+                    self._hold_hits[tid] = 0
+                    self._return_hits[tid] = 0
             else:
                 self._empty_source_hits[tid] = max(0, self._empty_source_hits[tid] - 1)
             return False
 
         if state == "REACH_EMPTY":
-            if holding_conf and not source_touch:
+            if holding_now or holding_conf:
+                self._hold_hits[tid] += 1
+            else:
+                self._hold_hits[tid] = max(0, self._hold_hits[tid] - 1)
+
+            if return_to_body:
+                self._return_hits[tid] += 1
+            else:
+                self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
+
+            if self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES or self._return_hits[tid] >= RETURN_CONFIRM_FRAMES:
                 set_state("HAS_ITEM")
                 self._conceal_hits[tid] = 0
-            elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_touch and empty_conf):
+            elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0):
                 set_state("IDLE")
                 self._empty_source_hits[tid] = 0
+                self._hold_hits[tid] = 0
+                self._return_hits[tid] = 0
             return False
 
         # HAS_ITEM stage
@@ -563,18 +623,29 @@ class Detector:
         else:
             self._conceal_hits[tid] = max(0, self._conceal_hits[tid] - 1)
 
-        if state_age > CHAIN_TIMEOUT_FRAMES:
-            set_state("IDLE")
-            self._conceal_hits[tid] = 0
-            self._empty_source_hits[tid] = 0
-            return False
+        if holding_now or holding_conf:
+            self._hold_hits[tid] = min(self._hold_hits[tid] + 1, CONCEAL_FORCE_FRAMES + 2)
+        else:
+            self._hold_hits[tid] = max(0, self._hold_hits[tid] - 1)
 
+        if return_to_body and not conceal_touch:
+            self._return_hits[tid] = min(self._return_hits[tid] + 1, CONCEAL_FORCE_FRAMES + 2)
+        else:
+            self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
+
+        recent_source = self._recent_source_age[tid] <= RECENT_SOURCE_WINDOW
+        recent_hold = (
+            self._recent_hold_age[tid] <= RECENT_HOLD_WINDOW
+            or self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES
+            or self._hold_ema[tid] >= 0.35
+        )
+        recent_return = self._return_hits[tid] >= RETURN_CONFIRM_FRAMES
         conceal_confirmed = self._conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
         force_confirmed = self._conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
-        item_disappeared = self._hold_ema[tid] < 0.25
 
-        if conceal_confirmed and (item_disappeared or force_confirmed):
-            conf = min(0.96, 0.58 + (0.02 * self._conceal_hits[tid]))
+        chain_evidence = (recent_source and (recent_hold or recent_return)) or (recent_hold and recent_return)
+        if (conceal_confirmed and chain_evidence) or (force_confirmed and (recent_hold or recent_return)):
+            conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
@@ -593,12 +664,23 @@ class Detector:
                 })
                 set_state("IDLE")
                 self._empty_source_hits[tid] = 0
+                self._hold_hits[tid] = 0
+                self._return_hits[tid] = 0
                 self._conceal_hits[tid] = 0
                 self._hold_ema[tid] = 0.0
+                self._recent_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
+                self._recent_hold_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
                 return True
 
-        # Keep warning border during active concealment attempt.
-        if not holding_conf and state_age > 20:
+        if state_age > CHAIN_TIMEOUT_FRAMES and not conceal_touch:
+            set_state("IDLE")
+            self._empty_source_hits[tid] = 0
+            self._hold_hits[tid] = 0
+            self._return_hits[tid] = 0
+            self._conceal_hits[tid] = 0
+            return False
+
+        if empty_conf and not conceal_touch and state_age > 35:
             set_state("IDLE")
             self._conceal_hits[tid] = 0
             return False

@@ -9,7 +9,7 @@ import time
 import threading
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Optional, Generator
+from typing import Optional, Generator, Any
 import cv2
 import numpy as np
 import torch
@@ -75,6 +75,7 @@ class Detector:
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
         custom_zone: Optional[list] = None,
+        benchmark_debug: bool = False,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -82,6 +83,7 @@ class Detector:
         self.use_demo_mode  = use_demo_mode
         self.recording_path = recording_path
         self.custom_zone = custom_zone
+        self.benchmark_debug = benchmark_debug
 
         # Per-track state
         self._person_colors:      dict[int, tuple] = {}
@@ -115,6 +117,12 @@ class Detector:
         self._demo_alerts_sent: set[int] = set()
         self._annotated_frame: Optional[np.ndarray] = None
         self._video_writer:   Optional[cv2.VideoWriter] = None
+        self._debug_context: str = ""
+        self._debug_events: dict[str, int] = defaultdict(int)
+        self._debug_state_frames: dict[str, int] = defaultdict(int)
+        self._debug_transitions: dict[str, int] = defaultdict(int)
+        self._debug_unique_tids: set[int] = set()
+        self._debug_track_peaks: dict[int, dict[str, float]] = {}
 
         # Load model
         if YOLO_AVAILABLE and not use_demo_mode:
@@ -150,6 +158,54 @@ class Detector:
             else:
                 print("[Detector] DEMO mode.")
 
+    def _reset_debug_state(self, debug_context: Optional[str] = None):
+        self._debug_context = debug_context or ""
+        self._debug_events = defaultdict(int)
+        self._debug_state_frames = defaultdict(int)
+        self._debug_transitions = defaultdict(int)
+        self._debug_unique_tids = set()
+        self._debug_track_peaks = {}
+
+    def _debug_inc(self, key: str, amount: int = 1):
+        if not self.benchmark_debug:
+            return
+        self._debug_events[key] += amount
+
+    def _debug_update_track_peaks(self, tid: int):
+        if not self.benchmark_debug:
+            return
+        peak = self._debug_track_peaks.setdefault(
+            tid,
+            {
+                "hold_hits": 0,
+                "return_hits": 0,
+                "conceal_hits": 0,
+                "bag_conceal_hits": 0,
+                "pocket_conceal_hits": 0,
+                "hold_ema": 0.0,
+            },
+        )
+        peak["hold_hits"] = max(peak["hold_hits"], int(self._hold_hits[tid]))
+        peak["return_hits"] = max(peak["return_hits"], int(self._return_hits[tid]))
+        peak["conceal_hits"] = max(peak["conceal_hits"], int(self._conceal_hits[tid]))
+        peak["bag_conceal_hits"] = max(peak["bag_conceal_hits"], int(self._bag_conceal_hits[tid]))
+        peak["pocket_conceal_hits"] = max(peak["pocket_conceal_hits"], int(self._pocket_conceal_hits[tid]))
+        peak["hold_ema"] = max(peak["hold_ema"], float(self._hold_ema[tid]))
+
+    def get_debug_snapshot(self) -> dict[str, Any]:
+        if not self.benchmark_debug:
+            return {}
+        return {
+            "context": self._debug_context,
+            "frame_count": int(self.frame_count),
+            "active_persons_last_frame": int(self.active_persons),
+            "unique_tids": len(self._debug_unique_tids),
+            "events": dict(self._debug_events),
+            "state_frame_counts": dict(self._debug_state_frames),
+            "state_transitions": dict(self._debug_transitions),
+            "track_peaks": self._debug_track_peaks,
+        }
+
     # ── Public ────────────────────────────────────────────────────────────────
 
     def set_custom_zone(self, zone: Optional[list]):
@@ -180,6 +236,8 @@ class Detector:
         if self.use_demo_mode:
             yield from self._demo_loop()
             return
+        if self.benchmark_debug and not self._debug_context:
+            self._debug_context = str(source)
 
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
@@ -221,7 +279,12 @@ class Detector:
     def stop(self):
         self._running = False
 
-    def reset_for_new_source(self, alert_manager: Optional[AlertManager] = None, camera_id: Optional[str] = None):
+    def reset_for_new_source(
+        self,
+        alert_manager: Optional[AlertManager] = None,
+        camera_id: Optional[str] = None,
+        debug_context: Optional[str] = None,
+    ):
         """Reset per-video runtime state while keeping loaded models in memory."""
         if alert_manager is not None:
             self.alert_manager = alert_manager
@@ -250,6 +313,7 @@ class Detector:
         self.fps_display = 0.0
         self._annotated_frame = None
         self._running = False
+        self._reset_debug_state(debug_context=debug_context)
 
         # BoTSORT state persists on the predictor; reset it so clips remain independent.
         for model in (self.model_bag, self.model_pose):
@@ -273,6 +337,7 @@ class Detector:
             self._pocket_conceal_hits,
             self._hold_ema,
             self._recent_source_age,
+            self._recent_explicit_source_age,
             self._recent_hold_age,
             self._person_bag_binding,
         ]
@@ -286,6 +351,7 @@ class Detector:
     def _process_frame(self, frame: np.ndarray) -> np.ndarray:
         t0 = time.time()
         self.frame_count += 1
+        self._debug_inc("frames_processed")
         annotated = frame.copy()
 
         if self.use_demo_mode or self.model is None:
@@ -432,6 +498,13 @@ class Detector:
                 persons.append((tid, xyxy, conf, wrists, hips, arms, head))
 
         self.active_persons = len(persons)
+        if self.benchmark_debug:
+            if persons:
+                self._debug_inc("frames_with_person")
+            self._debug_inc("person_detections", len(persons))
+            for tid, *_ in persons:
+                if tid is not None:
+                    self._debug_unique_tids.add(tid)
 
         active_tids = {p[0] for p in persons if p[0] is not None}
         self._cleanup_track_state(active_tids)
@@ -507,6 +580,7 @@ class Detector:
         3) Hand goes to pocket or bag and item disappears (or remains concealed long enough)
         """
         if tid is None or not wrists:
+            self._debug_inc("frames_without_valid_tid_or_wrists")
             return False
 
         def wrist_in_box(wx, wy, box, pad=0.0):
@@ -514,6 +588,11 @@ class Detector:
             return (x1 - pad) <= wx <= (x2 + pad) and (y1 - pad) <= wy <= (y2 + pad)
 
         def set_state(new_state: str):
+            old_state = self._person_state[tid]
+            if self.benchmark_debug and old_state != new_state:
+                trans_key = f"{old_state}->{new_state}"
+                self._debug_transitions[trans_key] += 1
+                self._debug_inc(f"transition_{old_state}_to_{new_state}")
             self._person_state[tid] = new_state
             self._state_age[tid] = 0
 
@@ -602,17 +681,42 @@ class Detector:
             if _distance((wx, wy), (body_cx, body_cy)) > (0.48 * p_width) and wy < avg_hip_y:
                 reach_like = True
 
+        if self.benchmark_debug:
+            self._debug_unique_tids.add(tid)
+            self._debug_state_frames[self._person_state[tid]] += 1
+            self._debug_inc("frames_with_wrists")
+            if source_touch:
+                self._debug_inc("source_touch_frames")
+            if holding_now:
+                self._debug_inc("holding_now_frames")
+            if bag_conceal_touch:
+                self._debug_inc("bag_conceal_touch_frames")
+            if pocket_conceal_touch:
+                self._debug_inc("pocket_conceal_touch_frames")
+            if conceal_touch:
+                self._debug_inc("conceal_touch_frames")
+            if return_to_body:
+                self._debug_inc("return_to_body_frames")
+            if reach_like:
+                self._debug_inc("reach_like_frames")
+
         # Smooth held-item signal so brief detector drops don't instantly flip state.
         prev_hold = self._hold_ema[tid]
         self._hold_ema[tid] = (HOLD_EMA_ALPHA * (1.0 if holding_now else 0.0)) + ((1.0 - HOLD_EMA_ALPHA) * prev_hold)
         holding_conf = self._hold_ema[tid] >= HOLD_CONF_HIGH
         empty_conf = self._hold_ema[tid] <= HOLD_CONF_LOW
+        if holding_conf:
+            self._debug_inc("holding_conf_frames")
+        if empty_conf:
+            self._debug_inc("empty_conf_frames")
 
         # Keep short recency windows so we can tolerate a few dropped detections.
         # Balanced low-FP mode:
         # keep high-recall source evidence, but rely on stricter conceal confirmation later
         # to prevent spurious alerts.
         source_evidence = source_touch or (reach_like and not conceal_touch)
+        if source_evidence:
+            self._debug_inc("source_evidence_frames")
         if source_evidence:
             self._recent_source_age[tid] = 0
         else:
@@ -649,6 +753,7 @@ class Detector:
                     self._return_hits[tid] = 0
             else:
                 self._empty_source_hits[tid] = max(0, self._empty_source_hits[tid] - 1)
+            self._debug_update_track_peaks(tid)
             return False
 
         if state == "REACH_EMPTY":
@@ -666,10 +771,12 @@ class Detector:
                 set_state("HAS_ITEM")
                 self._conceal_hits[tid] = 0
             elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0):
+                self._debug_inc("reset_reach_empty_timeout_or_decay")
                 set_state("IDLE")
                 self._empty_source_hits[tid] = 0
                 self._hold_hits[tid] = 0
                 self._return_hits[tid] = 0
+            self._debug_update_track_peaks(tid)
             return False
 
         # HAS_ITEM stage
@@ -710,6 +817,22 @@ class Detector:
         pocket_conceal_confirmed = self._pocket_conceal_hits[tid] >= (CONCEAL_FORCE_FRAMES + POCKET_EXTRA_CONFIRM_FRAMES)
         item_disappeared = self._hold_ema[tid] <= HOLD_CONF_LOW
         recent_explicit_source = self._recent_explicit_source_age[tid] <= (RECENT_SOURCE_WINDOW // 2)
+        if recent_source:
+            self._debug_inc("recent_source_frames")
+        if recent_hold:
+            self._debug_inc("recent_hold_frames")
+        if recent_return:
+            self._debug_inc("recent_return_frames")
+        if recent_explicit_source:
+            self._debug_inc("recent_explicit_source_frames")
+        if bag_conceal_confirmed:
+            self._debug_inc("bag_conceal_confirmed_frames")
+        if bag_force_confirmed:
+            self._debug_inc("bag_force_confirmed_frames")
+        if pocket_conceal_confirmed:
+            self._debug_inc("pocket_conceal_confirmed_frames")
+        if item_disappeared:
+            self._debug_inc("item_disappeared_frames")
 
         chain_evidence = recent_source and (recent_hold or recent_return)
         bag_conceal_evidence = (
@@ -719,6 +842,18 @@ class Detector:
         )
         pocket_conceal_evidence = pocket_conceal_confirmed and item_disappeared and recent_explicit_source and recent_hold
         conceal_evidence = bag_conceal_evidence or pocket_conceal_evidence
+        if chain_evidence:
+            self._debug_inc("chain_evidence_frames")
+        if bag_conceal_evidence:
+            self._debug_inc("bag_conceal_evidence_frames")
+        if pocket_conceal_evidence:
+            self._debug_inc("pocket_conceal_evidence_frames")
+        if chain_evidence and not conceal_evidence:
+            self._debug_inc("chain_without_conceal_frames")
+        if conceal_evidence and not chain_evidence:
+            self._debug_inc("conceal_without_chain_frames")
+        if chain_evidence and conceal_evidence:
+            self._debug_inc("chain_and_conceal_frames")
         conceal_mode = "bag" if bag_conceal_evidence else ("pocket" if pocket_conceal_evidence else None)
         if chain_evidence and conceal_evidence:
             conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
@@ -730,6 +865,8 @@ class Detector:
                 frame=snap,
             )
             if alert:
+                self._debug_inc("alerts_emitted")
+                self._debug_update_track_peaks(tid)
                 self._pending_clips.append({
                     "alert_id": alert.id,
                     "frames_collected": list(self._frame_buffer),
@@ -750,8 +887,10 @@ class Detector:
                 self._recent_explicit_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
                 self._recent_hold_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
                 return True
+            self._debug_inc("alert_candidates_blocked")
 
         if state_age > CHAIN_TIMEOUT_FRAMES and not conceal_touch:
+            self._debug_inc("reset_has_item_timeout")
             set_state("IDLE")
             self._empty_source_hits[tid] = 0
             self._hold_hits[tid] = 0
@@ -759,14 +898,18 @@ class Detector:
             self._conceal_hits[tid] = 0
             self._bag_conceal_hits[tid] = 0
             self._pocket_conceal_hits[tid] = 0
+            self._debug_update_track_peaks(tid)
             return False
 
         if empty_conf and not conceal_touch and state_age > 35:
+            self._debug_inc("reset_empty_conf_decay")
             set_state("IDLE")
             self._conceal_hits[tid] = 0
             self._bag_conceal_hits[tid] = 0
             self._pocket_conceal_hits[tid] = 0
+            self._debug_update_track_peaks(tid)
             return False
+        self._debug_update_track_peaks(tid)
         return conceal_touch and self._conceal_hits[tid] >= 2
 
         # Removed legacy fallback `_draw_hand_box` and unused store BG generators

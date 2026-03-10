@@ -1,0 +1,404 @@
+{
+  "top_n": 10,
+  "false_negatives": [
+    {
+      "video": "dataset/shoplifting/shoplifting-45.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 13.726,
+      "score": 2668,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 9,
+        "REACH_EMPTY->HAS_ITEM": 8,
+        "REACH_EMPTY->IDLE": 1,
+        "HAS_ITEM->IDLE": 5
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 9,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 8,
+        "chain_evidence_frames": 292,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-23.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 17.199,
+      "score": 2439,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 10,
+        "REACH_EMPTY->HAS_ITEM": 10,
+        "HAS_ITEM->IDLE": 9
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 10,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 10,
+        "chain_evidence_frames": 350,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-51.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 14.363,
+      "score": 2297,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 6,
+        "REACH_EMPTY->HAS_ITEM": 6,
+        "HAS_ITEM->IDLE": 5
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 6,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 6,
+        "chain_evidence_frames": 285,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-28.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 16.981,
+      "score": 2188,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 5,
+        "REACH_EMPTY->HAS_ITEM": 5,
+        "HAS_ITEM->IDLE": 4
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 5,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 5,
+        "chain_evidence_frames": 262,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-74.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 17.534,
+      "score": 2057,
+      "reason": "Never entered REACH_EMPTY (weak source evidence while empty-hand).",
+      "state_transitions": {},
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 0,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 0,
+        "chain_evidence_frames": 0,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-20.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 16.903,
+      "score": 2047,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 10,
+        "REACH_EMPTY->HAS_ITEM": 10,
+        "HAS_ITEM->IDLE": 9
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 10,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 10,
+        "chain_evidence_frames": 343,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-44.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 14.523,
+      "score": 1999,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 8,
+        "REACH_EMPTY->HAS_ITEM": 8,
+        "HAS_ITEM->IDLE": 8
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 8,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 8,
+        "chain_evidence_frames": 288,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-24.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 16.816,
+      "score": 1984,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 9,
+        "REACH_EMPTY->HAS_ITEM": 9,
+        "HAS_ITEM->IDLE": 8
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 9,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 9,
+        "chain_evidence_frames": 299,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-42.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 14.068,
+      "score": 1959,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 8,
+        "REACH_EMPTY->HAS_ITEM": 8,
+        "HAS_ITEM->IDLE": 7
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 8,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 8,
+        "chain_evidence_frames": 286,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/shoplifting/shoplifting-2.mp4",
+      "outcome": "FN",
+      "alerts": 0,
+      "runtime_s": 17.925,
+      "score": 1916,
+      "reason": "No conceal evidence confirmation (bag/pocket stage missing).",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 8,
+        "REACH_EMPTY->HAS_ITEM": 7,
+        "HAS_ITEM->IDLE": 5
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 8,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 7,
+        "chain_evidence_frames": 250,
+        "bag_conceal_evidence_frames": 0,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 0,
+        "alert_candidates_blocked": 0
+      }
+    }
+  ],
+  "false_positives": [
+    {
+      "video": "dataset/normal/normal-69.mp4",
+      "outcome": "FP",
+      "alerts": 1,
+      "runtime_s": 21.372,
+      "score": 90,
+      "reason": "Bag conceal evidence fired with weak explicit source contact.",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 4,
+        "REACH_EMPTY->HAS_ITEM": 4,
+        "HAS_ITEM->IDLE": 4
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 4,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 4,
+        "chain_evidence_frames": 134,
+        "bag_conceal_evidence_frames": 8,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 8,
+        "alert_candidates_blocked": 7
+      }
+    },
+    {
+      "video": "dataset/normal/normal-21.mp4",
+      "outcome": "FP",
+      "alerts": 1,
+      "runtime_s": 17.847,
+      "score": 80,
+      "reason": "Bag conceal evidence fired with weak explicit source contact.",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 7,
+        "REACH_EMPTY->HAS_ITEM": 7,
+        "HAS_ITEM->IDLE": 6
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 7,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 7,
+        "chain_evidence_frames": 215,
+        "bag_conceal_evidence_frames": 7,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 7,
+        "alert_candidates_blocked": 6
+      }
+    },
+    {
+      "video": "dataset/normal/normal-45.mp4",
+      "outcome": "FP",
+      "alerts": 1,
+      "runtime_s": 18.749,
+      "score": 30,
+      "reason": "Bag conceal evidence fired with weak explicit source contact.",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 7,
+        "REACH_EMPTY->HAS_ITEM": 7,
+        "HAS_ITEM->IDLE": 6
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 7,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 7,
+        "chain_evidence_frames": 186,
+        "bag_conceal_evidence_frames": 2,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 2,
+        "alert_candidates_blocked": 1
+      }
+    },
+    {
+      "video": "dataset/normal/normal-34.mp4",
+      "outcome": "FP",
+      "alerts": 1,
+      "runtime_s": 31.801,
+      "score": 20,
+      "reason": "Bag conceal evidence fired with weak explicit source contact.",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 4,
+        "REACH_EMPTY->HAS_ITEM": 4,
+        "HAS_ITEM->IDLE": 4
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 4,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 4,
+        "chain_evidence_frames": 117,
+        "bag_conceal_evidence_frames": 1,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 1,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/normal/normal-7.mp4",
+      "outcome": "FP",
+      "alerts": 1,
+      "runtime_s": 22.863,
+      "score": 20,
+      "reason": "Bag conceal evidence fired with weak explicit source contact.",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 6,
+        "REACH_EMPTY->HAS_ITEM": 5,
+        "HAS_ITEM->IDLE": 5,
+        "REACH_EMPTY->IDLE": 1
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 6,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 5,
+        "chain_evidence_frames": 175,
+        "bag_conceal_evidence_frames": 1,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 1,
+        "alert_candidates_blocked": 0
+      }
+    },
+    {
+      "video": "dataset/normal/normal-70.mp4",
+      "outcome": "FP",
+      "alerts": 1,
+      "runtime_s": 18.683,
+      "score": 20,
+      "reason": "Bag conceal evidence fired with weak explicit source contact.",
+      "state_transitions": {
+        "IDLE->REACH_EMPTY": 6,
+        "REACH_EMPTY->HAS_ITEM": 6,
+        "HAS_ITEM->IDLE": 6
+      },
+      "key_events": {
+        "transition_IDLE_to_REACH_EMPTY": 6,
+        "transition_REACH_EMPTY_to_HAS_ITEM": 6,
+        "chain_evidence_frames": 185,
+        "bag_conceal_evidence_frames": 1,
+        "pocket_conceal_evidence_frames": 0,
+        "chain_and_conceal_frames": 1,
+        "alert_candidates_blocked": 0
+      }
+    }
+  ],
+  "aggregate_events": {
+    "frames_processed": 60702,
+    "frames_with_person": 58377,
+    "person_detections": 82454,
+    "frames_with_wrists": 79461,
+    "pocket_conceal_touch_frames": 11002,
+    "conceal_touch_frames": 15367,
+    "return_to_body_frames": 75419,
+    "empty_conf_frames": 66436,
+    "frames_without_valid_tid_or_wrists": 2993,
+    "reach_like_frames": 28346,
+    "source_evidence_frames": 24278,
+    "transition_IDLE_to_REACH_EMPTY": 923,
+    "transition_REACH_EMPTY_to_HAS_ITEM": 860,
+    "recent_source_frames": 29223,
+    "recent_return_frames": 26312,
+    "item_disappeared_frames": 27624,
+    "chain_evidence_frames": 27119,
+    "chain_without_conceal_frames": 26716,
+    "reset_empty_conf_decay": 672,
+    "transition_HAS_ITEM_to_IDLE": 722,
+    "bag_conceal_touch_frames": 4365,
+    "holding_now_frames": 11985,
+    "holding_conf_frames": 12364,
+    "recent_hold_frames": 6555,
+    "bag_conceal_confirmed_frames": 1191,
+    "bag_conceal_evidence_frames": 403,
+    "chain_and_conceal_frames": 403,
+    "alerts_emitted": 46,
+    "alert_candidates_blocked": 357,
+    "bag_force_confirmed_frames": 589,
+    "pocket_conceal_confirmed_frames": 1326,
+    "reset_has_item_timeout": 4,
+    "reset_reach_empty_timeout_or_decay": 42,
+    "transition_REACH_EMPTY_to_IDLE": 42
+  },
+  "aggregate_state_frame_counts": {
+    "IDLE": 47761,
+    "REACH_EMPTY": 2208,
+    "HAS_ITEM": 29492
+  },
+  "aggregate_state_transitions": {
+    "IDLE->REACH_EMPTY": 923,
+    "REACH_EMPTY->HAS_ITEM": 860,
+    "HAS_ITEM->IDLE": 722,
+    "REACH_EMPTY->IDLE": 42
+  }
+}

@@ -106,24 +106,7 @@ jobs:
         if: always()
         run: |
           if [ -f hard_case_summary.json ]; then
-            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-            import json
-            from pathlib import Path
-            data = json.loads(Path("hard_case_summary.json").read_text())
-            print("# Hard-Case Mining Summary")
-            print("")
-            print(f"- Model: {data.get('model')}")
-            print(f"- Detector weights: {data.get('detector_weights')}")
-            print(f"- Pose weights: {data.get('pose_weights')}")
-            print(f"- Tracker: {data.get('tracker_config')}")
-            print(f"- Image size: {data.get('detector_imgsz')}")
-            print(f"- Confidence: {data.get('confidence')}")
-            print(f"- TP: {data.get('tp')}")
-            print(f"- FN: {data.get('fn')}")
-            print(f"- FP: {data.get('fp')}")
-            print(f"- TN: {data.get('tn')}")
-            print(f"- F1: {data.get('f1')}")
-            PY
+            python3 -c 'import json; from pathlib import Path; data = json.loads(Path("hard_case_summary.json").read_text()); print("# Hard-Case Mining Summary"); print(); print(f"- Model: {data.get(\"model\")}"); print(f"- Detector weights: {data.get(\"detector_weights\")}"); print(f"- Pose weights: {data.get(\"pose_weights\")}"); print(f"- Tracker: {data.get(\"tracker_config\")}"); print(f"- Image size: {data.get(\"detector_imgsz\")}"); print(f"- Confidence: {data.get(\"confidence\")}"); print(f"- TP: {data.get(\"tp\")}"); print(f"- FN: {data.get(\"fn\")}"); print(f"- FP: {data.get(\"fp\")}"); print(f"- TN: {data.get(\"tn\")}"); print(f"- F1: {data.get(\"f1\")}")' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No hard-case summary generated." >> "$GITHUB_STEP_SUMMARY"
           fi

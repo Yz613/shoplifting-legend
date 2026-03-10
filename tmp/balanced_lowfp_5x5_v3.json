@@ -1,0 +1,18 @@
+{
+  "model": "yolo11n",
+  "confidence": 0.35,
+  "pos_start": 0,
+  "pos_end": 5,
+  "neg_start": 0,
+  "neg_end": 5,
+  "shoplifting_videos": 5,
+  "normal_videos": 5,
+  "tp": 2,
+  "fn": 3,
+  "fp": 1,
+  "tn": 4,
+  "precision": 0.6666666666666666,
+  "recall": 0.4,
+  "f1": 0.5,
+  "accuracy": 0.6
+}

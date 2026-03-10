@@ -1,0 +1,105 @@
+{
+  "total_count": 5,
+  "artifacts": [
+    {
+      "id": 5840455859,
+      "node_id": "MDg6QXJ0aWZhY3Q1ODQwNDU1ODU5",
+      "name": "full-benchmark-results-aggregate",
+      "size_in_bytes": 613,
+      "url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840455859",
+      "archive_download_url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840455859/zip",
+      "expired": false,
+      "digest": "sha256:ecfef114aadb8362016f17af1198e3cbf5f3957d375178a356b2bcc1feea5561",
+      "created_at": "2026-03-09T23:49:44Z",
+      "updated_at": "2026-03-09T23:49:44Z",
+      "expires_at": "2026-06-07T23:04:45Z",
+      "workflow_run": {
+        "id": 22878865440,
+        "repository_id": 1166876485,
+        "head_repository_id": 1166876485,
+        "head_branch": "main",
+        "head_sha": "224bec9d6d69bf818d3d95bd3d7f87b6dd88a801"
+      }
+    },
+    {
+      "id": 5840453968,
+      "node_id": "MDg6QXJ0aWZhY3Q1ODQwNDUzOTY4",
+      "name": "full-benchmark-results-shard-2",
+      "size_in_bytes": 7433,
+      "url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840453968",
+      "archive_download_url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840453968/zip",
+      "expired": false,
+      "digest": "sha256:a5e34ff697bb2f0203a3107d59119dca7758080294ec45d6b647970fa4aa6968",
+      "created_at": "2026-03-09T23:49:34Z",
+      "updated_at": "2026-03-09T23:49:34Z",
+      "expires_at": "2026-06-07T23:04:45Z",
+      "workflow_run": {
+        "id": 22878865440,
+        "repository_id": 1166876485,
+        "head_repository_id": 1166876485,
+        "head_branch": "main",
+        "head_sha": "224bec9d6d69bf818d3d95bd3d7f87b6dd88a801"
+      }
+    },
+    {
+      "id": 5840448411,
+      "node_id": "MDg6QXJ0aWZhY3Q1ODQwNDQ4NDEx",
+      "name": "full-benchmark-results-shard-1",
+      "size_in_bytes": 7362,
+      "url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840448411",
+      "archive_download_url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840448411/zip",
+      "expired": false,
+      "digest": "sha256:a2eb6e59cf5893ca62f98d75a010db662bc774780169cbcf034fe96cfda58d7b",
+      "created_at": "2026-03-09T23:49:01Z",
+      "updated_at": "2026-03-09T23:49:01Z",
+      "expires_at": "2026-06-07T23:04:45Z",
+      "workflow_run": {
+        "id": 22878865440,
+        "repository_id": 1166876485,
+        "head_repository_id": 1166876485,
+        "head_branch": "main",
+        "head_sha": "224bec9d6d69bf818d3d95bd3d7f87b6dd88a801"
+      }
+    },
+    {
+      "id": 5840430073,
+      "node_id": "MDg6QXJ0aWZhY3Q1ODQwNDMwMDcz",
+      "name": "full-benchmark-results-shard-4",
+      "size_in_bytes": 7537,
+      "url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840430073",
+      "archive_download_url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840430073/zip",
+      "expired": false,
+      "digest": "sha256:23d262469da178629a7d37c5afb5bb02869f3ceba211578380bf1e3fd967b0b5",
+      "created_at": "2026-03-09T23:47:18Z",
+      "updated_at": "2026-03-09T23:47:18Z",
+      "expires_at": "2026-06-07T23:04:45Z",
+      "workflow_run": {
+        "id": 22878865440,
+        "repository_id": 1166876485,
+        "head_repository_id": 1166876485,
+        "head_branch": "main",
+        "head_sha": "224bec9d6d69bf818d3d95bd3d7f87b6dd88a801"
+      }
+    },
+    {
+      "id": 5840401980,
+      "node_id": "MDg6QXJ0aWZhY3Q1ODQwNDAxOTgw",
+      "name": "full-benchmark-results-shard-3",
+      "size_in_bytes": 7519,
+      "url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840401980",
+      "archive_download_url": "https://api.github.com/repos/Yz613/shoplifting-legend/actions/artifacts/5840401980/zip",
+      "expired": false,
+      "digest": "sha256:f4f826494e55cad7dd45375228fc5b1297973a4fddbf465c9678c530c3ebda1e",
+      "created_at": "2026-03-09T23:44:42Z",
+      "updated_at": "2026-03-09T23:44:42Z",
+      "expires_at": "2026-06-07T23:04:45Z",
+      "workflow_run": {
+        "id": 22878865440,
+        "repository_id": 1166876485,
+        "head_repository_id": 1166876485,
+        "head_branch": "main",
+        "head_sha": "224bec9d6d69bf818d3d95bd3d7f87b6dd88a801"
+      }
+    }
+  ]
+}

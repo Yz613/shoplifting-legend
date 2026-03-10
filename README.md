@@ -32,7 +32,7 @@ The app currently requires Google OAuth for dashboard access.
 
 Optional integrations:
 - Supabase: `SUPABASE_URL`, `SUPABASE_KEY`
-- SMTP: `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ALERT_TARGET_EMAIL`
+- SMTP: `SMTP_SERVER`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ALERT_TARGET_EMAIL`
 - Twilio: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `ALERT_TARGET_PHONE`
 - Detector model override: `DETECTOR_MODEL` (default: `yolo11s`)
 
@@ -161,12 +161,35 @@ npm install
 npm run start
 ```
 
+### I) Smoke Validation
+Use this before merge or after backend changes.
+```bash
+.github/scripts/ci_smoke.sh
+```
+
+### J) Runtime Artifact Cleanup
+Dry-run cleanup for alert clips and recordings older than 14 days while always keeping the newest 25 per category:
+```bash
+python backend/cleanup_runtime_artifacts.py
+```
+
+Apply cleanup:
+```bash
+python backend/cleanup_runtime_artifacts.py --apply
+```
+
+Include uploaded source videos too:
+```bash
+python backend/cleanup_runtime_artifacts.py --include-uploads --apply
+```
+
 ## Important Notes
 - `DEMO_MODE` / `DEFAULT_SOURCE` env knobs are not used to auto-start a source in current backend flow.
 - Detection uses a pickup-chain heuristic: empty-hand source reach -> hand returns with item -> conceal to bag/pocket.
 - Precision-first behavior now requires explicit source contact (custom zone or recognized fixture like fridge/freezer). If you want low false positives on real store footage, draw zones over the merchandise areas you want monitored.
 - Dataset videos and model weights are local assets (`dataset/`, `*.pt`) and are ignored by git.
 - `backend/alerts` and `backend/recordings` can grow quickly; add retention practices for long-running use.
+- `SMTP_SECURITY=auto` infers implicit SSL on port `465` and STARTTLS on `587`/`25`/`2525`. Run `python backend/test_notifier.py` before live testing to print transport issues clearly.
 
 ## Tech Stack
 - Detection/Tracking: Ultralytics YOLO11 + BoTSORT

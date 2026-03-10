@@ -1,9 +1,16 @@
 import asyncio
-import base64
 from notifier import NotificationService
 
 async def test_notifications():
     print("Testing NotificationService...")
+    print("SMTP config:", NotificationService.describe_email_config())
+    issues = NotificationService.email_config_issues()
+    if issues:
+        print("SMTP config issues detected:")
+        for issue in issues:
+            print(f" - {issue}")
+    else:
+        print("SMTP config looks valid.")
     
     # Fake Alert Payload
     fake_alert = {

@@ -1,18 +1,21 @@
 # Outstanding Work Tracker
 
 ## Execution Order Required For Continuation
-Run in this order:
+Completed execution order:
 1. Task 1
 2. Task 2
 3. Task 4
+4. Task 3
+5. Task 5
+6. Task 6
 
-Task 3 is intentionally deferred and does not block Task 4.
-
-## Current Status (Updated 2026-03-08)
+## Current Status (Updated 2026-03-10)
 - Task 1: Completed
 - Task 2: Completed
+- Task 3: Completed
 - Task 4: Completed
-- Task 3/5/6: Pending
+- Task 5: Completed
+- Task 6: Completed
 
 ---
 
@@ -64,7 +67,8 @@ Task 3 is intentionally deferred and does not block Task 4.
   - Required vs optional env vars are unambiguous.
   - Workflow docs cover demo/upload/webcam paths.
 
-### Task 3 - Notification Transport Hardening (Deferred)
+### Task 3 - Notification Transport Hardening
+- Status: `Completed (2026-03-10)`
 - Priority: `P1`
 - Complexity: `Medium`
 - Why it exists:
@@ -77,6 +81,10 @@ Task 3 is intentionally deferred and does not block Task 4.
 - Acceptance criteria:
   - Deterministic email behavior under documented SMTP config.
   - Explicit error output when config is invalid.
+- Completion notes:
+  - Added `SMTP_SECURITY` support with `auto`, `ssl`, `starttls`, and `plain`.
+  - Added config validation and explicit log output for invalid or partial SMTP config.
+  - Updated `.env.example`, `README.md`, and `backend/test_notifier.py` to reflect the supported transport modes.
 
 ### Task 4 - Full Regression Benchmark and Report Refresh
 - Status: `Completed (2026-03-08)`
@@ -96,6 +104,7 @@ Task 3 is intentionally deferred and does not block Task 4.
   - Any metric deltas explained with likely causes.
 
 ### Task 5 - Storage Retention Controls for Local Runtime Artifacts
+- Status: `Completed (2026-03-10)`
 - Priority: `P2`
 - Complexity: `Low`
 - Why it exists:
@@ -105,8 +114,12 @@ Task 3 is intentionally deferred and does not block Task 4.
   - Optionally cap clip generation rate or archive strategy.
 - Acceptance criteria:
   - Clear, safe cleanup workflow for local disk management.
+- Completion notes:
+  - Added `backend/cleanup_runtime_artifacts.py` with dry-run-by-default retention cleanup.
+  - Documented cleanup commands in `README.md`.
 
 ### Task 6 - Automated Tests and CI Baseline
+- Status: `Completed (2026-03-10)`
 - Priority: `P2`
 - Complexity: `High`
 - Why it exists:
@@ -116,8 +129,12 @@ Task 3 is intentionally deferred and does not block Task 4.
   - Add minimal CI command path (lint/test/smoke).
 - Acceptance criteria:
   - A standard command exists to validate baseline health before merge.
+- Completion notes:
+  - Added pytest smoke coverage for auth-protected APIs, notifier transport logic, and cleanup retention behavior.
+  - Added `.github/scripts/ci_smoke.sh` as the standard local validation command.
+  - Added `.github/workflows/ci.yml` to run the smoke validation path on push and pull request.
 
 ---
 
 ## Immediate Next Action
-Start Task 1 now, then proceed to Task 2, then Task 4.
+No queued tasks remain in this tracker.

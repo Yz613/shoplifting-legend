@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 
 from alert_manager import AlertManager
 from detector import Detector
+from runtime_config import load_runtime_config
 
 load_dotenv()
 
@@ -166,6 +167,26 @@ def _run_detector(source, use_demo: bool):
         traceback.print_exc()
         print(f"[Detector thread] {e}")
 
+
+def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id: str) -> Detector:
+    runtime = load_runtime_config()
+    print(f"[Server] Detector config: {runtime.summary_line()}")
+    return Detector(
+        alert_manager=alert_manager,
+        camera_id=camera_id,
+        model_size=runtime.requested_model,
+        confidence=runtime.confidence,
+        use_demo_mode=use_demo,
+        recording_path=recording_path,
+        custom_zone=current_custom_zone,
+        detector_weights=runtime.detector_weights,
+        pose_weights=runtime.pose_weights,
+        tracker_config=runtime.tracker_config,
+        detector_imgsz=runtime.detector_imgsz,
+        pose_imgsz=runtime.pose_imgsz,
+        benchmark_mode=runtime.benchmark_mode,
+    )
+
 def start_detector(source=None, use_demo: bool = False, filename: str = ""):
     global detector, detector_thread, current_source_label
 
@@ -181,15 +202,10 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
         base = Path(filename).stem if filename else "recording"
         rec_path = str(RECORDINGS_DIR / f"{base}_{ts}.mp4")
 
-    model_size = os.environ.get("DETECTOR_MODEL", "yolo11s")
-
-    detector = Detector(
-        alert_manager=alert_manager,
-        camera_id=f"CAM-{int(time.time()) % 1000:03d}",
-        model_size=model_size,
-        use_demo_mode=use_demo,
+    detector = _build_detector(
+        use_demo=use_demo,
         recording_path=rec_path,
-        custom_zone=current_custom_zone,
+        camera_id=f"CAM-{int(time.time()) % 1000:03d}",
     )
 
     src = source if source is not None else 0
@@ -272,6 +288,13 @@ async def get_stats(user: dict = Depends(require_auth)):
         "source":         current_source_label,
         "running":        bool(d and d._running),
     })
+
+
+@app.get("/api/detector/config")
+async def get_detector_config(user: dict = Depends(require_auth)):
+    d = detector
+    config = d.runtime_config if d else load_runtime_config().as_dict()
+    return JSONResponse(config)
 
 # ── Source switching ───────────────────────────────────────────────────────────
 @app.post("/api/source/webcam")
@@ -434,13 +457,10 @@ async def ws_stream(ws: WebSocket):
 
     # Spin up detector in demo/browser mode (no video source loop needed)
     if detector is None or not detector._running:
-        from detector import Detector
-        detector = Detector(
-            alert_manager=alert_manager,
+        detector = _build_detector(
+            use_demo=False,
+            recording_path=None,
             camera_id="BROWSER-CAM",
-            model_size=os.environ.get("DETECTOR_MODEL", "yolo11s"),
-            use_demo_mode=False,
-            custom_zone=current_custom_zone,
         )
         detector._running = True
 

@@ -10,6 +10,7 @@ import threading
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Optional, Generator
+import os
 import cv2
 import numpy as np
 import torch
@@ -51,6 +52,26 @@ POCKET_EXTRA_CONFIRM_FRAMES = 2
 FLASH_PERIOD = 5
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 # ── Geometry helpers ──────────────────────────────────────────────────────────
 def _iou(a, b) -> float:
     xA, yA = max(a[0], b[0]), max(a[1], b[1])
@@ -75,6 +96,12 @@ class Detector:
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
         custom_zone: Optional[list] = None,
+        detector_weights: Optional[str] = None,
+        pose_weights: Optional[str] = None,
+        tracker_config: str = "botsort.yaml",
+        detector_imgsz: int = 480,
+        pose_imgsz: int = 480,
+        benchmark_mode: bool = False,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -82,6 +109,48 @@ class Detector:
         self.use_demo_mode  = use_demo_mode
         self.recording_path = recording_path
         self.custom_zone = custom_zone
+        self.tracker_config = tracker_config
+        self.detector_imgsz = detector_imgsz
+        self.pose_imgsz = pose_imgsz
+        self.benchmark_mode = benchmark_mode
+        self.reach_empty_frames = _env_int("DETECTOR_REACH_EMPTY_FRAMES", REACH_EMPTY_FRAMES)
+        self.hold_confirm_frames = _env_int("DETECTOR_HOLD_CONFIRM_FRAMES", HOLD_CONFIRM_FRAMES)
+        self.return_confirm_frames = _env_int("DETECTOR_RETURN_CONFIRM_FRAMES", RETURN_CONFIRM_FRAMES)
+        self.conceal_confirm_frames = _env_int("DETECTOR_CONCEAL_CONFIRM_FRAMES", CONCEAL_CONFIRM_FRAMES)
+        self.conceal_force_frames = _env_int("DETECTOR_CONCEAL_FORCE_FRAMES", CONCEAL_FORCE_FRAMES)
+        self.chain_timeout_frames = _env_int("DETECTOR_CHAIN_TIMEOUT_FRAMES", CHAIN_TIMEOUT_FRAMES)
+        self.hold_ema_alpha = _env_float("DETECTOR_HOLD_EMA_ALPHA", HOLD_EMA_ALPHA)
+        self.hold_conf_high = _env_float("DETECTOR_HOLD_CONF_HIGH", HOLD_CONF_HIGH)
+        self.hold_conf_low = _env_float("DETECTOR_HOLD_CONF_LOW", HOLD_CONF_LOW)
+        self.recent_source_window = _env_int("DETECTOR_RECENT_SOURCE_WINDOW", RECENT_SOURCE_WINDOW)
+        self.recent_hold_window = _env_int("DETECTOR_RECENT_HOLD_WINDOW", RECENT_HOLD_WINDOW)
+        self.pocket_extra_confirm_frames = _env_int(
+            "DETECTOR_POCKET_EXTRA_CONFIRM_FRAMES",
+            POCKET_EXTRA_CONFIRM_FRAMES,
+        )
+        self.detector_weights = self._normalize_weights_reference(detector_weights or model_size)
+        self.pose_weights = self._normalize_weights_reference(
+            pose_weights or self._default_pose_weights(self.detector_weights)
+        )
+        self.runtime_config = {
+            "requested_model": model_size,
+            "detector_weights": self.detector_weights,
+            "pose_weights": self.pose_weights,
+            "tracker_config": self.tracker_config,
+            "detector_imgsz": self.detector_imgsz,
+            "pose_imgsz": self.pose_imgsz,
+            "confidence": self.confidence,
+            "benchmark_mode": self.benchmark_mode,
+            "reach_empty_frames": self.reach_empty_frames,
+            "hold_confirm_frames": self.hold_confirm_frames,
+            "return_confirm_frames": self.return_confirm_frames,
+            "conceal_confirm_frames": self.conceal_confirm_frames,
+            "conceal_force_frames": self.conceal_force_frames,
+            "chain_timeout_frames": self.chain_timeout_frames,
+            "hold_conf_low": self.hold_conf_low,
+            "recent_source_window": self.recent_source_window,
+            "recent_hold_window": self.recent_hold_window,
+        }
 
         # Per-track state
         self._person_colors:      dict[int, tuple] = {}
@@ -94,9 +163,9 @@ class Detector:
         self._bag_conceal_hits:   dict[int, int] = defaultdict(int)
         self._pocket_conceal_hits: dict[int, int] = defaultdict(int)
         self._hold_ema:           dict[int, float] = defaultdict(float)
-        self._recent_source_age:  dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
-        self._recent_explicit_source_age: dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
-        self._recent_hold_age:    dict[int, int] = defaultdict(lambda: CHAIN_TIMEOUT_FRAMES + 1)
+        self._recent_source_age:  dict[int, int] = defaultdict(lambda: self.chain_timeout_frames + 1)
+        self._recent_explicit_source_age: dict[int, int] = defaultdict(lambda: self.chain_timeout_frames + 1)
+        self._recent_hold_age:    dict[int, int] = defaultdict(lambda: self.chain_timeout_frames + 1)
         # Keep bag/person binding so concealment is tied to a specific carried bag.
         self._person_bag_binding: dict[int, int] = {} # {tid: obj_id}
 
@@ -118,7 +187,12 @@ class Detector:
 
         # Load model
         if YOLO_AVAILABLE and not use_demo_mode:
-            print(f"[Detector] Loading {model_size}.pt and {model_size}-pose.pt …")
+            print(
+                "[Detector] Loading "
+                f"detector={self.detector_weights} pose={self.pose_weights} "
+                f"tracker={self.tracker_config} det_imgsz={self.detector_imgsz} "
+                f"pose_imgsz={self.pose_imgsz} benchmark={self.benchmark_mode} …"
+            )
             
             if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
                 self.device = "mps"
@@ -132,8 +206,8 @@ class Detector:
                 
             print(f"[Detector] Compute Device: {self.device.upper()} (FP16: {self.use_half})")
 
-            self.model_bag = YOLO(f"{model_size}.pt")
-            self.model_pose = YOLO(f"{model_size}-pose.pt")
+            self.model_bag = YOLO(self.detector_weights)
+            self.model_pose = YOLO(self.pose_weights)
             self.model_bag.to(self.device)
             self.model_pose.to(self.device)
             self.model_bag.fuse()
@@ -149,6 +223,22 @@ class Detector:
                 self.use_demo_mode = True
             else:
                 print("[Detector] DEMO mode.")
+
+    @staticmethod
+    def _normalize_weights_reference(reference: str) -> str:
+        ref = reference.strip()
+        if ref.endswith((".pt", ".engine", ".onnx", ".torchscript", ".mlpackage", ".tflite")):
+            return ref
+        return f"{ref}.pt"
+
+    @classmethod
+    def _default_pose_weights(cls, detector_weights: str) -> str:
+        stem = Path(detector_weights).stem
+        for suffix in ("-seg", "-obb", "-cls", "-pose"):
+            if stem.endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        return cls._normalize_weights_reference(f"{stem}-pose")
 
     # ── Public ────────────────────────────────────────────────────────────────
 
@@ -239,6 +329,7 @@ class Detector:
         self._pocket_conceal_hits.clear()
         self._hold_ema.clear()
         self._recent_source_age.clear()
+        self._recent_explicit_source_age.clear()
         self._recent_hold_age.clear()
         self._person_bag_binding.clear()
         self._frame_buffer.clear()
@@ -273,6 +364,7 @@ class Detector:
             self._pocket_conceal_hits,
             self._hold_ema,
             self._recent_source_age,
+            self._recent_explicit_source_age,
             self._recent_hold_age,
             self._person_bag_binding,
         ]
@@ -300,22 +392,24 @@ class Detector:
             )
 
         self._draw_hud(annotated)
-        self._frame_buffer.append(annotated.copy())
+        if not self.benchmark_mode:
+            self._frame_buffer.append(annotated.copy())
 
         # Update pending 6s clips
-        completed = []
-        for clip in self._pending_clips:
-            if clip["frames_needed"] > 0:
-                clip["frames_collected"].append(annotated.copy())
-                clip["frames_needed"] -= 1
-            if clip["frames_needed"] == 0:
-                completed.append(clip)
-        for clip in completed:
-            try:
-                self._pending_clips.remove(clip)
-            except ValueError:
-                pass
-            threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
+        if not self.benchmark_mode:
+            completed = []
+            for clip in self._pending_clips:
+                if clip["frames_needed"] > 0:
+                    clip["frames_collected"].append(annotated.copy())
+                    clip["frames_needed"] -= 1
+                if clip["frames_needed"] == 0:
+                    completed.append(clip)
+            for clip in completed:
+                try:
+                    self._pending_clips.remove(clip)
+                except ValueError:
+                    pass
+                threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
 
         return annotated
 
@@ -357,24 +451,24 @@ class Detector:
             conf=self.confidence,
             iou=0.45,
             classes=[PERSON_CLASS],
-            tracker="botsort.yaml",
+            tracker=self.tracker_config,
             verbose=False,
             device=self.device,
             half=self.use_half,
-            imgsz=480,
+            imgsz=self.pose_imgsz,
         )
 
         results_bags = self.model_bag.track(
             frame,
             persist=True,
-            tracker="botsort.yaml",
+            tracker=self.tracker_config,
             conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
             iou=0.45,
             classes=sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES)),
             verbose=False,
             device=self.device,
             half=self.use_half,
-            imgsz=480,
+            imgsz=self.detector_imgsz,
         )
 
         bags = []
@@ -604,9 +698,11 @@ class Detector:
 
         # Smooth held-item signal so brief detector drops don't instantly flip state.
         prev_hold = self._hold_ema[tid]
-        self._hold_ema[tid] = (HOLD_EMA_ALPHA * (1.0 if holding_now else 0.0)) + ((1.0 - HOLD_EMA_ALPHA) * prev_hold)
-        holding_conf = self._hold_ema[tid] >= HOLD_CONF_HIGH
-        empty_conf = self._hold_ema[tid] <= HOLD_CONF_LOW
+        self._hold_ema[tid] = (
+            self.hold_ema_alpha * (1.0 if holding_now else 0.0)
+        ) + ((1.0 - self.hold_ema_alpha) * prev_hold)
+        holding_conf = self._hold_ema[tid] >= self.hold_conf_high
+        empty_conf = self._hold_ema[tid] <= self.hold_conf_low
 
         # Keep short recency windows so we can tolerate a few dropped detections.
         # Balanced low-FP mode:
@@ -616,16 +712,19 @@ class Detector:
         if source_evidence:
             self._recent_source_age[tid] = 0
         else:
-            self._recent_source_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_source_age[tid] + 1)
+            self._recent_source_age[tid] = min(self.chain_timeout_frames + 1, self._recent_source_age[tid] + 1)
         if source_touch:
             self._recent_explicit_source_age[tid] = 0
         else:
-            self._recent_explicit_source_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_explicit_source_age[tid] + 1)
+            self._recent_explicit_source_age[tid] = min(
+                self.chain_timeout_frames + 1,
+                self._recent_explicit_source_age[tid] + 1,
+            )
 
         if holding_now or holding_conf:
             self._recent_hold_age[tid] = 0
         else:
-            self._recent_hold_age[tid] = min(CHAIN_TIMEOUT_FRAMES + 1, self._recent_hold_age[tid] + 1)
+            self._recent_hold_age[tid] = min(self.chain_timeout_frames + 1, self._recent_hold_age[tid] + 1)
 
         state = self._person_state[tid]
         if state not in {"IDLE", "REACH_EMPTY", "HAS_ITEM"}:
@@ -643,7 +742,7 @@ class Detector:
             self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
             if source_evidence and empty_conf:
                 self._empty_source_hits[tid] += 1
-                if self._empty_source_hits[tid] >= REACH_EMPTY_FRAMES:
+                if self._empty_source_hits[tid] >= self.reach_empty_frames:
                     set_state("REACH_EMPTY")
                     self._hold_hits[tid] = 0
                     self._return_hits[tid] = 0
@@ -662,10 +761,15 @@ class Detector:
             else:
                 self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
 
-            if self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES or self._return_hits[tid] >= RETURN_CONFIRM_FRAMES:
+            if (
+                self._hold_hits[tid] >= self.hold_confirm_frames
+                or self._return_hits[tid] >= self.return_confirm_frames
+            ):
                 set_state("HAS_ITEM")
                 self._conceal_hits[tid] = 0
-            elif state_age > CHAIN_TIMEOUT_FRAMES or (not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0):
+            elif state_age > self.chain_timeout_frames or (
+                not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0
+            ):
                 set_state("IDLE")
                 self._empty_source_hits[tid] = 0
                 self._hold_hits[tid] = 0
@@ -689,27 +793,29 @@ class Detector:
             self._pocket_conceal_hits[tid] = max(0, self._pocket_conceal_hits[tid] - 1)
 
         if holding_now or holding_conf:
-            self._hold_hits[tid] = min(self._hold_hits[tid] + 1, CONCEAL_FORCE_FRAMES + 2)
+            self._hold_hits[tid] = min(self._hold_hits[tid] + 1, self.conceal_force_frames + 2)
         else:
             self._hold_hits[tid] = max(0, self._hold_hits[tid] - 1)
 
         if return_to_body and not conceal_touch:
-            self._return_hits[tid] = min(self._return_hits[tid] + 1, CONCEAL_FORCE_FRAMES + 2)
+            self._return_hits[tid] = min(self._return_hits[tid] + 1, self.conceal_force_frames + 2)
         else:
             self._return_hits[tid] = max(0, self._return_hits[tid] - 1)
 
-        recent_source = self._recent_source_age[tid] <= RECENT_SOURCE_WINDOW
+        recent_source = self._recent_source_age[tid] <= self.recent_source_window
         recent_hold = (
-            self._recent_hold_age[tid] <= RECENT_HOLD_WINDOW
-            or self._hold_hits[tid] >= HOLD_CONFIRM_FRAMES
+            self._recent_hold_age[tid] <= self.recent_hold_window
+            or self._hold_hits[tid] >= self.hold_confirm_frames
             or self._hold_ema[tid] >= 0.35
         )
-        recent_return = self._return_hits[tid] >= RETURN_CONFIRM_FRAMES
-        bag_conceal_confirmed = self._bag_conceal_hits[tid] >= CONCEAL_CONFIRM_FRAMES
-        bag_force_confirmed = self._bag_conceal_hits[tid] >= CONCEAL_FORCE_FRAMES
-        pocket_conceal_confirmed = self._pocket_conceal_hits[tid] >= (CONCEAL_FORCE_FRAMES + POCKET_EXTRA_CONFIRM_FRAMES)
-        item_disappeared = self._hold_ema[tid] <= HOLD_CONF_LOW
-        recent_explicit_source = self._recent_explicit_source_age[tid] <= (RECENT_SOURCE_WINDOW // 2)
+        recent_return = self._return_hits[tid] >= self.return_confirm_frames
+        bag_conceal_confirmed = self._bag_conceal_hits[tid] >= self.conceal_confirm_frames
+        bag_force_confirmed = self._bag_conceal_hits[tid] >= self.conceal_force_frames
+        pocket_conceal_confirmed = self._pocket_conceal_hits[tid] >= (
+            self.conceal_force_frames + self.pocket_extra_confirm_frames
+        )
+        item_disappeared = self._hold_ema[tid] <= self.hold_conf_low
+        recent_explicit_source = self._recent_explicit_source_age[tid] <= (self.recent_source_window // 2)
 
         chain_evidence = recent_source and (recent_hold or recent_return)
         bag_conceal_evidence = (
@@ -730,14 +836,15 @@ class Detector:
                 frame=snap,
             )
             if alert:
-                self._pending_clips.append({
-                    "alert_id": alert.id,
-                    "frames_collected": list(self._frame_buffer),
-                    "frames_needed": 15,
-                    "fps": max(self.fps_display, 5.0),
-                    "w": snap.shape[1],
-                    "h": snap.shape[0],
-                })
+                if not self.benchmark_mode:
+                    self._pending_clips.append({
+                        "alert_id": alert.id,
+                        "frames_collected": list(self._frame_buffer),
+                        "frames_needed": 15,
+                        "fps": max(self.fps_display, 5.0),
+                        "w": snap.shape[1],
+                        "h": snap.shape[0],
+                    })
                 set_state("IDLE")
                 self._empty_source_hits[tid] = 0
                 self._hold_hits[tid] = 0
@@ -746,12 +853,12 @@ class Detector:
                 self._bag_conceal_hits[tid] = 0
                 self._pocket_conceal_hits[tid] = 0
                 self._hold_ema[tid] = 0.0
-                self._recent_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
-                self._recent_explicit_source_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
-                self._recent_hold_age[tid] = CHAIN_TIMEOUT_FRAMES + 1
+                self._recent_source_age[tid] = self.chain_timeout_frames + 1
+                self._recent_explicit_source_age[tid] = self.chain_timeout_frames + 1
+                self._recent_hold_age[tid] = self.chain_timeout_frames + 1
                 return True
 
-        if state_age > CHAIN_TIMEOUT_FRAMES and not conceal_touch:
+        if state_age > self.chain_timeout_frames and not conceal_touch:
             set_state("IDLE")
             self._empty_source_hits[tid] = 0
             self._hold_hits[tid] = 0

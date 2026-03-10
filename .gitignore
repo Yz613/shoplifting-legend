@@ -43,3 +43,6 @@ backend/recordings/*.mp4
 # Test Datasets
 dataset/
 *.mp4
+
+# Local benchmark and scratch artifacts
+tmp/

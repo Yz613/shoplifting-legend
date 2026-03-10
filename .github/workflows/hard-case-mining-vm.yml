@@ -1,0 +1,142 @@
+name: Hard Case Mining VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_url:
+        description: "Optional public/signed archive URL for dataset (zip or tar). If empty, uses secret DATASET_ARCHIVE_URL."
+        required: false
+        default: ""
+        type: string
+      dataset_sha256:
+        description: "Optional SHA256 checksum for archive verification. If empty, uses secret DATASET_ARCHIVE_SHA256."
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: "Optional GitHub release tag to download dataset asset from (private repo supported)."
+        required: false
+        default: ""
+        type: string
+      release_asset_name:
+        description: "Optional release asset filename (example: dataset-182.zip). Used with release_tag."
+        required: false
+        default: ""
+        type: string
+      detector_model:
+        description: "Model family label for reporting."
+        required: false
+        default: "yolo11s"
+        type: string
+      detector_weights:
+        description: "Detector checkpoint to use for hard-case mining."
+        required: false
+        default: "yolo11s.pt"
+        type: string
+      pose_weights:
+        description: "Pose checkpoint to use for hard-case mining."
+        required: false
+        default: "yolo11s-pose.pt"
+        type: string
+      tracker:
+        description: "Tracker config path."
+        required: false
+        default: "bytetrack.yaml"
+        type: string
+      imgsz:
+        description: "Shared detector/pose image size."
+        required: false
+        default: "480"
+        type: string
+      confidence:
+        description: "Detection confidence threshold."
+        required: false
+        default: "0.35"
+        type: string
+      pos_end:
+        description: "Positive subset end index."
+        required: false
+        default: "20"
+        type: string
+      neg_end:
+        description: "Negative subset end index."
+        required: false
+        default: "20"
+        type: string
+
+jobs:
+  hard-case-mining:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      DATASET_URL: ${{ inputs.dataset_url || secrets.DATASET_ARCHIVE_URL }}
+      DATASET_SHA256: ${{ inputs.dataset_sha256 || secrets.DATASET_ARCHIVE_SHA256 }}
+      DATASET_RELEASE_TAG: ${{ inputs.release_tag }}
+      DATASET_RELEASE_ASSET_NAME: ${{ inputs.release_asset_name }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DETECTOR_MODEL: ${{ inputs.detector_model }}
+      DETECTOR_WEIGHTS: ${{ inputs.detector_weights }}
+      DETECTOR_POSE_WEIGHTS: ${{ inputs.pose_weights }}
+      DETECTOR_TRACKER: ${{ inputs.tracker }}
+      DETECTOR_IMGSZ: ${{ inputs.imgsz }}
+      DETECTOR_CONFIDENCE: ${{ inputs.confidence }}
+      EVAL_POS_START: "0"
+      EVAL_POS_END: ${{ inputs.pos_end }}
+      EVAL_NEG_START: "0"
+      EVAL_NEG_END: ${{ inputs.neg_end }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Run hard-case mining
+        run: bash .github/scripts/run_hard_case_mining_vm.sh
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f hard_case_summary.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+            import json
+            from pathlib import Path
+            data = json.loads(Path("hard_case_summary.json").read_text())
+            print("# Hard-Case Mining Summary")
+            print("")
+            print(f"- Model: {data.get('model')}")
+            print(f"- Detector weights: {data.get('detector_weights')}")
+            print(f"- Pose weights: {data.get('pose_weights')}")
+            print(f"- Tracker: {data.get('tracker_config')}")
+            print(f"- Image size: {data.get('detector_imgsz')}")
+            print(f"- Confidence: {data.get('confidence')}")
+            print(f"- TP: {data.get('tp')}")
+            print(f"- FN: {data.get('fn')}")
+            print(f"- FP: {data.get('fp')}")
+            print(f"- TN: {data.get('tn')}")
+            print(f"- F1: {data.get('f1')}")
+            PY
+          else
+            echo "No hard-case summary generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload hard-case artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hard-case-mining-results
+          path: |
+            hard_case_mining.log
+            hard_case_summary.json
+            hard_case_details.json
+            training_workspace_seed.tar.gz
+            dataset/training_workspace/hard_cases/hard_case_frames.csv
+            dataset/training_workspace/pseudo_labels/hard_cases_seed

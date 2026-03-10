@@ -61,13 +61,14 @@ def _time_ago(ts: float) -> str:
 
 
 class AlertManager:
-    def __init__(self, max_alerts: int = 200):
+    def __init__(self, max_alerts: int = 200, side_effects_enabled: bool = True):
         self._alerts: deque[Alert] = deque(maxlen=max_alerts)
         self._total_count = 0
         self._callbacks = []  # async callbacks for WebSocket push
         # Per-person cooldown: don't re-alert for same person within N seconds
         self._last_alert_time: dict[int, float] = {}
         self.cooldown_seconds = 60  # increased to prevent rapid repeat alerts
+        self.side_effects_enabled = side_effects_enabled
 
     def register_callback(self, cb):
         self._callbacks.append(cb)
@@ -108,7 +109,7 @@ class AlertManager:
         self._total_count += 1
 
         # Immediately save to Supabase DB (video_url will be updated later)
-        if supabase is not None:
+        if self.side_effects_enabled and supabase is not None:
             try:
                 timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
                 supabase.table("alerts").insert({
@@ -132,12 +133,13 @@ class AlertManager:
                 pass
 
         # Send SMS & Email immediately (don't wait for video clip)
-        import threading
-        threading.Thread(
-            target=self._send_notification_sync,
-            args=(alert,),
-            daemon=True
-        ).start()
+        if self.side_effects_enabled:
+            import threading
+            threading.Thread(
+                target=self._send_notification_sync,
+                args=(alert,),
+                daemon=True
+            ).start()
 
         return alert
 
@@ -174,7 +176,7 @@ class AlertManager:
         
         # 1. Upload to Supabase Storage if configured
         cloud_url = None
-        if supabase is not None and video_path.exists():
+        if self.side_effects_enabled and supabase is not None and video_path.exists():
             try:
                 with open(video_path, "rb") as f:
                     # Upload using the alert_id for consistency, keeping the .mp4 extension
@@ -192,7 +194,7 @@ class AlertManager:
                 a.video_url = cloud_url if cloud_url else f"/alerts/{video_filename}"
                 
                 # 3. Update the alert row in Supabase with the video URL
-                if supabase is not None:
+                if self.side_effects_enabled and supabase is not None:
                     try:
                         supabase.table("alerts").update({
                             "video_url": a.video_url,
@@ -213,29 +215,30 @@ class AlertManager:
                         print(f"[AlertManager] Error dispatching ws broadcast: {e}")
                 
                 # 5. Dispatch follow-up Email with video link
-                try:
-                    subject = f"📹 Incident Video Ready: {a.camera_id} - SentryAI"
-                    body = f"SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
-                    body += f"Description: {a.description}\n"
-                    body += f"Confidence: {int(a.confidence * 100)}%\n"
-                    body += f"\nReview Video:\n{a.video_url}\n"
-                    body += "\nPlease review immediately."
+                if self.side_effects_enabled:
+                    try:
+                        subject = f"📹 Incident Video Ready: {a.camera_id} - SentryAI"
+                        body = f"SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
+                        body += f"Description: {a.description}\n"
+                        body += f"Confidence: {int(a.confidence * 100)}%\n"
+                        body += f"\nReview Video:\n{a.video_url}\n"
+                        body += "\nPlease review immediately."
 
-                    import threading
-                    threading.Thread(
-                        target=lambda: (
-                            NotificationService._send_email_sync(subject, body),
-                            NotificationService._send_sms_sync(body),
-                        ),
-                        daemon=True,
-                    ).start()
-                except Exception as e:
-                    print(f"[AlertManager] Error dispatching outbound hooks: {e}")
+                        import threading
+                        threading.Thread(
+                            target=lambda: (
+                                NotificationService._send_email_sync(subject, body),
+                                NotificationService._send_sms_sync(body),
+                            ),
+                            daemon=True,
+                        ).start()
+                    except Exception as e:
+                        print(f"[AlertManager] Error dispatching outbound hooks: {e}")
                 break
 
     def archive_alert(self, alert_id: str) -> bool:
         """Marks a single alert as archived."""
-        if supabase is not None:
+        if self.side_effects_enabled and supabase is not None:
             try:
                 supabase.table("alerts").update({"status": "archived"}).eq("id", alert_id).execute()
             except Exception as e:
@@ -251,7 +254,7 @@ class AlertManager:
 
     def archive_all(self):
         """Marks all current alerts as archived."""
-        if supabase is not None:
+        if self.side_effects_enabled and supabase is not None:
             try:
                 supabase.table("alerts").update({"status": "archived"}).eq("status", "active").execute()
             except Exception as e:

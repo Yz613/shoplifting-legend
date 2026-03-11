@@ -200,14 +200,25 @@ Recommended defaults:
 - `tracker`: `bytetrack.yaml`
 - `imgsz`: `480`
 - `confidence`: `0.35`
-- `pos_end`: `20`
-- `neg_end`: `20`
+- `pos_end`: `92`
+- `neg_end`: `90`
 
 Artifacts uploaded by workflow:
 - `hard_case_mining.log`
 - `hard_case_summary.json`
 - `hard_case_details.json`
 - `training_workspace_seed.tar.gz`
+
+Recommended follow-up after extracting `training_workspace_seed.tar.gz`:
+```bash
+python scripts/promote_reviewed_labels.py \
+  --images-dir 'dataset/training_workspace/hard_cases' \
+  --labels-dir 'dataset/training_workspace/pseudo_labels/hard_cases_seed' \
+  --workspace 'dataset/training_workspace'
+```
+
+This copies reviewed or corrected hard-case frames into YOLO `images/{train,val,test}` and
+`labels/{train,val,test}` and writes `dataset/training_workspace/manifests/reviewed_split.csv`.
 
 ### F) Single Video Analysis
 ```bash
@@ -255,6 +266,21 @@ python scripts/bootstrap_pseudo_labels.py \
   --model yolo11s.pt \
   --labels-dir dataset/training_workspace/pseudo_labels/hard_cases_seed
 ```
+
+### J4) Promote Reviewed Labels
+After correcting the pseudo-labels, copy them into deterministic YOLO train/val/test splits.
+```bash
+python scripts/promote_reviewed_labels.py \
+  --images-dir dataset/training_workspace/hard_cases \
+  --labels-dir dataset/training_workspace/pseudo_labels/hard_cases_seed \
+  --workspace dataset/training_workspace
+```
+
+This writes `dataset/training_workspace/manifests/reviewed_split.csv` and populates:
+- `dataset/training_workspace/images/train`
+- `dataset/training_workspace/images/val`
+- `dataset/training_workspace/labels/train`
+- `dataset/training_workspace/labels/val`
 
 ### K) Temporal Manifest Build
 Create a CSV manifest for a second-stage X3D/SlowFast clip verifier.

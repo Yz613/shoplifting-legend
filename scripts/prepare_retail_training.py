@@ -95,7 +95,18 @@ python scripts/extract_labeling_frames.py \\
 
 Suggested prompt file: `{workspace / "teacher_prompts.txt"}`
 
-## 3. Train the custom object detector
+## 3. Promote reviewed labels into train/val splits
+```bash
+python scripts/promote_reviewed_labels.py \\
+  --images-dir '{workspace / "hard_cases"}' \\
+  --labels-dir '{workspace / "pseudo_labels" / "hard_cases_seed"}' \\
+  --workspace '{workspace}'
+```
+
+This copies corrected frame/label pairs into `images/{{train,val,test}}` and
+`labels/{{train,val,test}}` and writes `{workspace / "manifests" / "reviewed_split.csv"}`.
+
+## 4. Train the custom object detector
 ```bash
 yolo detect train \\
   model={detector_base} \\
@@ -107,7 +118,7 @@ yolo detect train \\
   name='yolo26m-retail'
 ```
 
-## 4. Keep pose separate
+## 5. Keep pose separate
 ```bash
 yolo pose train \\
   model={pose_base} \\
@@ -116,7 +127,7 @@ yolo pose train \\
   imgsz=640
 ```
 
-## 5. Benchmark with the repo detector
+## 6. Benchmark with the repo detector
 ```bash
 DETECTOR_WEIGHTS='{workspace / "runs" / "detect" / "yolo26m-retail" / "weights" / "best.pt"}' \\
 DETECTOR_POSE_WEIGHTS={pose_base} \\
@@ -127,7 +138,7 @@ EVAL_MODEL=yolo26m \\
 python eval_dataset.py
 ```
 
-## 6. Temporal second stage
+## 7. Temporal second stage
 - Export confirmed alerts and false positives into `temporal_manifest.csv`.
 - Train an X3D or SlowFast verifier offline and use it only on candidate alert clips.
 - Do not gate real-time tracking on the temporal model until you have labeled clip data.
@@ -166,7 +177,11 @@ def main() -> None:
     write_text(workspace / "TRAINING_PLAN.md", training_plan(workspace, args.detector_base, args.pose_base))
     write_text(
         workspace / "manifests" / "README.md",
-        "# Manifest Notes\n\nStore frame exports, reviewed pseudo-label manifests, and train/val/test splits here.\n",
+        "# Manifest Notes\n\n"
+        "Store frame exports, reviewed pseudo-label manifests, and train/val/test splits here.\n\n"
+        "- `latest_hard_case_summary.json`: merged benchmark and hard-case counts from the latest GitHub mining run.\n"
+        "- `latest_hard_case_details.json`: per-video outcomes for the latest GitHub mining run.\n"
+        "- `reviewed_split.csv`: promoted frame/label pairs copied into YOLO `train` / `val` / `test` directories.\n",
     )
 
     print(f"Training workspace ready: {workspace}")

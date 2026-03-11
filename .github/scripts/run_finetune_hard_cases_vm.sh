@@ -10,6 +10,8 @@ SEED_TARBALL="${SEED_TARBALL:-${SOURCE_ARTIFACT_DIR}/training_workspace_seed.tar
 TRAIN_WORKSPACE="${TRAIN_WORKSPACE:-dataset/training_workspace}"
 PROMOTE_VAL_RATIO="${PROMOTE_VAL_RATIO:-0.2}"
 PROMOTE_TEST_RATIO="${PROMOTE_TEST_RATIO:-0.0}"
+SKIP_SETUP="${SKIP_SETUP:-false}"
+SKIP_WORKSPACE_PREP="${SKIP_WORKSPACE_PREP:-false}"
 
 DETECTOR_BASE="${DETECTOR_BASE:-yolo11s.pt}"
 TRAIN_EPOCHS="${TRAIN_EPOCHS:-20}"
@@ -18,23 +20,31 @@ TRAIN_BATCH="${TRAIN_BATCH:-8}"
 TRAIN_WORKERS="${TRAIN_WORKERS:-2}"
 TRAIN_RUN_NAME="${TRAIN_RUN_NAME:-yolo11s-hardcases}"
 
-echo "==> Python environment"
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r backend/requirements.txt
-
-echo "==> Prepare workspace from hard-case artifact"
-if [[ ! -f "${SEED_TARBALL}" ]]; then
-  echo "ERROR: Missing seed tarball: ${SEED_TARBALL}"
-  exit 1
+if [[ "${SKIP_SETUP}" != "true" ]]; then
+  echo "==> Python environment"
+  python3 -m venv .venv
+  source .venv/bin/activate
+  python -m pip install --upgrade pip
+  pip install -r backend/requirements.txt
+else
+  source .venv/bin/activate
 fi
 
-rm -rf "${TRAIN_WORKSPACE}"
-tar -xzf "${SEED_TARBALL}"
+if [[ "${SKIP_WORKSPACE_PREP}" != "true" ]]; then
+  echo "==> Prepare workspace from hard-case artifact"
+  if [[ ! -f "${SEED_TARBALL}" ]]; then
+    echo "ERROR: Missing seed tarball: ${SEED_TARBALL}"
+    exit 1
+  fi
+
+  rm -rf "${TRAIN_WORKSPACE}"
+  tar -xzf "${SEED_TARBALL}"
+else
+  echo "==> Using existing workspace at ${TRAIN_WORKSPACE}"
+fi
 
 if [[ ! -d "${TRAIN_WORKSPACE}" ]]; then
-  echo "ERROR: Extracted tarball did not create ${TRAIN_WORKSPACE}"
+  echo "ERROR: Missing workspace directory ${TRAIN_WORKSPACE}"
   exit 1
 fi
 

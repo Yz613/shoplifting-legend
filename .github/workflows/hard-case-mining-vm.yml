@@ -63,6 +63,51 @@ on:
         required: false
         default: "20"
         type: string
+      run_finetune:
+        description: "Run detector fine-tuning after hard-case workspace generation."
+        required: false
+        default: "true"
+        type: string
+      finetune_model:
+        description: "Base detector checkpoint for hard-case fine-tuning."
+        required: false
+        default: "yolo11s.pt"
+        type: string
+      finetune_epochs:
+        description: "Fine-tune epochs."
+        required: false
+        default: "20"
+        type: string
+      finetune_imgsz:
+        description: "Fine-tune image size."
+        required: false
+        default: "640"
+        type: string
+      finetune_batch:
+        description: "Fine-tune batch size."
+        required: false
+        default: "8"
+        type: string
+      finetune_workers:
+        description: "Fine-tune dataloader workers."
+        required: false
+        default: "2"
+        type: string
+      finetune_run_name:
+        description: "Run name under dataset/training_workspace/runs/detect."
+        required: false
+        default: "yolo11s-hardcases"
+        type: string
+      finetune_val_ratio:
+        description: "Validation ratio for reviewed split promotion."
+        required: false
+        default: "0.2"
+        type: string
+      finetune_test_ratio:
+        description: "Test ratio for reviewed split promotion."
+        required: false
+        default: "0.0"
+        type: string
 
 jobs:
   benchmark:
@@ -144,7 +189,7 @@ jobs:
     needs: benchmark
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     permissions:
       contents: read
     env:
@@ -164,6 +209,15 @@ jobs:
       EVAL_NEG_CAP: ${{ inputs.neg_end }}
       HARD_CASE_SKIP_BENCHMARK: "true"
       HARD_CASE_GENERATE_WORKSPACE: "true"
+      DETECTOR_BASE: ${{ inputs.finetune_model }}
+      TRAIN_EPOCHS: ${{ inputs.finetune_epochs }}
+      TRAIN_IMGSZ: ${{ inputs.finetune_imgsz }}
+      TRAIN_BATCH: ${{ inputs.finetune_batch }}
+      TRAIN_WORKERS: ${{ inputs.finetune_workers }}
+      TRAIN_RUN_NAME: ${{ inputs.finetune_run_name }}
+      PROMOTE_VAL_RATIO: ${{ inputs.finetune_val_ratio }}
+      PROMOTE_TEST_RATIO: ${{ inputs.finetune_test_ratio }}
+      TRAIN_WORKSPACE: dataset/training_workspace
 
     steps:
       - name: Checkout
@@ -184,6 +238,13 @@ jobs:
       - name: Build combined hard-case workspace
         run: bash .github/scripts/run_hard_case_mining_vm.sh
 
+      - name: Fine-tune detector on hard-case seed
+        if: ${{ inputs.run_finetune == 'true' }}
+        env:
+          SKIP_SETUP: "true"
+          SKIP_WORKSPACE_PREP: "true"
+        run: bash .github/scripts/run_finetune_hard_cases_vm.sh
+
       - name: Publish summary
         if: always()
         run: |
@@ -191,6 +252,30 @@ jobs:
             python3 -c 'import json; from pathlib import Path; data = json.loads(Path("hard_case_summary.json").read_text()); print("# Hard-Case Mining Summary"); print(); print(f"- Model: {data.get(\"model\")}"); print(f"- Detector weights: {data.get(\"detector_weights\")}"); print(f"- Pose weights: {data.get(\"pose_weights\")}"); print(f"- Tracker: {data.get(\"tracker_config\")}"); print(f"- Image size: {data.get(\"detector_imgsz\")}"); print(f"- Confidence: {data.get(\"confidence\")}"); print(f"- TP: {data.get(\"tp\")}"); print(f"- FN: {data.get(\"fn\")}"); print(f"- FP: {data.get(\"fp\")}"); print(f"- TN: {data.get(\"tn\")}"); print(f"- F1: {data.get(\"f1\")}")' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No hard-case summary generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f finetune_summary.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+            import json
+            from pathlib import Path
+            summary = json.loads(Path("finetune_summary.json").read_text())
+            print()
+            print("# Hard-Case Fine-Tune Summary")
+            print()
+            print(f"- Base model: {summary.get('model_base')}")
+            print(f"- Epochs: {summary.get('epochs')}")
+            print(f"- Image size: {summary.get('imgsz')}")
+            print(f"- Batch size: {summary.get('batch')}")
+            print(f"- Run name: {summary.get('run_name')}")
+            print(f"- Best weights: {summary.get('best_weights_path')}")
+            print(f"- Train frames: {summary.get('reviewed_split_frames', {}).get('train')}")
+            print(f"- Val frames: {summary.get('reviewed_split_frames', {}).get('val')}")
+            metrics = summary.get("final_train_metrics", {})
+            if metrics:
+                print(f"- Precision(B): {metrics.get('metrics/precision(B)', 'n/a')}")
+                print(f"- Recall(B): {metrics.get('metrics/recall(B)', 'n/a')}")
+                print(f"- mAP50(B): {metrics.get('metrics/mAP50(B)', 'n/a')}")
+                print(f"- mAP50-95(B): {metrics.get('metrics/mAP50-95(B)', 'n/a')}")
+            PY
           fi
 
       - name: Upload hard-case artifacts
@@ -203,5 +288,9 @@ jobs:
             hard_case_summary.json
             hard_case_details.json
             training_workspace_seed.tar.gz
+            finetune_hard_cases.log
+            finetune_summary.json
             dataset/training_workspace/hard_cases/hard_case_frames.csv
             dataset/training_workspace/pseudo_labels/hard_cases_seed
+            dataset/training_workspace/manifests/reviewed_split.csv
+            dataset/training_workspace/runs/detect/${{ inputs.finetune_run_name }}

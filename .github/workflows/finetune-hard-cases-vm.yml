@@ -1,0 +1,139 @@
+name: Fine-Tune Hard Cases VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "GitHub Actions run ID that produced hard-case-mining-results."
+        required: false
+        default: "22956480577"
+        type: string
+      source_artifact_name:
+        description: "Artifact name that contains training_workspace_seed.tar.gz."
+        required: false
+        default: "hard-case-mining-results"
+        type: string
+      detector_base:
+        description: "Base detector checkpoint for fine-tuning."
+        required: false
+        default: "yolo11s.pt"
+        type: string
+      epochs:
+        description: "Fine-tune epochs."
+        required: false
+        default: "20"
+        type: string
+      imgsz:
+        description: "Training image size."
+        required: false
+        default: "640"
+        type: string
+      batch:
+        description: "Training batch size."
+        required: false
+        default: "8"
+        type: string
+      workers:
+        description: "Training dataloader workers."
+        required: false
+        default: "2"
+        type: string
+      run_name:
+        description: "Fine-tune run name under dataset/training_workspace/runs/detect/."
+        required: false
+        default: "yolo11s-hardcases"
+        type: string
+      val_ratio:
+        description: "Validation ratio for case-group split."
+        required: false
+        default: "0.2"
+        type: string
+      test_ratio:
+        description: "Test ratio for case-group split."
+        required: false
+        default: "0.0"
+        type: string
+
+jobs:
+  finetune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SOURCE_ARTIFACT_DIR: source_artifact
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+      SEED_TARBALL: source_artifact/training_workspace_seed.tar.gz
+      TRAIN_WORKSPACE: dataset/training_workspace
+      DETECTOR_BASE: ${{ inputs.detector_base }}
+      TRAIN_EPOCHS: ${{ inputs.epochs }}
+      TRAIN_IMGSZ: ${{ inputs.imgsz }}
+      TRAIN_BATCH: ${{ inputs.batch }}
+      TRAIN_WORKERS: ${{ inputs.workers }}
+      TRAIN_RUN_NAME: ${{ inputs.run_name }}
+      PROMOTE_VAL_RATIO: ${{ inputs.val_ratio }}
+      PROMOTE_TEST_RATIO: ${{ inputs.test_ratio }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Download hard-case seed artifact
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.source_run_id }}
+          name: ${{ inputs.source_artifact_name }}
+          path: source_artifact
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run hard-case fine-tuning
+        run: bash .github/scripts/run_finetune_hard_cases_vm.sh
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f finetune_summary.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+            import json
+            from pathlib import Path
+            summary = json.loads(Path("finetune_summary.json").read_text())
+            print("# Hard-Case Fine-Tune Summary")
+            print()
+            print(f"- Base model: {summary.get('model_base')}")
+            print(f"- Epochs: {summary.get('epochs')}")
+            print(f"- Image size: {summary.get('imgsz')}")
+            print(f"- Batch size: {summary.get('batch')}")
+            print(f"- Run name: {summary.get('run_name')}")
+            print(f"- Best weights: {summary.get('best_weights_path')}")
+            print(f"- Train frames: {summary.get('reviewed_split_frames', {}).get('train')}")
+            print(f"- Val frames: {summary.get('reviewed_split_frames', {}).get('val')}")
+            metrics = summary.get("final_train_metrics", {})
+            if metrics:
+                print(f"- Precision(B): {metrics.get('metrics/precision(B)', 'n/a')}")
+                print(f"- Recall(B): {metrics.get('metrics/recall(B)', 'n/a')}")
+                print(f"- mAP50(B): {metrics.get('metrics/mAP50(B)', 'n/a')}")
+                print(f"- mAP50-95(B): {metrics.get('metrics/mAP50-95(B)', 'n/a')}")
+            PY
+          else
+            echo "No fine-tune summary generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload fine-tune artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hard-case-finetune-results
+          path: |
+            finetune_hard_cases.log
+            finetune_summary.json
+            dataset/training_workspace/manifests/reviewed_split.csv
+            dataset/training_workspace/runs/detect/${{ inputs.run_name }}

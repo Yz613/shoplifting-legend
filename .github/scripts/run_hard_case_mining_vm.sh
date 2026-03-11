@@ -21,6 +21,25 @@ EVAL_POS_START="${EVAL_POS_START:-0}"
 EVAL_POS_END="${EVAL_POS_END:-20}"
 EVAL_NEG_START="${EVAL_NEG_START:-0}"
 EVAL_NEG_END="${EVAL_NEG_END:-20}"
+EVAL_POS_CAP="${EVAL_POS_CAP:-}"
+EVAL_NEG_CAP="${EVAL_NEG_CAP:-}"
+HARD_CASE_SKIP_BENCHMARK="${HARD_CASE_SKIP_BENCHMARK:-false}"
+HARD_CASE_GENERATE_WORKSPACE="${HARD_CASE_GENERATE_WORKSPACE:-true}"
+HARD_CASE_SUMMARY_JSON="${HARD_CASE_SUMMARY_JSON:-hard_case_summary.json}"
+HARD_CASE_DETAILS_JSON="${HARD_CASE_DETAILS_JSON:-hard_case_details.json}"
+HARD_CASE_WORKSPACE="${HARD_CASE_WORKSPACE:-dataset/training_workspace}"
+
+if [[ -n "${EVAL_POS_CAP}" ]]; then
+  if (( EVAL_POS_END < 0 || EVAL_POS_END > EVAL_POS_CAP )); then
+    EVAL_POS_END="${EVAL_POS_CAP}"
+  fi
+fi
+
+if [[ -n "${EVAL_NEG_CAP}" ]]; then
+  if (( EVAL_NEG_END < 0 || EVAL_NEG_END > EVAL_NEG_CAP )); then
+    EVAL_NEG_END="${EVAL_NEG_CAP}"
+  fi
+fi
 
 echo "==> Python environment"
 python3 -m venv .venv
@@ -204,22 +223,30 @@ export EVAL_POS_START
 export EVAL_POS_END
 export EVAL_NEG_START
 export EVAL_NEG_END
-export EVAL_OUTPUT_JSON="hard_case_summary.json"
-export EVAL_OUTPUT_DETAILS_JSON="hard_case_details.json"
+export EVAL_OUTPUT_JSON="${HARD_CASE_SUMMARY_JSON}"
+export EVAL_OUTPUT_DETAILS_JSON="${HARD_CASE_DETAILS_JSON}"
 
-python eval_dataset.py
+if [[ "${HARD_CASE_SKIP_BENCHMARK}" != "true" ]]; then
+  python eval_dataset.py
+else
+  echo "Skipping benchmark phase; using existing ${HARD_CASE_SUMMARY_JSON} and ${HARD_CASE_DETAILS_JSON}"
+fi
 
 echo "==> Build training workspace and hard-case exports"
-python scripts/prepare_retail_training.py --workspace dataset/training_workspace
-python scripts/export_hard_cases.py \
-  --details-json hard_case_details.json \
-  --output-dir dataset/training_workspace/hard_cases
-python scripts/bootstrap_pseudo_labels.py \
-  --images-dir dataset/training_workspace/hard_cases \
-  --model "${DETECTOR_WEIGHTS}" \
-  --labels-dir dataset/training_workspace/pseudo_labels/hard_cases_seed
+if [[ "${HARD_CASE_GENERATE_WORKSPACE}" == "true" ]]; then
+  python scripts/prepare_retail_training.py --workspace "${HARD_CASE_WORKSPACE}"
+  python scripts/export_hard_cases.py \
+    --details-json "${HARD_CASE_DETAILS_JSON}" \
+    --output-dir "${HARD_CASE_WORKSPACE}/hard_cases"
+  python scripts/bootstrap_pseudo_labels.py \
+    --images-dir "${HARD_CASE_WORKSPACE}/hard_cases" \
+    --model "${DETECTOR_WEIGHTS}" \
+    --labels-dir "${HARD_CASE_WORKSPACE}/pseudo_labels/hard_cases_seed"
 
-echo "==> Create artifact tarball"
-tar -czf training_workspace_seed.tar.gz dataset/training_workspace
+  echo "==> Create artifact tarball"
+  tar -czf training_workspace_seed.tar.gz "${HARD_CASE_WORKSPACE}"
+else
+  echo "Skipping workspace export phase"
+fi
 
 echo "==> Hard-case mining complete"

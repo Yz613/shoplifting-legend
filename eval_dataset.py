@@ -8,7 +8,7 @@ os.environ["YOLO_VERBOSE"] = "False"
 
 from backend.alert_manager import AlertManager
 from backend.detector import Detector
-from backend.runtime_config import load_runtime_config
+from backend.runtime_config import DEFAULT_DETECTOR_MODEL, load_runtime_config
 
 def evaluate_video(video_path: str, detector: Detector) -> bool:
     """Returns True if an alert was triggered, False otherwise."""
@@ -49,8 +49,10 @@ def run_evaluation():
     details = []
 
     eval_env = dict(os.environ)
-    eval_env.setdefault("DETECTOR_MODEL", eval_env.get("EVAL_MODEL", "yolo11n"))
-    eval_env.setdefault("DETECTOR_CONFIDENCE", eval_env.get("EVAL_CONFIDENCE", "0.35"))
+    if eval_env.get("EVAL_MODEL"):
+        eval_env.setdefault("DETECTOR_MODEL", eval_env["EVAL_MODEL"])
+    if eval_env.get("EVAL_CONFIDENCE"):
+        eval_env.setdefault("DETECTOR_CONFIDENCE", eval_env["EVAL_CONFIDENCE"])
     eval_env.setdefault("BENCHMARK_MODE", "true")
     runtime = load_runtime_config(env=eval_env)
 
@@ -176,7 +178,7 @@ def run_evaluation():
 if __name__ == "__main__":
     print(
         "Evaluation config: "
-        f"model={os.environ.get('EVAL_MODEL', os.environ.get('DETECTOR_MODEL', 'yolo11n'))} "
+        f"model={os.environ.get('EVAL_MODEL', os.environ.get('DETECTOR_MODEL', DEFAULT_DETECTOR_MODEL))} "
         f"confidence={os.environ.get('EVAL_CONFIDENCE', os.environ.get('DETECTOR_CONFIDENCE', '0.35'))}"
     )
     t0 = time.time()

@@ -54,18 +54,43 @@ on:
         default: "0.35"
         type: string
       pos_end:
-        description: "Positive subset end index."
+        description: "Positive subset end index cap."
         required: false
         default: "20"
         type: string
       neg_end:
-        description: "Negative subset end index."
+        description: "Negative subset end index cap."
         required: false
         default: "20"
         type: string
 
 jobs:
-  hard-case-mining:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: shard-1
+            pos_start: 0
+            pos_end: 23
+            neg_start: 0
+            neg_end: 23
+          - shard: shard-2
+            pos_start: 23
+            pos_end: 46
+            neg_start: 23
+            neg_end: 46
+          - shard: shard-3
+            pos_start: 46
+            pos_end: 69
+            neg_start: 46
+            neg_end: 68
+          - shard: shard-4
+            pos_start: 69
+            pos_end: 92
+            neg_start: 68
+            neg_end: 90
+
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -83,10 +108,13 @@ jobs:
       DETECTOR_TRACKER: ${{ inputs.tracker }}
       DETECTOR_IMGSZ: ${{ inputs.imgsz }}
       DETECTOR_CONFIDENCE: ${{ inputs.confidence }}
-      EVAL_POS_START: "0"
-      EVAL_POS_END: ${{ inputs.pos_end }}
-      EVAL_NEG_START: "0"
-      EVAL_NEG_END: ${{ inputs.neg_end }}
+      EVAL_POS_START: ${{ matrix.pos_start }}
+      EVAL_POS_END: ${{ matrix.pos_end }}
+      EVAL_NEG_START: ${{ matrix.neg_start }}
+      EVAL_NEG_END: ${{ matrix.neg_end }}
+      EVAL_POS_CAP: ${{ inputs.pos_end }}
+      EVAL_NEG_CAP: ${{ inputs.neg_end }}
+      HARD_CASE_GENERATE_WORKSPACE: "false"
 
     steps:
       - name: Checkout
@@ -99,7 +127,61 @@ jobs:
           cache: "pip"
           cache-dependency-path: backend/requirements.txt
 
-      - name: Run hard-case mining
+      - name: Run hard-case shard benchmark
+        run: bash .github/scripts/run_hard_case_mining_vm.sh
+
+      - name: Upload shard artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hard-case-results-${{ matrix.shard }}
+          path: |
+            hard_case_mining.log
+            hard_case_summary.json
+            hard_case_details.json
+
+  aggregate:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      DATASET_URL: ${{ inputs.dataset_url || secrets.DATASET_ARCHIVE_URL }}
+      DATASET_SHA256: ${{ inputs.dataset_sha256 || secrets.DATASET_ARCHIVE_SHA256 }}
+      DATASET_RELEASE_TAG: ${{ inputs.release_tag }}
+      DATASET_RELEASE_ASSET_NAME: ${{ inputs.release_asset_name }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DETECTOR_MODEL: ${{ inputs.detector_model }}
+      DETECTOR_WEIGHTS: ${{ inputs.detector_weights }}
+      DETECTOR_POSE_WEIGHTS: ${{ inputs.pose_weights }}
+      DETECTOR_TRACKER: ${{ inputs.tracker }}
+      DETECTOR_IMGSZ: ${{ inputs.imgsz }}
+      DETECTOR_CONFIDENCE: ${{ inputs.confidence }}
+      EVAL_POS_CAP: ${{ inputs.pos_end }}
+      EVAL_NEG_CAP: ${{ inputs.neg_end }}
+      HARD_CASE_SKIP_BENCHMARK: "true"
+      HARD_CASE_GENERATE_WORKSPACE: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hard-case-results-*
+          path: shard_artifacts
+
+      - name: Merge hard-case shard results
+        run: |
+          python3 scripts/aggregate_hard_case_results.py \
+            --summary-glob 'shard_artifacts/**/hard_case_summary.json' \
+            --details-glob 'shard_artifacts/**/hard_case_details.json'
+
+      - name: Build combined hard-case workspace
         run: bash .github/scripts/run_hard_case_mining_vm.sh
 
       - name: Publish summary

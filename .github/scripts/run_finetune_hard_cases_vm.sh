@@ -57,17 +57,19 @@ python scripts/promote_reviewed_labels.py \
   --test-ratio "${PROMOTE_TEST_RATIO}"
 
 echo "==> Fine-tune detector"
+pushd "${TRAIN_WORKSPACE}" >/dev/null
 yolo detect train \
   model="${DETECTOR_BASE}" \
-  data="${TRAIN_WORKSPACE}/retail_detector.yaml" \
+  data="retail_detector.yaml" \
   epochs="${TRAIN_EPOCHS}" \
   imgsz="${TRAIN_IMGSZ}" \
   batch="${TRAIN_BATCH}" \
   workers="${TRAIN_WORKERS}" \
   device=cpu \
-  project="${TRAIN_WORKSPACE}/runs" \
+  project="runs" \
   name="${TRAIN_RUN_NAME}" \
   exist_ok=true
+popd >/dev/null
 
 BEST_WEIGHTS_PATH="${TRAIN_WORKSPACE}/runs/detect/${TRAIN_RUN_NAME}/weights/best.pt"
 if [[ ! -f "${BEST_WEIGHTS_PATH}" ]]; then

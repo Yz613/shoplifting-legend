@@ -15,6 +15,7 @@ env/
 
 # Uploads (user-uploaded videos — don't commit)
 backend/uploads/
+backend/cameras.json
 
 # YOLOv8 model weights (auto-downloaded on first run)
 *.pt

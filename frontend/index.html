@@ -495,8 +495,67 @@
             osc.start(); osc.stop(audioCtx.currentTime + 0.3);
         }
 
+        let statsPollTimer = null;
+        let reconnectTimer = null;
+        const INITIAL_RECONNECT_DELAY_MS = 3000;
+        const MAX_RECONNECT_DELAY_MS = 30000;
+        let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+        let alertsSyncInFlight = false;
+        let hasConnectedOnce = false;
+
+        function isWsOpen() {
+            return Boolean(ws && ws.readyState === WebSocket.OPEN);
+        }
+
+        async function fetchStatsFallback() {
+            if (document.hidden || isWsOpen()) return;
+            try {
+                const r = await fetch(window.API_URL + '/api/stats');
+                updateStats(await r.json());
+            } catch { }
+        }
+
+        function startStatsFallbackPolling() {
+            if (document.hidden || isWsOpen() || statsPollTimer !== null) return;
+            statsPollTimer = setInterval(fetchStatsFallback, 2000);
+        }
+
+        function stopStatsFallbackPolling() {
+            if (statsPollTimer !== null) {
+                clearInterval(statsPollTimer);
+                statsPollTimer = null;
+            }
+        }
+
+        async function syncAlerts() {
+            if (alertsSyncInFlight) return;
+            alertsSyncInFlight = true;
+            try {
+                const r = await fetch(window.API_URL + '/api/alerts');
+                const d = await r.json();
+                if (d.alerts && d.alerts.length > 0) {
+                    d.alerts.slice().reverse().forEach(a => {
+                        if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
+                    });
+                }
+            } catch (e) {
+                console.error(e);
+            } finally {
+                alertsSyncInFlight = false;
+            }
+        }
+
         function connectWS() {
-            if (ws) ws.close();
+            if (reconnectTimer !== null) {
+                clearTimeout(reconnectTimer);
+                reconnectTimer = null;
+            }
+            if (ws) {
+                ws.onopen = null;
+                ws.onmessage = null;
+                ws.onclose = null;
+                ws.close();
+            }
 
             let wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
             let wsHost = window.location.host;
@@ -508,15 +567,32 @@
 
             ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
             ws.onopen = () => {
+                const isReconnect = hasConnectedOnce;
+                hasConnectedOnce = true;
+                reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+                stopStatsFallbackPolling();
                 document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
                 document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
                 document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                if (isReconnect) {
+                    syncAlerts();
+                }
             };
             ws.onclose = () => {
                 document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
                 document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(239,68,68,0.8)';
                 document.getElementById('system-status-text').textContent = 'System Status: Disconnecting reconnecting...';
-                setTimeout(connectWS, 3000);
+                startStatsFallbackPolling();
+                if (!document.hidden && reconnectTimer === null) {
+                    const delay = reconnectDelayMs;
+                    reconnectDelayMs = Math.min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS);
+                    reconnectTimer = setTimeout(() => {
+                        reconnectTimer = null;
+                        if (!document.hidden) {
+                            connectWS();
+                        }
+                    }, delay);
+                }
             };
             ws.onmessage = (e) => {
                 const msg = JSON.parse(e.data);
@@ -557,12 +633,6 @@
                 }
                 else updateStats(msg);
             };
-            // Also fetch current state to populate UI on load/reconnect
-            fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-                if (d.alerts) d.alerts.forEach(a => {
-                    if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
-                });
-            }).catch(console.error);
         }
 
         function updateStats(data) {
@@ -574,9 +644,24 @@
             if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
         }
 
-        setInterval(async () => {
-            try { const r = await fetch(window.API_URL + '/api/stats'); updateStats(await r.json()); } catch { }
-        }, 2000);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                stopStatsFallbackPolling();
+                if (reconnectTimer !== null) {
+                    clearTimeout(reconnectTimer);
+                    reconnectTimer = null;
+                }
+                return;
+            }
+
+            if (!isWsOpen()) {
+                fetchStatsFallback();
+                startStatsFallbackPolling();
+                if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+                    connectWS();
+                }
+            }
+        });
 
         // --- ALERTS SIDEBAR LOGIC ---
         function updateAlertCounter() {
@@ -1129,9 +1214,7 @@
 
         // --- INIT ---
         connectWS();
-        fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-            if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
-        }).catch(() => { });
+        syncAlerts();
 
         fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
             if (d.running) startStream(d.source || 'ACTIVE_STREAM');

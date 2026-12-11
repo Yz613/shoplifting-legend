@@ -125,9 +125,17 @@ async def startup():
     MAIN_LOOP = asyncio.get_running_loop()
     print("[Server] Ready — waiting for video source.")
 
-alert_manager.register_callback(
-    lambda a: _schedule_broadcast({"type": "alert", "data": a})
-)
+TYPED_ALERT_EVENT_TYPES = frozenset({"alert", "alert_video_ready", "alerts_cleared"})
+
+def _normalize_alert_ws_message(payload: dict) -> dict:
+    if isinstance(payload, dict) and payload.get("type") in TYPED_ALERT_EVENT_TYPES:
+        return payload
+    return {"type": "alert", "data": payload}
+
+def _handle_alert_callback(payload: dict):
+    _schedule_broadcast(_normalize_alert_ws_message(payload))
+
+alert_manager.register_callback(_handle_alert_callback)
 
 def _schedule_broadcast(msg: dict):
     if MAIN_LOOP and not MAIN_LOOP.is_closed():

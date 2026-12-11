@@ -4,6 +4,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 
 import asyncio
 import os
+import shutil
 import threading
 import time
 from datetime import datetime
@@ -56,6 +57,8 @@ detector:        Optional[Detector]       = None
 detector_thread: Optional[threading.Thread] = None
 current_source_label: str = "WAITING"
 current_custom_zone: Optional[list] = None
+_source_switch_lock: Optional[asyncio.Lock] = None
+_source_switch_lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
 ws_clients: list[WebSocket] = []
 
@@ -157,15 +160,28 @@ def _waiting_jpeg(text="Upload a video to begin", sub="") -> bytes:
     return bytes(buf)
 
 # ── Detector lifecycle ────────────────────────────────────────────────────────
-def _run_detector(source, use_demo: bool):
+def _run_detector(source, use_demo: bool, active_detector: Optional[Detector] = None):
+    det = active_detector or detector
     try:
-        for _ in detector.process_source(source):
-            if not detector._running:
+        for _ in det.process_source(source):
+            if not det._running:
                 break
     except Exception as e:
         import traceback
         traceback.print_exc()
         print(f"[Detector thread] {e}")
+
+
+def _can_reuse_detector(existing: Optional[Detector], *, use_demo: bool, runtime) -> bool:
+    if existing is None:
+        return False
+    if bool(getattr(existing, "use_demo_mode", None)) != bool(use_demo):
+        return False
+    existing_cfg = getattr(existing, "runtime_config", None)
+    if not isinstance(existing_cfg, dict):
+        return False
+    target_cfg = runtime.as_dict()
+    return all(existing_cfg.get(k) == v for k, v in target_cfg.items())
 
 
 def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id: str) -> Detector:
@@ -205,14 +221,29 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
         base = Path(filename).stem if filename else "recording"
         rec_path = str(RECORDINGS_DIR / f"{base}_{ts}.mp4")
 
-    detector = _build_detector(
-        use_demo=use_demo,
-        recording_path=rec_path,
-        camera_id=f"CAM-{int(time.time()) % 1000:03d}",
-    )
+    runtime = load_runtime_config()
+    camera_id = f"CAM-{int(time.time()) % 1000:03d}"
+
+    if _can_reuse_detector(detector, use_demo=use_demo, runtime=runtime) and not (
+        detector_thread and detector_thread.is_alive()
+    ):
+        detector.reset_for_new_source(alert_manager=alert_manager, camera_id=camera_id)
+        detector.recording_path = rec_path
+        detector.set_custom_zone(current_custom_zone)
+    else:
+        detector = _build_detector(
+            use_demo=use_demo,
+            recording_path=rec_path,
+            camera_id=camera_id,
+        )
 
     src = source if source is not None else 0
-    detector_thread = threading.Thread(target=_run_detector, args=(src, use_demo), daemon=True)
+    active_detector = detector
+    detector_thread = threading.Thread(
+        target=_run_detector,
+        args=(src, use_demo, active_detector),
+        daemon=True,
+    )
     detector_thread.start()
     print(f"[Server] Detector started — demo={use_demo}  source={src}  rec={rec_path}")
 
@@ -258,23 +289,25 @@ async def video_feed(request: Request):
 # ── Alerts + Stats ────────────────────────────────────────────────────────────
 @app.get("/api/alerts")
 async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
-    return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
+    alerts = await asyncio.to_thread(alert_manager.get_recent, limit)
+    return JSONResponse({"alerts": alerts, "total": alert_manager.total_count})
 
 @app.get("/api/alerts/history")
 async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
     # Canonical history endpoint: includes both active + archived alerts.
-    return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
+    alerts = await asyncio.to_thread(alert_manager.get_history, limit)
+    return JSONResponse({"alerts": alerts, "total": alert_manager.total_count})
 
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):
-    count = alert_manager.archive_all()
+    count = await asyncio.to_thread(alert_manager.archive_all)
     # Also broadcast an event so all connected clients clear their screen instantly
     _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": count})
 
 @app.post("/api/alerts/{alert_id}/archive")
 async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
-    success = alert_manager.archive_alert(alert_id)
+    success = await asyncio.to_thread(alert_manager.archive_alert, alert_id)
     if success:
         # Broadcast sync refresh to all watchers
         _schedule_broadcast({"type": "alerts_cleared"})
@@ -300,39 +333,53 @@ async def get_detector_config(user: dict = Depends(require_auth)):
     return JSONResponse(config)
 
 # ── Source switching ───────────────────────────────────────────────────────────
+def _save_upload_file(src_file, save_path: Path) -> None:
+    with open(save_path, "wb") as buffer:
+        shutil.copyfileobj(src_file, buffer)
+
+
+def _get_source_switch_lock() -> asyncio.Lock:
+    global _source_switch_lock, _source_switch_lock_loop
+    loop = asyncio.get_running_loop()
+    if _source_switch_lock is None or _source_switch_lock_loop is not loop:
+        _source_switch_lock = asyncio.Lock()
+        _source_switch_lock_loop = loop
+    return _source_switch_lock
+
+
+async def _switch_source(label: str, *, source=None, use_demo: bool = False, filename: str = ""):
+    global current_source_label
+    async with _get_source_switch_lock():
+        current_source_label = label
+        await asyncio.to_thread(start_detector, source=source, use_demo=use_demo, filename=filename)
+
+
 @app.post("/api/source/webcam")
 async def use_webcam(user: dict = Depends(require_auth)):
-    global current_source_label
-    current_source_label = "WEBCAM"
-    start_detector(source=0, use_demo=False, filename="webcam")
+    await _switch_source("WEBCAM", source=0, use_demo=False, filename="webcam")
     return {"status": "ok"}
 
 @app.post("/api/source/demo")
 async def use_demo(user: dict = Depends(require_auth)):
-    global current_source_label
-    current_source_label = "DEMO"
-    start_detector(use_demo=True)
+    await _switch_source("DEMO", use_demo=True)
     return {"status": "ok"}
 
 @app.post("/api/upload")
 async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth)):
-    global current_source_label
-    import shutil
     try:
         # Sanitize filename
-        safe_name = "".join(c for c in file.filename if c.isalnum() or c in "._- ")
-        if not safe_name: safe_name = "upload.mp4"
-        
+        safe_name = "".join(c for c in (file.filename or "") if c.isalnum() or c in "._- ")
+        if not safe_name:
+            safe_name = "upload.mp4"
+
         save_path = UPLOADS_DIR / safe_name
-        
-        # Stream the upload instead of `await file.read()` which causes OOM on small instances
-        with open(save_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
-        current_source_label = safe_name
-        start_detector(source=str(save_path), use_demo=False, filename=safe_name)
+
+        # Stream the upload off the event loop instead of `await file.read()` which causes OOM on small instances
+        await asyncio.to_thread(_save_upload_file, file.file, save_path)
+
+        await _switch_source(safe_name, source=str(save_path), use_demo=False, filename=safe_name)
         return {"status": "ok", "filename": safe_name}
-        
+
     except Exception as e:
         import traceback
         traceback.print_exc()

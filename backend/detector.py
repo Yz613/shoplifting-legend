@@ -102,6 +102,9 @@ class Detector:
         detector_imgsz: int = 480,
         pose_imgsz: int = 480,
         benchmark_mode: bool = False,
+        scoring_mode: str = "kinematic",
+        kinematic_threshold: float = 0.50,
+        kinematic_score_every_frames: int = 30,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -128,6 +131,21 @@ class Detector:
             "DETECTOR_POCKET_EXTRA_CONFIRM_FRAMES",
             POCKET_EXTRA_CONFIRM_FRAMES,
         )
+        # Live scoring mode: "kinematic" (default) scores a rolling 32-frame
+        # window with the trained ensemble; "heuristic" uses the pickup-chain
+        # FSM in _evaluate_suspicious. Env fallback for direct construction.
+        self.scoring_mode = (scoring_mode or os.environ.get("DETECTOR_SCORING_MODE") or "kinematic").strip().lower()
+        if self.scoring_mode not in {"kinematic", "heuristic"}:
+            print(f"[Detector] Unknown DETECTOR_SCORING_MODE={self.scoring_mode!r} — falling back to 'kinematic'.")
+            self.scoring_mode = "kinematic"
+        try:
+            self.kinematic_threshold = max(0.0, min(1.0, float(kinematic_threshold)))
+        except (TypeError, ValueError):
+            self.kinematic_threshold = _env_float("KINEMATIC_THRESHOLD", 0.50)
+        try:
+            self.kinematic_score_every_frames = max(1, int(kinematic_score_every_frames))
+        except (TypeError, ValueError):
+            self.kinematic_score_every_frames = max(1, _env_int("KINEMATIC_SCORE_EVERY_FRAMES", 30))
         self.detector_weights = self._normalize_weights_reference(detector_weights or model_size)
         self.pose_weights = self._normalize_weights_reference(
             pose_weights or self._default_pose_weights(self.detector_weights)
@@ -141,6 +159,9 @@ class Detector:
             "pose_imgsz": self.pose_imgsz,
             "confidence": self.confidence,
             "benchmark_mode": self.benchmark_mode,
+            "scoring_mode": self.scoring_mode,
+            "kinematic_threshold": self.kinematic_threshold,
+            "kinematic_score_every_frames": self.kinematic_score_every_frames,
             "reach_empty_frames": self.reach_empty_frames,
             "hold_confirm_frames": self.hold_confirm_frames,
             "return_confirm_frames": self.return_confirm_frames,
@@ -172,6 +193,17 @@ class Detector:
         # Rolling Buffer for alert clips (pre-alert frames)
         self._frame_buffer: deque = deque(maxlen=30)
         self._pending_clips: list[dict] = []
+
+        # Kinematic live scoring: rolling window of raw frames, sampled every
+        # 3rd frame (32 frames ≈ 3.8s at 25fps). Scored in a background thread
+        # every kinematic_score_every_frames frames, only when full.
+        self._kinematic_frames: deque = deque(maxlen=32)
+        self._kinematic_last_probability: Optional[float] = None
+        self._kinematic_last_scores: Optional[dict] = None
+        self._kinematic_scoring: bool = False
+        self._kinematic_lock = threading.Lock()
+        self._kinematic_classifier = None
+        self._last_active_person_id: Optional[int] = None
 
         # Stats
         self.frame_count    = 0
@@ -223,6 +255,45 @@ class Detector:
                 self.use_demo_mode = True
             else:
                 print("[Detector] DEMO mode.")
+
+        # Load the kinematic ensemble lazily, only in kinematic mode and not
+        # in demo mode. On any failure (missing weights, bad checkpoint),
+        # warn and fall back to the heuristic FSM for this Detector instance.
+        if self.scoring_mode == "kinematic" and not self.use_demo_mode:
+            self._load_kinematic_classifier()
+
+    def _load_kinematic_classifier(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        nn_path = repo_root / "models" / "kinematic_sequence_nn.pt"
+        tree_path = repo_root / "models" / "kinematic_multiwindow_trees.joblib"
+        if not nn_path.exists() or not tree_path.exists():
+            print(
+                "[Detector] Kinematic weights missing "
+                f"({nn_path.name} / {tree_path.name}) — "
+                "falling back to heuristic scoring."
+            )
+            self.scoring_mode = "heuristic"
+            return
+        try:
+            try:
+                from .kinematic_classifier import KinematicShopliftingClassifier
+            except ImportError:
+                from kinematic_classifier import KinematicShopliftingClassifier
+            self._kinematic_classifier = KinematicShopliftingClassifier(
+                nn_checkpoint_path=str(nn_path),
+                tree_checkpoint_path=str(tree_path),
+                pose_weights=self.pose_weights,
+                nn_weight=0.50,
+            )
+            print(
+                "[Detector] Kinematic ensemble ready "
+                f"(threshold={self.kinematic_threshold:.2f}, "
+                f"score_every={self.kinematic_score_every_frames} frames)."
+            )
+        except Exception as e:
+            print(f"[Detector] WARNING: kinematic ensemble failed to load ({e}) — falling back to heuristic scoring.")
+            self._kinematic_classifier = None
+            self.scoring_mode = "heuristic"
 
     @staticmethod
     def _normalize_weights_reference(reference: str) -> str:
@@ -286,10 +357,12 @@ class Detector:
             print(f"[Detector] Recording → {self.recording_path} ({w}×{h} @ {fps_src:.1f}fps)")
 
         self._running = True
+        exhausted = False
         try:
             while self._running:
                 ret, frame = cap.read()
                 if not ret:
+                    exhausted = True
                     break
 
                 annotated = self._process_frame(frame)
@@ -300,6 +373,11 @@ class Detector:
                 with self._lock:
                     self._annotated_frame = annotated
                 yield annotated
+            # Video file exhausted (not stopped early): one final synchronous
+            # kinematic score on the buffered window, so the tail of an
+            # uploaded video is not missed.
+            if exhausted:
+                self._final_kinematic_score()
         finally:
             cap.release()
             if self._video_writer:
@@ -334,6 +412,11 @@ class Detector:
         self._person_bag_binding.clear()
         self._frame_buffer.clear()
         self._pending_clips.clear()
+        self._kinematic_frames.clear()
+        self._kinematic_last_probability = None
+        self._kinematic_last_scores = None
+        self._kinematic_scoring = False
+        self._last_active_person_id = None
         self._fps_times.clear()
         self._demo_alerts_sent.clear()
         self.frame_count = 0
@@ -385,6 +468,13 @@ class Detector:
         else:
             self._run_yolo_detections(frame, annotated)
 
+        # Kinematic live scoring: sample every 3rd raw frame into the rolling
+        # 32-frame window, and score in a background thread when due.
+        if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
+            if self.frame_count % 3 == 0:
+                self._kinematic_frames.append(frame.copy())
+            self._maybe_trigger_kinematic_score(annotated)
+
         self._fps_times.append(time.time() - t0)
         if len(self._fps_times) == self._fps_times.maxlen:
             self.fps_display = round(
@@ -422,6 +512,104 @@ class Detector:
                 except ValueError:
                     pass
                 threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
+
+    # ── Kinematic live scoring ────────────────────────────────────────────────
+
+    def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
+        """Start a background kinematic score when the window is full and due.
+
+        Scoring runs in a thread so the ~1s pose+ensemble pass never blocks
+        the per-frame YOLO loop. Only one score runs at a time; if a score is
+        already running, this frame's trigger is skipped.
+        """
+        if self._kinematic_classifier is None:
+            return
+        if len(self._kinematic_frames) < 32:
+            return
+        if self.frame_count % self.kinematic_score_every_frames != 0:
+            return
+        with self._kinematic_lock:
+            if self._kinematic_scoring:
+                return
+            self._kinematic_scoring = True
+        frames = list(self._kinematic_frames)
+        snap = annotated.copy()
+        person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
+        threading.Thread(
+            target=self._run_kinematic_score,
+            args=(frames, snap, person_id),
+            daemon=True,
+        ).start()
+
+    def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
+        try:
+            self._score_kinematic_once(frames, snap, person_id)
+        except Exception as e:
+            print(f"[Detector] Kinematic scoring failed: {e}")
+        finally:
+            with self._kinematic_lock:
+                self._kinematic_scoring = False
+
+    def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
+        """Score one 32-frame window; fire one alert if it clears threshold.
+
+        Attribution compromise: the ensemble scores the whole window, not a
+        single person, so the alert is attributed to the most recently active
+        tracked person (or 0 if none was seen). AlertManager's 60s per-person
+        cooldown still applies.
+        """
+        if self._kinematic_classifier is None:
+            return
+        scores = self._kinematic_classifier.predict_frames(
+            frames, threshold=self.kinematic_threshold
+        )
+        with self._kinematic_lock:
+            self._kinematic_last_probability = float(scores["probability"])
+            self._kinematic_last_scores = scores
+        if not scores["is_shoplifting"]:
+            return
+        alert = self.alert_manager.try_add_alert(
+            person_id=person_id,
+            confidence=float(scores["probability"]),
+            camera_id=self.camera_id,
+            description=(
+                f"Kinematic ensemble: shoplifting p={scores['probability']:.2f} "
+                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
+            ),
+            frame=snap,
+        )
+        if alert and not self.benchmark_mode:
+            self._pending_clips.append({
+                "alert_id": alert.id,
+                "frames_collected": list(self._frame_buffer),
+                "frames_needed": 15,
+                "fps": max(self.fps_display, 5.0),
+                "w": snap.shape[1],
+                "h": snap.shape[0],
+            })
+
+    def _final_kinematic_score(self):
+        """Synchronous final score on the buffered window at end of a video.
+
+        Called by process_source only when the source was exhausted (not when
+        stopped early), so uploaded videos get their tail scored.
+        """
+        if self.scoring_mode != "kinematic" or self._kinematic_classifier is None:
+            return
+        if len(self._kinematic_frames) < 32:
+            return
+        with self._kinematic_lock:
+            if self._kinematic_scoring:
+                return
+        frames = list(self._kinematic_frames)
+        snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
+        if snap is None:
+            return
+        person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
+        try:
+            self._score_kinematic_once(frames, snap, person_id)
+        except Exception as e:
+            print(f"[Detector] Final kinematic scoring failed: {e}")
 
     def _save_clip(self, clip: dict):
         alert_id = clip["alert_id"]
@@ -527,6 +715,12 @@ class Detector:
 
         self.active_persons = len(persons)
 
+        # Most recent active tracked person, for kinematic alert attribution
+        # (the ensemble scores the whole window, not a single person).
+        for _tid, *_rest in persons:
+            if _tid is not None:
+                self._last_active_person_id = _tid
+
         active_tids = {p[0] for p in persons if p[0] is not None}
         self._cleanup_track_state(active_tids)
 
@@ -600,6 +794,10 @@ class Detector:
         2) Hand returns holding something
         3) Hand goes to pocket or bag and item disappears (or remains concealed long enough)
         """
+        # In kinematic mode the ensemble is the scorer: the heuristic FSM must
+        # not fire alerts. Return early so its state is not advanced either.
+        if getattr(self, "scoring_mode", "heuristic") == "kinematic":
+            return False
         if tid is None or not wrists:
             return False
 
@@ -1009,3 +1207,12 @@ class Detector:
         )
         cv2.putText(frame, self.camera_id, (W-88, 24),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, (175, 175, 175), 1)
+        # Live scoring mode + last kinematic probability (if any).
+        if getattr(self, "scoring_mode", None) == "kinematic":
+            prob = getattr(self, "_kinematic_last_probability", None)
+            prob_txt = f"{prob:.2f}" if prob is not None else "--"
+            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}"
+        else:
+            scoring_txt = f"Scoring: {getattr(self, 'scoring_mode', 'heuristic')}"
+        cv2.putText(frame, scoring_txt, (8, 56),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)

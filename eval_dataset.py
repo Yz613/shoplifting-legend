@@ -68,6 +68,9 @@ def run_evaluation():
         detector = None
         print(f"Evaluation mode: kinematic ensemble (threshold={kinematic_thr:.2f})")
     else:
+        # Explicitly heuristic: Detector's default scoring_mode is now
+        # "kinematic", which would load the ensemble and suppress the FSM
+        # this branch is measuring.
         detector = Detector(
             alert_manager=AlertManager(side_effects_enabled=not runtime.benchmark_mode),
             camera_id="EVAL",
@@ -80,6 +83,7 @@ def run_evaluation():
             detector_imgsz=runtime.detector_imgsz,
             pose_imgsz=runtime.pose_imgsz,
             benchmark_mode=runtime.benchmark_mode,
+            scoring_mode="heuristic",
         )
         print(f"Evaluation runtime: {runtime.summary_line()}")
 

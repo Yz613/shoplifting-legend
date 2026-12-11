@@ -43,6 +43,11 @@ Optional integrations:
   - `BENCHMARK_MODE`
   - `DETECTOR_SCORING_MODE` (`kinematic` default / `heuristic` fallback) — live scorer; see below
   - `KINEMATIC_THRESHOLD` (default `0.50`) and `KINEMATIC_SCORE_EVERY_FRAMES` (default `30`)
+- Privacy governance & egress controls (see [Retail Privacy Governance Policy](docs/PRIVACY_GOVERNANCE.md)):
+  - `ALLOWED_REMOTE_API_HOSTS` (default `localhost:8000,127.0.0.1:8000`) — server-managed allowlist for remote GPU endpoints
+  - `ALLOW_DEV_TUNNEL_HOSTS` (default `false`) — enable `*.loca.lt` in CSP and egress policy only during local development
+  - `EGRESS_APPROVAL_CONTACT` — contact displayed when a remote host is rejected
+  - `AUDIT_DB_PATH` (default `backend/audit_logs.db`) — SQLite store for media access audit logs
 
 ## Live Scoring (Kinematic Ensemble)
 The live pipeline scores with the trained Temporal Pose Sequence + Multi-Window

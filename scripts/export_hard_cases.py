@@ -8,6 +8,11 @@ from pathlib import Path
 
 import cv2
 
+try:
+    from scripts.face_redaction import redact_faces
+except ImportError:
+    from face_redaction import redact_faces
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -31,10 +36,22 @@ def parse_args() -> argparse.Namespace:
         default=24,
         help="Maximum frames to export per video.",
     )
+    parser.add_argument(
+        "--no-redact",
+        action="store_true",
+        help="Disable default face blurring (not recommended for retail shopper footage).",
+    )
     return parser.parse_args()
 
 
-def export_frames(video_path: Path, destination: Path, stride_seconds: float, max_frames: int) -> list[dict]:
+def export_frames(
+    video_path: Path,
+    destination: Path,
+    stride_seconds: float,
+    max_frames: int,
+    *,
+    redact: bool = True,
+) -> list[dict]:
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         print(f"[skip] cannot open {video_path}")
@@ -53,13 +70,19 @@ def export_frames(video_path: Path, destination: Path, stride_seconds: float, ma
             break
         if frame_idx % stride_frames == 0:
             frame_path = destination / f"frame_{frame_idx:06d}.jpg"
-            cv2.imwrite(str(frame_path), frame)
+            faces_blurred = 0
+            out_frame = frame
+            if redact:
+                out_frame, faces_blurred = redact_faces(frame)
+            cv2.imwrite(str(frame_path), out_frame)
             rows.append(
                 {
                     "video_path": str(video_path),
                     "frame_path": str(frame_path),
                     "frame_index": frame_idx,
                     "timestamp_s": f"{frame_idx / fps:.2f}",
+                    "redacted": "true" if redact else "false",
+                    "faces_blurred": faces_blurred,
                 }
             )
             emitted += 1
@@ -75,6 +98,7 @@ def main() -> None:
     payload = json.loads(Path(args.details_json).read_text())
     video_rows = payload.get("videos", [])
 
+    redact_enabled = not args.no_redact
     hard_rows = [row for row in video_rows if row.get("outcome") in {"FN", "FP"}]
     manifest_rows = []
     for row in hard_rows:
@@ -85,6 +109,7 @@ def main() -> None:
             destination=case_dir,
             stride_seconds=args.every_seconds,
             max_frames=args.max_frames_per_video,
+            redact=redact_enabled,
         )
         for frame_row in exported:
             manifest_rows.append(
@@ -107,13 +132,15 @@ def main() -> None:
                 "timestamp_s",
                 "actual_label",
                 "outcome",
+                "redacted",
+                "faces_blurred",
             ],
         )
         writer.writeheader()
         writer.writerows(manifest_rows)
 
     print(f"Hard-case videos: {len(hard_rows)}")
-    print(f"Exported frames: {len(manifest_rows)}")
+    print(f"Exported frames: {len(manifest_rows)} (redacted={redact_enabled})")
     print(f"Manifest: {manifest_path}")
 
 

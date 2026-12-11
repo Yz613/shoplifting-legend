@@ -48,30 +48,49 @@ def run_evaluation():
     TN = 0
     details = []
 
+    eval_mode = os.environ.get("EVAL_MODE", "heuristic").strip().lower()
     eval_env = dict(os.environ)
     eval_env.setdefault("DETECTOR_MODEL", eval_env.get("EVAL_MODEL", "yolo11n"))
     eval_env.setdefault("DETECTOR_CONFIDENCE", eval_env.get("EVAL_CONFIDENCE", "0.35"))
     eval_env.setdefault("BENCHMARK_MODE", "true")
     runtime = load_runtime_config(env=eval_env)
 
-    detector = Detector(
-        alert_manager=AlertManager(side_effects_enabled=not runtime.benchmark_mode),
-        camera_id="EVAL",
-        model_size=runtime.requested_model,
-        confidence=runtime.confidence,
-        use_demo_mode=False,
-        detector_weights=runtime.detector_weights,
-        pose_weights=runtime.pose_weights,
-        tracker_config=runtime.tracker_config,
-        detector_imgsz=runtime.detector_imgsz,
-        pose_imgsz=runtime.pose_imgsz,
-        benchmark_mode=runtime.benchmark_mode,
-    )
-    print(f"Evaluation runtime: {runtime.summary_line()}")
+    kinematic_clf = None
+    kinematic_thr = float(os.environ.get("KINEMATIC_THRESHOLD", "0.50"))
+    if eval_mode == "kinematic":
+        from backend.kinematic_classifier import KinematicShopliftingClassifier
+        kinematic_clf = KinematicShopliftingClassifier(
+            nn_checkpoint_path=os.environ.get("KINEMATIC_NN_CKPT", "models/kinematic_sequence_nn.pt"),
+            tree_checkpoint_path=os.environ.get("KINEMATIC_TREE_CKPT", "models/kinematic_multiwindow_trees.joblib"),
+            pose_weights=os.environ.get("KINEMATIC_POSE_WEIGHTS", "yolo11n-pose.pt"),
+            nn_weight=float(os.environ.get("KINEMATIC_NN_WEIGHT", "0.50")),
+        )
+        detector = None
+        print(f"Evaluation mode: kinematic ensemble (threshold={kinematic_thr:.2f})")
+    else:
+        detector = Detector(
+            alert_manager=AlertManager(side_effects_enabled=not runtime.benchmark_mode),
+            camera_id="EVAL",
+            model_size=runtime.requested_model,
+            confidence=runtime.confidence,
+            use_demo_mode=False,
+            detector_weights=runtime.detector_weights,
+            pose_weights=runtime.pose_weights,
+            tracker_config=runtime.tracker_config,
+            detector_imgsz=runtime.detector_imgsz,
+            pose_imgsz=runtime.pose_imgsz,
+            benchmark_mode=runtime.benchmark_mode,
+        )
+        print(f"Evaluation runtime: {runtime.summary_line()}")
+
+    def _predict(vid: str) -> bool:
+        if kinematic_clf is not None:
+            return bool(kinematic_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
+        return evaluate_video(vid, detector=detector)
 
     print(f"Evaluating {len(shoplifting_vids)} shoplifting videos...")
     for i, vid in enumerate(shoplifting_vids):
-        result = evaluate_video(vid, detector=detector)
+        result = _predict(vid)
         if result:
             TP += 1
             print(f"  [+] {vid} -> ALERT (TP)")
@@ -97,7 +116,7 @@ def run_evaluation():
 
     print(f"\nEvaluating {len(normal_vids)} normal videos...")
     for i, vid in enumerate(normal_vids):
-        result = evaluate_video(vid, detector=detector)
+        result = _predict(vid)
         if result:
             FP += 1
             print(f"  [+] {vid} -> ALERT (FP)")
@@ -144,6 +163,7 @@ def run_evaluation():
     output_path = os.environ.get("EVAL_OUTPUT_JSON", "").strip()
     if output_path:
         payload = {
+            "eval_mode": eval_mode,
             "model": runtime.requested_model,
             "detector_weights": runtime.detector_weights,
             "pose_weights": runtime.pose_weights,
@@ -176,6 +196,7 @@ def run_evaluation():
 if __name__ == "__main__":
     print(
         "Evaluation config: "
+        f"mode={os.environ.get('EVAL_MODE', 'heuristic')} "
         f"model={os.environ.get('EVAL_MODEL', os.environ.get('DETECTOR_MODEL', 'yolo11n'))} "
         f"confidence={os.environ.get('EVAL_CONFIDENCE', os.environ.get('DETECTOR_CONFIDENCE', '0.35'))}"
     )

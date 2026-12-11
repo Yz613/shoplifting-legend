@@ -6,6 +6,7 @@ services:
       - "8000:8000"
     environment:
       DEMO_MODE: "true"
+      SECRET_KEY: "${SECRET_KEY:?SECRET_KEY must be set}"
     restart: unless-stopped
     # To use GPU: uncomment below (requires nvidia-docker2)
     # deploy:

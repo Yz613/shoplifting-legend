@@ -21,6 +21,17 @@ if ! python3 -c "import fastapi" 2>/dev/null; then
   pip3 install -r "$BACKEND_DIR/requirements.txt"
 fi
 
+# Require a strong SECRET_KEY before launching app.py
+SECRET_KEY_TRIMMED="${SECRET_KEY:-}"
+SECRET_KEY_TRIMMED="${SECRET_KEY_TRIMMED#"${SECRET_KEY_TRIMMED%%[![:space:]]*}"}"
+SECRET_KEY_TRIMMED="${SECRET_KEY_TRIMMED%"${SECRET_KEY_TRIMMED##*[![:space:]]}"}"
+if [ -z "$SECRET_KEY_TRIMMED" ] || [ "${#SECRET_KEY_TRIMMED}" -lt 32 ]; then
+  echo "❌ SECRET_KEY must be set to a strong secret (at least 32 characters)."
+  echo "   Generate one with:"
+  echo "     export SECRET_KEY=\"\$(python3 -c 'import secrets; print(secrets.token_hex(32))')\""
+  exit 1
+fi
+
 echo "🚀 Starting server in DEMO mode..."
 echo "📺 Open http://localhost:8000 in your browser"
 echo ""

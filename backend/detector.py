@@ -194,13 +194,19 @@ class Detector:
         self._frame_buffer: deque = deque(maxlen=30)
         self._pending_clips: list[dict] = []
 
-        # Kinematic live scoring: rolling window of raw frames, sampled every
-        # 3rd frame (32 frames ≈ 3.8s at 25fps). Scored in a background thread
-        # every kinematic_score_every_frames frames, only when full.
-        self._kinematic_frames: deque = deque(maxlen=32)
+        # Kinematic live scoring: rolling per-frame buffer of precomputed pose
+        # observations (boxes, keypoints_xy, keypoints_conf, gray) captured from
+        # the accelerated pose model. Starts scoring once 32 frames are buffered,
+        # then every kinematic_score_every_frames frames, coalescing busy triggers.
+        self._kinematic_pose_obs: deque = deque(maxlen=96)
         self._kinematic_last_probability: Optional[float] = None
         self._kinematic_last_scores: Optional[dict] = None
         self._kinematic_scoring: bool = False
+        self._kinematic_rescore_pending: bool = False
+        self._kinematic_pending_snap: Optional[np.ndarray] = None
+        self._kinematic_pending_person_id: Optional[int] = None
+        self._kinematic_worker_thread: Optional[threading.Thread] = None
+        self._kinematic_last_triggered_frame: Optional[int] = None
         self._kinematic_lock = threading.Lock()
         self._kinematic_classifier = None
         self._last_active_person_id: Optional[int] = None
@@ -282,7 +288,7 @@ class Detector:
             self._kinematic_classifier = KinematicShopliftingClassifier(
                 nn_checkpoint_path=str(nn_path),
                 tree_checkpoint_path=str(tree_path),
-                pose_weights=self.pose_weights,
+                pose_weights=None,
                 nn_weight=0.50,
             )
             print(
@@ -412,10 +418,23 @@ class Detector:
         self._person_bag_binding.clear()
         self._frame_buffer.clear()
         self._pending_clips.clear()
-        self._kinematic_frames.clear()
-        self._kinematic_last_probability = None
-        self._kinematic_last_scores = None
-        self._kinematic_scoring = False
+        with self._kinematic_lock:
+            self._kinematic_rescore_pending = False
+            self._kinematic_pending_snap = None
+            self._kinematic_pending_person_id = None
+            worker = self._kinematic_worker_thread
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join()
+        with self._kinematic_lock:
+            self._kinematic_pose_obs.clear()
+            self._kinematic_last_probability = None
+            self._kinematic_last_scores = None
+            self._kinematic_scoring = False
+            self._kinematic_rescore_pending = False
+            self._kinematic_pending_snap = None
+            self._kinematic_pending_person_id = None
+            self._kinematic_worker_thread = None
+            self._kinematic_last_triggered_frame = None
         self._last_active_person_id = None
         self._fps_times.clear()
         self._demo_alerts_sent.clear()
@@ -468,11 +487,9 @@ class Detector:
         else:
             self._run_yolo_detections(frame, annotated)
 
-        # Kinematic live scoring: sample every 3rd raw frame into the rolling
-        # 32-frame window, and score in a background thread when due.
+        # Kinematic live scoring: trigger background scoring on precomputed
+        # pose observations collected during _run_yolo_detections.
         if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
-            if self.frame_count % 3 == 0:
-                self._kinematic_frames.append(frame.copy())
             self._maybe_trigger_kinematic_score(annotated)
 
         self._fps_times.append(time.time() - t0)
@@ -515,43 +532,102 @@ class Detector:
 
     # ── Kinematic live scoring ────────────────────────────────────────────────
 
-    def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
-        """Start a background kinematic score when the window is full and due.
+    def _record_kinematic_pose_observation(self, results_pose, frame: np.ndarray):
+        """Extract lightweight pose arrays and grayscale frame for kinematic scoring."""
+        res_pose = results_pose[0] if results_pose else None
+        if res_pose is not None and res_pose.boxes is not None and len(res_pose.boxes) > 0:
+            obs_boxes = res_pose.boxes.xyxy.cpu().numpy().astype(np.float32, copy=True)
+        else:
+            obs_boxes = np.zeros((0, 4), dtype=np.float32)
 
-        Scoring runs in a thread so the ~1s pose+ensemble pass never blocks
-        the per-frame YOLO loop. Only one score runs at a time; if a score is
-        already running, this frame's trigger is skipped.
+        if (
+            res_pose is not None
+            and res_pose.keypoints is not None
+            and res_pose.keypoints.xy is not None
+            and len(res_pose.keypoints.xy) > 0
+            and res_pose.keypoints.xy.shape[-2] == 17
+        ):
+            obs_kpts_xy = res_pose.keypoints.xy.cpu().numpy().astype(np.float32, copy=True)
+        else:
+            obs_kpts_xy = np.zeros((0, 17, 2), dtype=np.float32)
+
+        if (
+            len(obs_kpts_xy) > 0
+            and res_pose is not None
+            and res_pose.keypoints is not None
+            and res_pose.keypoints.conf is not None
+            and len(res_pose.keypoints.conf) == len(obs_kpts_xy)
+        ):
+            obs_kpts_cf = res_pose.keypoints.conf.cpu().numpy().astype(np.float32, copy=True)
+        else:
+            obs_kpts_cf = np.ones((len(obs_kpts_xy), 17), dtype=np.float32)
+
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        with self._kinematic_lock:
+            self._kinematic_pose_obs.append((obs_boxes, obs_kpts_xy, obs_kpts_cf, gray))
+
+    def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
+        """Start or coalesce a background kinematic score when due.
+
+        Starts scoring as soon as 32 pose observations are buffered, then every
+        ``kinematic_score_every_frames`` frames. If a worker is already running,
+        coalesces the trigger via ``_kinematic_rescore_pending`` so one follow-up
+        pass runs on the newest buffer before the worker exits.
         """
         if self._kinematic_classifier is None:
             return
-        if len(self._kinematic_frames) < 32:
-            return
-        if self.frame_count % self.kinematic_score_every_frames != 0:
-            return
         with self._kinematic_lock:
+            if len(self._kinematic_pose_obs) < 32:
+                return
+            if (
+                self._kinematic_last_triggered_frame is not None
+                and (self.frame_count - self._kinematic_last_triggered_frame)
+                < self.kinematic_score_every_frames
+            ):
+                return
+            self._kinematic_last_triggered_frame = self.frame_count
+            person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
             if self._kinematic_scoring:
+                self._kinematic_rescore_pending = True
+                self._kinematic_pending_snap = annotated.copy()
+                self._kinematic_pending_person_id = person_id
                 return
             self._kinematic_scoring = True
-        frames = list(self._kinematic_frames)
-        snap = annotated.copy()
-        person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
-        threading.Thread(
-            target=self._run_kinematic_score,
-            args=(frames, snap, person_id),
-            daemon=True,
-        ).start()
+            observations = list(self._kinematic_pose_obs)
+            snap = annotated.copy()
+            worker = threading.Thread(
+                target=self._run_kinematic_score,
+                args=(observations, snap, person_id),
+                daemon=True,
+            )
+            self._kinematic_worker_thread = worker
+            worker.start()
 
-    def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
-        try:
-            self._score_kinematic_once(frames, snap, person_id)
-        except Exception as e:
-            print(f"[Detector] Kinematic scoring failed: {e}")
-        finally:
+    def _run_kinematic_score(self, observations: list, snap: np.ndarray, person_id: int):
+        current_obs = observations
+        current_snap = snap
+        current_person_id = person_id
+        while True:
+            try:
+                self._score_kinematic_once(current_obs, current_snap, current_person_id)
+            except Exception as e:
+                print(f"[Detector] Kinematic scoring failed: {e}")
             with self._kinematic_lock:
-                self._kinematic_scoring = False
+                if not self._kinematic_rescore_pending:
+                    self._kinematic_scoring = False
+                    self._kinematic_worker_thread = None
+                    return
+                self._kinematic_rescore_pending = False
+                current_obs = list(self._kinematic_pose_obs)
+                if self._kinematic_pending_snap is not None:
+                    current_snap = self._kinematic_pending_snap
+                if self._kinematic_pending_person_id is not None:
+                    current_person_id = self._kinematic_pending_person_id
+                self._kinematic_pending_snap = None
+                self._kinematic_pending_person_id = None
 
-    def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
-        """Score one 32-frame window; fire one alert if it clears threshold.
+    def _score_kinematic_once(self, observations: list, snap: np.ndarray, person_id: int):
+        """Score one rolling window of pose observations; fire one alert if it clears threshold.
 
         Attribution compromise: the ensemble scores the whole window, not a
         single person, so the alert is attributed to the most recently active
@@ -560,8 +636,8 @@ class Detector:
         """
         if self._kinematic_classifier is None:
             return
-        scores = self._kinematic_classifier.predict_frames(
-            frames, threshold=self.kinematic_threshold
+        scores = self._kinematic_classifier.predict_pose_observations(
+            observations, threshold=self.kinematic_threshold
         )
         with self._kinematic_lock:
             self._kinematic_last_probability = float(scores["probability"])
@@ -592,22 +668,25 @@ class Detector:
         """Synchronous final score on the buffered window at end of a video.
 
         Called by process_source only when the source was exhausted (not when
-        stopped early), so uploaded videos get their tail scored.
+        stopped early), so uploaded videos get their tail scored. Joins any
+        in-flight background worker first so the tail is never skipped.
         """
         if self.scoring_mode != "kinematic" or self._kinematic_classifier is None:
             return
-        if len(self._kinematic_frames) < 32:
-            return
         with self._kinematic_lock:
-            if self._kinematic_scoring:
+            worker = self._kinematic_worker_thread
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join()
+        with self._kinematic_lock:
+            if len(self._kinematic_pose_obs) < 32:
                 return
-        frames = list(self._kinematic_frames)
+            observations = list(self._kinematic_pose_obs)
         snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
         if snap is None:
             return
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(observations, snap, person_id)
         except Exception as e:
             print(f"[Detector] Final kinematic scoring failed: {e}")
 
@@ -674,6 +753,9 @@ class Detector:
                     source_fixtures.append((obj_id, cls_id, box))
                 elif cls_id in HAND_ITEM_CLASSES:
                     hand_items.append((obj_id, cls_id, box))
+
+        if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
+            self._record_kinematic_pose_observation(results_pose, frame)
 
         persons = []
         if results_pose and results_pose[0].boxes is not None:

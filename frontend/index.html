@@ -244,6 +244,34 @@
                         </div>
                     </div>
 
+                    <!-- Live Risk Telemetry Strip -->
+                    <section id="live-risk-telemetry" aria-label="Live Risk Telemetry"
+                        class="bg-primary/5 border border-primary/20 rounded-xl px-5 py-2.5 flex items-center justify-between gap-6 shrink-0">
+                        <div class="shrink-0">
+                            <p class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Scoring Mode</p>
+                            <p id="risk-scoring-mode" class="text-sm font-bold text-white leading-snug">Kinematic</p>
+                        </div>
+                        <div id="risk-meter-wrapper" class="flex-1 max-w-2xl flex flex-col items-center gap-1 transition-opacity duration-200">
+                            <div id="risk-progress-bar" role="progressbar" aria-label="Theft Probability"
+                                aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+                                class="w-full h-2.5 bg-slate-800/90 rounded-full relative">
+                                <div id="risk-progress-fill"
+                                    class="h-full bg-primary rounded-full transition-all duration-300"
+                                    style="width: 0%"></div>
+                                <div id="risk-threshold-marker"
+                                    class="absolute -top-1 -bottom-1 w-0.5 bg-slate-200 z-10"
+                                    style="left: 50%" title="Threshold 50%"></div>
+                            </div>
+                            <p id="risk-threshold-label" class="text-[10px] font-medium text-slate-400 tracking-wide">
+                                Threshold 50%
+                            </p>
+                        </div>
+                        <div class="text-right shrink-0">
+                            <p class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Theft Probability</p>
+                            <p id="risk-probability" class="text-lg font-bold tabular-nums text-slate-400 leading-snug">—</p>
+                        </div>
+                    </section>
+
                     <!-- Video Feed Display -->
                     <div id="video-container"
                         class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary/20 shadow-2xl group min-h-[400px]">
@@ -555,7 +583,12 @@
                         loadHistory();
                     }
                 }
-                else updateStats(msg);
+                else if (msg.type === 'connected') {
+                    if (msg.stats) updateStats(msg.stats);
+                }
+                else if (msg.type === 'stats') {
+                    updateStats(msg);
+                }
             };
             // Also fetch current state to populate UI on load/reconnect
             fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
@@ -565,13 +598,103 @@
             }).catch(console.error);
         }
 
+        let currentScoringMode = 'kinematic';
+        let currentKinematicThreshold = 0.5;
+
         function updateStats(data) {
-            if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
-            if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
-            if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+            if (!data || typeof data !== 'object') return;
+            const setText = (id, value) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            };
+
+            if (data.fps !== undefined) setText('stat-fps', data.fps);
+            if (data.active_persons !== undefined) setText('stat-persons', data.active_persons);
+            if (data.total_alerts !== undefined) setText('stat-alerts', data.total_alerts);
+            if (data.frame_count !== undefined) {
+                const numFrames = Number(data.frame_count);
+                setText('stat-frames', Number.isFinite(numFrames) ? numFrames.toLocaleString() : data.frame_count);
             }
-            if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
+
+            if (typeof data.scoring_mode === 'string' && data.scoring_mode.trim()) {
+                currentScoringMode = data.scoring_mode.trim().toLowerCase();
+            }
+            if (typeof data.kinematic_threshold === 'number' && Number.isFinite(data.kinematic_threshold)) {
+                currentKinematicThreshold = Math.max(0, Math.min(1, data.kinematic_threshold));
+            }
+
+            const modeLabel = currentScoringMode === 'heuristic' ? 'Heuristic' : 'Kinematic';
+            setText('risk-scoring-mode', modeLabel);
+
+            const meterWrapper = document.getElementById('risk-meter-wrapper');
+            const progressBar = document.getElementById('risk-progress-bar');
+            const progressFill = document.getElementById('risk-progress-fill');
+            const thresholdMarker = document.getElementById('risk-threshold-marker');
+            const thresholdLabel = document.getElementById('risk-threshold-label');
+            const probEl = document.getElementById('risk-probability');
+
+            const thresholdPct = Math.round(currentKinematicThreshold * 100);
+
+            if (currentScoringMode === 'heuristic') {
+                if (meterWrapper) meterWrapper.classList.add('opacity-45');
+                if (thresholdMarker) thresholdMarker.classList.add('hidden');
+                if (thresholdLabel) thresholdLabel.textContent = 'Kinematic threshold inactive (Heuristic FSM)';
+                if (progressFill) {
+                    progressFill.style.width = '0%';
+                    progressFill.className = 'h-full bg-slate-600 rounded-full transition-all duration-300';
+                }
+                if (progressBar) progressBar.setAttribute('aria-valuenow', '0');
+                if (probEl) {
+                    probEl.textContent = '—';
+                    probEl.className = 'text-lg font-bold tabular-nums text-slate-500 leading-snug';
+                }
+                return;
+            }
+
+            if (meterWrapper) meterWrapper.classList.remove('opacity-45');
+            if (thresholdMarker) {
+                thresholdMarker.classList.remove('hidden');
+                thresholdMarker.style.left = `${thresholdPct}%`;
+                thresholdMarker.title = `Threshold ${thresholdPct}%`;
+            }
+            if (thresholdLabel) thresholdLabel.textContent = `Threshold ${thresholdPct}%`;
+
+            const hasProb = typeof data.kinematic_last_probability === 'number' && Number.isFinite(data.kinematic_last_probability);
+            if (!hasProb) {
+                if (progressFill) {
+                    progressFill.style.width = '0%';
+                    progressFill.className = 'h-full bg-primary rounded-full transition-all duration-300';
+                }
+                if (progressBar) progressBar.setAttribute('aria-valuenow', '0');
+                if (probEl) {
+                    probEl.textContent = '—';
+                    probEl.className = 'text-lg font-bold tabular-nums text-slate-400 leading-snug';
+                }
+                return;
+            }
+
+            const clampedProb = Math.max(0, Math.min(1, data.kinematic_last_probability));
+            const probPct = Math.round(clampedProb * 100);
+            const isAlert = clampedProb >= currentKinematicThreshold;
+            const isElevated = !isAlert && clampedProb >= currentKinematicThreshold * 0.7;
+
+            if (progressFill) {
+                progressFill.style.width = `${probPct}%`;
+                progressFill.className = isAlert
+                    ? 'h-full bg-gradient-to-r from-rose-600 to-alert-red rounded-full transition-all duration-300'
+                    : isElevated
+                        ? 'h-full bg-amber-500 rounded-full transition-all duration-300'
+                        : 'h-full bg-emerald-500 rounded-full transition-all duration-300';
+            }
+            if (progressBar) progressBar.setAttribute('aria-valuenow', String(probPct));
+            if (probEl) {
+                probEl.textContent = `${probPct}%`;
+                probEl.className = isAlert
+                    ? 'text-lg font-bold tabular-nums text-alert-red leading-snug'
+                    : isElevated
+                        ? 'text-lg font-bold tabular-nums text-amber-400 leading-snug'
+                        : 'text-lg font-bold tabular-nums text-emerald-400 leading-snug';
+            }
         }
 
         setInterval(async () => {

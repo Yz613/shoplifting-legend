@@ -37,6 +37,16 @@ def _env_float(value: str | None, default: float) -> float:
     return max(0.0, min(1.0, parsed))
 
 
+def _env_int_unclamped(value: str | None, default: int) -> int:
+    """int env parsing without the imgsz >= 32 clamp in _env_int."""
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
 def normalize_weights_reference(value: str) -> str:
     ref = value.strip()
     if not ref:
@@ -78,6 +88,9 @@ class DetectorRuntimeConfig:
     confidence: float = 0.35
     benchmark_mode: bool = False
     requested_model: str = DEFAULT_DETECTOR_MODEL
+    scoring_mode: str = "kinematic"
+    kinematic_threshold: float = 0.50
+    kinematic_score_every_frames: int = 30
 
     def as_dict(self) -> dict:
         return {
@@ -89,6 +102,9 @@ class DetectorRuntimeConfig:
             "pose_imgsz": self.pose_imgsz,
             "confidence": self.confidence,
             "benchmark_mode": self.benchmark_mode,
+            "scoring_mode": self.scoring_mode,
+            "kinematic_threshold": self.kinematic_threshold,
+            "kinematic_score_every_frames": self.kinematic_score_every_frames,
         }
 
     def summary_line(self) -> str:
@@ -99,7 +115,10 @@ class DetectorRuntimeConfig:
             f"det_imgsz={self.detector_imgsz} "
             f"pose_imgsz={self.pose_imgsz} "
             f"conf={self.confidence:.2f} "
-            f"benchmark={self.benchmark_mode}"
+            f"benchmark={self.benchmark_mode} "
+            f"scoring={self.scoring_mode} "
+            f"kin_thr={self.kinematic_threshold:.2f} "
+            f"kin_every={self.kinematic_score_every_frames}"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -123,6 +142,10 @@ def load_runtime_config(
     detector_imgsz = _env_int(source.get("DETECTOR_DET_IMGSZ"), shared_imgsz)
     pose_imgsz = _env_int(source.get("DETECTOR_POSE_IMGSZ"), shared_imgsz)
 
+    scoring_mode = (source.get("DETECTOR_SCORING_MODE") or "kinematic").strip().lower()
+    if scoring_mode not in {"kinematic", "heuristic"}:
+        scoring_mode = "kinematic"
+
     return DetectorRuntimeConfig(
         detector_weights=detector_weights,
         pose_weights=pose_weights,
@@ -132,4 +155,9 @@ def load_runtime_config(
         confidence=_env_float(source.get("DETECTOR_CONFIDENCE"), 0.35),
         benchmark_mode=_env_bool(source.get("BENCHMARK_MODE"), False),
         requested_model=requested_model,
+        scoring_mode=scoring_mode,
+        kinematic_threshold=_env_float(source.get("KINEMATIC_THRESHOLD"), 0.50),
+        kinematic_score_every_frames=max(
+            1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
+        ),
     )

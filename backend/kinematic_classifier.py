@@ -130,16 +130,24 @@ def _crop_motion(gray_curr: np.ndarray, gray_prev: Optional[np.ndarray], box: Tu
     return float(np.mean(diff) / 255.0)
 
 
-def extract_video_sequence(
-    video_path: str,
+def _sequence_from_frames(
+    frames: list,
     pose_model: YOLO,
     n_frames: int = 32,
     imgsz: int = 384,
 ) -> np.ndarray:
-    """Extract a (n_frames, 72) float32 torso-normalized kinematic sequence."""
-    frames, _ = _sample_video_frames(video_path, n_frames=n_frames)
+    """Build a (n_frames, 72) kinematic sequence from in-memory BGR frames.
+
+    Shared by extract_video_sequence (video file) and extract_frames_sequence
+    (live frames). If more than n_frames are supplied, take n_frames evenly
+    spaced across them; if fewer, the last valid frame is repeated (see below).
+    """
     if not frames:
         return np.zeros((n_frames, SEQ_DIM), dtype=np.float32)
+    if len(frames) > n_frames:
+        idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
+        frames = [frames[int(i)] for i in idxs]
+
 
     # Run pose inference in mini-batches for speed
     results = []
@@ -368,6 +376,28 @@ def extract_video_sequence(
     deltas[1:] = base[1:] - base[:-1]
     seq = np.concatenate([base, deltas], axis=1).astype(np.float32)
     return np.nan_to_num(seq, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def extract_video_sequence(
+    video_path: str,
+    pose_model: YOLO,
+    n_frames: int = 32,
+    imgsz: int = 384,
+) -> np.ndarray:
+    """Extract a (n_frames, 72) float32 torso-normalized kinematic sequence."""
+    frames, _ = _sample_video_frames(video_path, n_frames=n_frames)
+    return _sequence_from_frames(frames, pose_model, n_frames=n_frames, imgsz=imgsz)
+
+
+def extract_frames_sequence(
+    frames: list,
+    pose_model: YOLO,
+    n_frames: int = 32,
+    imgsz: int = 384,
+) -> np.ndarray:
+    """Extract a (n_frames, 72) float32 torso-normalized kinematic sequence
+    from a list of in-memory BGR frames (e.g. a live rolling window)."""
+    return _sequence_from_frames(list(frames), pose_model, n_frames=n_frames, imgsz=imgsz)
 
 
 def mirror_sequence(seq: np.ndarray) -> np.ndarray:
@@ -659,4 +689,19 @@ class KinematicShopliftingClassifier:
         scores["is_shoplifting"] = bool(scores["probability"] >= threshold)
         scores["threshold"] = float(threshold)
         scores["video_path"] = str(video_path)
+        return scores
+
+    def predict_frames(self, frames: list, threshold: float = 0.50) -> Dict[str, Any]:
+        """Score a list of in-memory BGR frames; same result dict as
+        predict_video (probability, nn_probability, tree_probability,
+        is_shoplifting, threshold), without a video_path entry."""
+        seq = extract_frames_sequence(
+            frames,
+            pose_model=self.pose_model,
+            n_frames=self.n_frames,
+            imgsz=self.imgsz,
+        )
+        scores = self.predict_proba_from_sequence(seq)
+        scores["is_shoplifting"] = bool(scores["probability"] >= threshold)
+        scores["threshold"] = float(threshold)
         return scores

@@ -41,6 +41,27 @@ Optional integrations:
   - `DETECTOR_IMGSZ` or `DETECTOR_DET_IMGSZ` + `DETECTOR_POSE_IMGSZ`
   - `DETECTOR_CONFIDENCE`
   - `BENCHMARK_MODE`
+  - `DETECTOR_SCORING_MODE` (`kinematic` default / `heuristic` fallback) — live scorer; see below
+  - `KINEMATIC_THRESHOLD` (default `0.50`) and `KINEMATIC_SCORE_EVERY_FRAMES` (default `30`)
+
+## Live Scoring (Kinematic Ensemble)
+The live pipeline scores with the trained Temporal Pose Sequence + Multi-Window
+Trees ensemble by default (`DETECTOR_SCORING_MODE=kinematic`). Per-frame YOLO
+tracking/annotation still runs on every frame; every 3rd frame is sampled into
+a rolling 32-frame window, which is scored in a background thread every 30
+frames (about once a second at 25fps) once the window is full. A score at or
+above `KINEMATIC_THRESHOLD` fires one alert (with the usual 60s per-person
+cooldown and 6s clip), attributed to the most recently active tracked person.
+- Live alerts are delayed by the scoring time (~1s per score) — an incident is
+  not alerted the instant it happens, but after the next window score.
+- If the ensemble weights are missing or fail to load, the Detector logs a
+  warning and falls back to the heuristic pickup-chain FSM for that instance.
+  Set `DETECTOR_SCORING_MODE=heuristic` to use the FSM explicitly.
+- Uploaded videos get one final synchronous score on the buffered window when
+  the file is exhausted, so the tail of a video is not missed.
+- The HUD shows the scoring mode and the last kinematic probability.
+- Eval/predict still use `EVAL_MODE=kinematic` (`python eval_dataset.py`,
+  `python scripts/predict_kinematic.py <video.mp4>`); that path is unchanged.
 
 ## Local Setup (Fresh Clone)
 

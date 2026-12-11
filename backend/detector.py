@@ -160,6 +160,7 @@ class Detector:
             "confidence": self.confidence,
             "benchmark_mode": self.benchmark_mode,
             "scoring_mode": self.scoring_mode,
+            "kinematic_fallback_reason": None,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
             "reach_empty_frames": self.reach_empty_frames,
@@ -267,12 +268,17 @@ class Detector:
         nn_path = repo_root / "models" / "kinematic_sequence_nn.pt"
         tree_path = repo_root / "models" / "kinematic_multiwindow_trees.joblib"
         if not nn_path.exists() or not tree_path.exists():
+            missing = [p.name for p in (nn_path, tree_path) if not p.exists()]
             print(
                 "[Detector] Kinematic weights missing "
                 f"({nn_path.name} / {tree_path.name}) — "
                 "falling back to heuristic scoring."
             )
             self.scoring_mode = "heuristic"
+            self.runtime_config["scoring_mode"] = "heuristic"
+            self.runtime_config["kinematic_fallback_reason"] = (
+                f"missing weights: {', '.join(missing)}"
+            )
             return
         try:
             try:
@@ -294,6 +300,9 @@ class Detector:
             print(f"[Detector] WARNING: kinematic ensemble failed to load ({e}) — falling back to heuristic scoring.")
             self._kinematic_classifier = None
             self.scoring_mode = "heuristic"
+            self.runtime_config["scoring_mode"] = "heuristic"
+            detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            self.runtime_config["kinematic_fallback_reason"] = f"load error: {detail}"
 
     @staticmethod
     def _normalize_weights_reference(reference: str) -> str:

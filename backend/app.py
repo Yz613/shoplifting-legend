@@ -20,9 +20,16 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .detector import Detector
+    from .runtime_config import load_runtime_config
+    from .zone_store import ZoneStore
+except ImportError:
+    from alert_manager import AlertManager
+    from detector import Detector
+    from runtime_config import load_runtime_config
+    from zone_store import ZoneStore
 
 load_dotenv()
 
@@ -63,9 +70,25 @@ FRONTEND_DIR   = Path(__file__).parent.parent / "frontend"
 UPLOADS_DIR    = Path(__file__).parent / "uploads"
 RECORDINGS_DIR = Path(__file__).parent / "recordings"
 ALERTS_DIR     = Path(__file__).parent / "alerts"
+ZONES_PATH     = Path(os.environ.get("ZONES_STORAGE_PATH") or (Path(__file__).parent / "zones.json"))
 UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
+
+zone_store = ZoneStore(ZONES_PATH)
+
+
+def _sync_detector_zones() -> list[dict]:
+    global current_custom_zone
+    zones = zone_store.list_zones()
+    first_merch = next(
+        (z["points"] for z in zones if z["type"] == "merchandise" and z["enabled"]),
+        None,
+    )
+    current_custom_zone = first_merch
+    if detector is not None:
+        detector.set_zones(zones)
+    return zones
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):
@@ -123,7 +146,9 @@ MAIN_LOOP = None
 async def startup():
     global MAIN_LOOP
     MAIN_LOOP = asyncio.get_running_loop()
-    print("[Server] Ready — waiting for video source.")
+    loaded_zones = zone_store.reload()
+    _sync_detector_zones()
+    print(f"[Server] Ready — loaded {len(loaded_zones)} persisted zone(s), waiting for video source.")
 
 alert_manager.register_callback(
     lambda a: _schedule_broadcast({"type": "alert", "data": a})
@@ -170,7 +195,8 @@ def _run_detector(source, use_demo: bool):
 
 def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id: str) -> Detector:
     runtime = load_runtime_config()
-    print(f"[Server] Detector config: {runtime.summary_line()}")
+    zones = zone_store.list_zones()
+    print(f"[Server] Detector config: {runtime.summary_line()} zones={len(zones)}")
     return Detector(
         alert_manager=alert_manager,
         camera_id=camera_id,
@@ -179,6 +205,7 @@ def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id:
         use_demo_mode=use_demo,
         recording_path=recording_path,
         custom_zone=current_custom_zone,
+        zones=zones,
         detector_weights=runtime.detector_weights,
         pose_weights=runtime.pose_weights,
         tracker_config=runtime.tracker_config,
@@ -339,24 +366,41 @@ async def upload_video(file: UploadFile = File(...), user: dict = Depends(requir
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 # ── Custom Zones ──────────────────────────────────────────────────────────────
+@app.get("/api/zones")
+async def list_zones(user: dict = Depends(require_auth)):
+    return JSONResponse({"zones": zone_store.list_zones()})
+
+
 @app.post("/api/zones")
 async def save_custom_zone(request: Request, user: dict = Depends(require_auth)):
-    global current_custom_zone, detector
-    data = await request.json()
-    new_zone = data.get("zone")
-    if new_zone and isinstance(new_zone, list):
-        current_custom_zone = new_zone
-        if detector:
-            detector.set_custom_zone(new_zone)
-    return {"status": "ok", "zone": current_custom_zone}
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload.")
+
+    try:
+        created = zone_store.add_zone(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    zones = _sync_detector_zones()
+    return JSONResponse({"status": "ok", "zone": created, "zones": zones})
+
+
+@app.delete("/api/zones/{zone_id}")
+async def delete_custom_zone(zone_id: str, user: dict = Depends(require_auth)):
+    deleted = zone_store.delete_zone(zone_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Zone not found.")
+    zones = _sync_detector_zones()
+    return JSONResponse({"status": "ok", "deleted": zone_id, "zones": zones})
+
 
 @app.delete("/api/zones")
 async def clear_custom_zone(user: dict = Depends(require_auth)):
-    global current_custom_zone, detector
-    current_custom_zone = None
-    if detector:
-        detector.set_custom_zone(None)
-    return {"status": "ok"}
+    zone_store.clear_zones()
+    zones = _sync_detector_zones()
+    return JSONResponse({"status": "ok", "zones": zones})
 
 # ── Recordings ────────────────────────────────────────────────────────────────
 @app.get("/api/recordings")
@@ -466,6 +510,8 @@ async def ws_stream(ws: WebSocket):
             camera_id="BROWSER-CAM",
         )
         detector._running = True
+    else:
+        detector.set_zones(zone_store.list_zones())
 
     try:
         while True:

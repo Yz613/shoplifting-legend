@@ -39,6 +39,7 @@ nohup.out
 
 # Ignore recordings
 backend/recordings/*.mp4
+backend/zones.json
 
 # Test Datasets
 dataset/

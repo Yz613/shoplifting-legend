@@ -68,15 +68,102 @@ RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
-def get_user(request: Request):
-    user = request.session.get('user')
+SESSION_USER_FIELDS = ("sub", "email", "email_verified", "hd", "name")
+
+
+def _parse_csv_env(name: str) -> set[str]:
+    raw = os.environ.get(name, "")
+    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+
+
+def get_allowed_emails() -> set[str]:
+    return _parse_csv_env("ALLOWED_EMAILS")
+
+
+def get_allowed_domains() -> set[str]:
+    return _parse_csv_env("ALLOWED_DOMAINS")
+
+
+def is_authorized_user(user: Optional[dict]) -> bool:
+    """
+    Fail-closed authorization check for Google OAuth userinfo payloads.
+    Requires verified email and either an explicit ALLOWED_EMAILS match or
+    a Google Workspace `hd` claim match against ALLOWED_DOMAINS.
+    """
+    if not isinstance(user, dict):
+        return False
+
+    allowed_emails = get_allowed_emails()
+    allowed_domains = get_allowed_domains()
+    if not allowed_emails and not allowed_domains:
+        return False
+
+    if user.get("email_verified") is not True:
+        return False
+
+    raw_email = user.get("email")
+    if not isinstance(raw_email, str):
+        return False
+    email = raw_email.strip().lower()
+    if not email:
+        return False
+
+    if email in allowed_emails:
+        return True
+
+    raw_hd = user.get("hd")
+    if isinstance(raw_hd, str):
+        hd = raw_hd.strip().lower()
+        if hd and hd in allowed_domains:
+            return True
+
+    return False
+
+
+def _build_session_user(user: dict) -> dict:
+    """Return only minimal identity fields to store in the client-side session cookie."""
+    session_user = {
+        "sub": user.get("sub"),
+        "email": user.get("email").strip().lower() if isinstance(user.get("email"), str) else "",
+        "email_verified": user.get("email_verified") is True,
+        "hd": user.get("hd").strip().lower() if isinstance(user.get("hd"), str) and user.get("hd").strip() else None,
+        "name": user.get("name"),
+    }
+    return {k: v for k, v in session_user.items() if k in SESSION_USER_FIELDS and v is not None}
+
+
+def _safe_log_email(user: Optional[dict]) -> str:
+    if not isinstance(user, dict):
+        return "<unknown>"
+    raw_email = user.get("email")
+    if not isinstance(raw_email, str) or not raw_email.strip():
+        return "<unknown>"
+    return raw_email.strip().replace("\r", "").replace("\n", "")
+
+
+def get_user(request: Request) -> Optional[dict]:
+    user = request.session.get("user")
+    if not is_authorized_user(user):
+        if user is not None:
+            request.session.pop("user", None)
+        return None
     return user
+
 
 def require_auth(request: Request):
     user = get_user(request)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     return user
+
+
+async def require_websocket_auth(ws: WebSocket) -> Optional[dict]:
+    user = ws.session.get("user")
+    if not is_authorized_user(user):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return None
+    return user
+
 
 # ── Auth Endpoints ────────────────────────────────────────────────────────────
 @app.get("/login")
@@ -90,9 +177,15 @@ async def login(request: Request):
 async def auth(request: Request):
     try:
         token = await oauth.google.authorize_access_token(request)
-        user = token.get('userinfo')
-        if user:
-            request.session['user'] = dict(user)
+        user = token.get("userinfo") if isinstance(token, dict) else None
+        if not is_authorized_user(user):
+            request.session.clear()
+            print(f"[Auth] Access denied for email={_safe_log_email(user)!r}")
+            return HTMLResponse(
+                "<h3>Access Denied</h3><p>Your account is not authorized to access this application.</p>",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+        request.session["user"] = _build_session_user(user)
         return RedirectResponse(url='/')
     except Exception as e:
         print("Auth error:", e)
@@ -245,10 +338,7 @@ def _mjpeg_gen():
         time.sleep(1 / 25)
 
 @app.get("/video_feed")
-async def video_feed(request: Request):
-    user = get_user(request)
-    if not user:
-        return RedirectResponse(url='/login')
+async def video_feed(user: dict = Depends(require_auth)):
     return StreamingResponse(
         _mjpeg_gen(),
         media_type="multipart/x-mixed-replace; boundary=frame",
@@ -409,9 +499,8 @@ async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
 async def ws_endpoint(ws: WebSocket):
     # Depending on the client, WebSocket headers might not pass cookies easily,
     # but browser JS does pass cookies! So we can check session here too.
-    user = ws.session.get('user')
+    user = await require_websocket_auth(ws)
     if not user:
-        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return
         
     await ws.accept()
@@ -449,9 +538,8 @@ async def ws_stream(ws: WebSocket):
     Server processes each frame through the detector and sends back
     an annotated JPEG as a binary message.
     """
-    user = ws.session.get("user")
+    user = await require_websocket_auth(ws)
     if not user:
-        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await ws.accept()

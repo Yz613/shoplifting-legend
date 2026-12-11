@@ -49,6 +49,38 @@ LR_SWAP_PAIRS = [
 ]
 SIGN_FLIP_IDXS = [12, 13, 25, 26]  # wrist_x rel torso, head yaw proxy, torso lean x
 
+# Neutral non-concealment defaults for absent/unobserved frames (matches keypoint fallbacks)
+_NEUTRAL_ABSENT_BASE = np.array(
+    [
+        1.2, 1.2,  # l/r wrist -> torso dist
+        1.2, 1.2,  # l/r wrist -> hip dist
+        1.2, 1.2,  # l/r wrist -> shoulder dist
+        1.5, 1.5,  # l/r wrist -> nose dist
+        0.5, 0.5,  # l/r elbow angle
+        0.6, 0.6,  # l/r arm extension
+        0.0, 0.0,  # l/r wrist x rel torso
+        0.0, 0.0,  # l/r wrist y rel torso
+        0.0, 0.0,  # l/r wrist conf
+        0.0, 0.0,  # l/r elbow conf
+        0.0, 0.0,  # l/r wrist inside torso bbox
+        0.0, 0.0,  # l/r wrist zone motion energy
+        1.0,       # inter-wrist distance
+        0.0,       # head yaw proxy
+        0.0,       # torso lean x
+        0.6,       # shoulder width ratio
+        0.0,       # bbox aspect
+        0.0,       # bbox area frac
+        0.0,       # torso motion energy
+        0.0,       # person motion energy
+        0.0,       # center speed
+        0.0,       # n_people / 5.0
+        0.0,       # mean_kcf
+        0.0,       # person_present
+    ],
+    dtype=np.float32,
+)
+_MOTION_SPEED_CHANNELS = (22, 23, 30, 31, 32)
+
 
 def _safe_angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
     """Angle at joint b (in radians / pi -> [0, 1]) formed by a-b-c."""
@@ -143,7 +175,9 @@ def _sequence_from_frames(
     spaced across them; if fewer, the last valid frame is repeated (see below).
     """
     if not frames:
-        return np.zeros((n_frames, SEQ_DIM), dtype=np.float32)
+        base = np.tile(_NEUTRAL_ABSENT_BASE, (n_frames, 1))
+        deltas = np.zeros_like(base)
+        return np.concatenate([base, deltas], axis=1).astype(np.float32)
     if len(frames) > n_frames:
         idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
         frames = [frames[int(i)] for i in idxs]
@@ -232,7 +266,7 @@ def _sequence_from_frames(
     grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
     h_img, w_img = grays[0].shape
 
-    base = np.zeros((n_frames, BASE_DIM), dtype=np.float32)
+    base = np.tile(_NEUTRAL_ABSENT_BASE, (n_frames, 1))
     last_valid = None
     prev_box = None
 
@@ -240,7 +274,8 @@ def _sequence_from_frames(
         gray_prev = grays[t - 1] if t > 0 else None
         if t not in chosen_obs:
             if last_valid is not None:
-                base[t] = last_valid * 0.92  # gentle decay when briefly occluded
+                base[t] = last_valid
+                base[t, list(_MOTION_SPEED_CHANNELS)] = 0.0
                 base[t, 35] = 0.0  # person_present = 0
             continue
 
@@ -485,11 +520,17 @@ def sequence_to_multiwindow_features(seq: np.ndarray) -> np.ndarray:
     feats.append(np.mean(np.abs(deltas), axis=0))
 
     # 4. Explicit ordered behavioral sequence scores (reach -> conceal / retract / occlude)
-    reach_score = np.maximum(0.0, max_arm_ext - 0.85)
-    retract_torso = np.maximum(0.0, 0.85 - min_w_torso) + 0.5 * any_in_torso
-    hip_prox = np.maximum(0.0, 0.85 - min_w_hip)
-    wrist_occ = np.maximum(0.0, 0.45 - min_w_conf)
-    hands_close = np.maximum(0.0, 0.75 - inter_wrist)
+    valid = base[:, 35] > 0.5
+    valid_f = valid.astype(np.float32)
+
+    reach_score = np.maximum(0.0, max_arm_ext - 0.85) * valid_f
+    retract_torso = (np.maximum(0.0, 0.85 - min_w_torso) + 0.5 * any_in_torso) * valid_f
+    hip_prox = np.maximum(0.0, 0.85 - min_w_hip) * valid_f
+    wrist_occ = np.maximum(0.0, 0.45 - min_w_conf) * valid_f
+    hands_close = np.maximum(0.0, 0.75 - inter_wrist) * valid_f
+    torso_mot_valid = torso_mot * valid_f
+    any_in_torso_valid = any_in_torso * valid_f
+    max_w_mot_valid = max_w_mot * valid_f
 
     def _ordered_pair(a: np.ndarray, b: np.ndarray, min_lag: int = 1, max_lag: int = 12) -> Tuple[float, float]:
         best = 0.0
@@ -508,20 +549,20 @@ def sequence_to_multiwindow_features(seq: np.ndarray) -> np.ndarray:
         (reach_score, retract_torso),
         (reach_score, hip_prox),
         (reach_score, wrist_occ),
-        (reach_score, torso_mot),
+        (reach_score, torso_mot_valid),
         (hands_close, hip_prox),
-        (hands_close, any_in_torso),
-        (max_w_mot, retract_torso),
+        (hands_close, any_in_torso_valid),
+        (max_w_mot_valid, retract_torso),
     ]:
         mx, mn = _ordered_pair(a, b)
         seq_scores.extend([mx, mn])
 
     # Dwell / lingering with hand activity + 3-frame motion burstiness + peak timing offsets
-    low_body_speed = (center_speed < 0.15).astype(np.float32)
-    hand_active = (w_speed > np.percentile(w_speed, 60)).astype(np.float32)
+    low_body_speed = (center_speed < 0.15).astype(np.float32) * valid_f
+    hand_active = (w_speed > np.percentile(w_speed, 60)).astype(np.float32) * valid_f
     dwell_hand_frac = float(np.mean(low_body_speed * hand_active))
-    in_torso_frac = float(np.mean(any_in_torso))
-    ext_frac = float(np.mean(max_arm_ext > 1.0))
+    in_torso_frac = float(np.mean(any_in_torso_valid))
+    ext_frac = float(np.mean((max_arm_ext > 1.0).astype(np.float32) * valid_f))
 
     # 3-frame rolling burst ratio
     if T >= 3:
@@ -532,10 +573,17 @@ def sequence_to_multiwindow_features(seq: np.ndarray) -> np.ndarray:
         w_burst, t_burst = 0.0, 0.0
 
     # Peak timing offsets (normalized to [-1, 1])
-    t_peak_reach = float(np.argmax(max_arm_ext)) / max(T - 1, 1)
-    t_peak_retract = float(np.argmin(min_w_torso)) / max(T - 1, 1)
-    t_peak_hip = float(np.argmin(min_w_hip)) / max(T - 1, 1)
-    t_peak_tmot = float(np.argmax(torso_mot)) / max(T - 1, 1)
+    if np.any(valid):
+        denom = max(T - 1, 1)
+        t_peak_reach = float(np.argmax(np.where(valid, max_arm_ext, -np.inf))) / denom
+        t_peak_retract = float(np.argmin(np.where(valid, min_w_torso, np.inf))) / denom
+        t_peak_hip = float(np.argmin(np.where(valid, min_w_hip, np.inf))) / denom
+        t_peak_tmot = float(np.argmax(np.where(valid, torso_mot, -np.inf))) / denom
+    else:
+        t_peak_reach = 0.0
+        t_peak_retract = 0.0
+        t_peak_hip = 0.0
+        t_peak_tmot = 0.0
 
     extra = np.array(
         seq_scores

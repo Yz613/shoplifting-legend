@@ -36,6 +36,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.kinematic_classifier import (  # noqa: E402
+    BASE_DIM,
     KinematicSequenceNet,
     SEQ_DIM,
     extract_video_sequence,
@@ -59,6 +60,25 @@ def _extract_worker(args: Tuple[str, int, int]) -> Tuple[str, np.ndarray]:
     return video_path, seq
 
 
+def _edge_pad_shift(seq: np.ndarray, shift: int) -> np.ndarray:
+    """Non-circular temporal shift along axis 0, repeating frame 0 or T - 1."""
+    T = seq.shape[0]
+    if shift == 0 or T == 0:
+        return seq.copy()
+    shifted = np.empty_like(seq)
+    if shift > 0:
+        s = min(shift, T)
+        shifted[:s] = seq[0]
+        if s < T:
+            shifted[s:] = seq[:-s]
+    else:
+        s = min(-shift, T)
+        if s < T:
+            shifted[:-s] = seq[s:]
+        shifted[T - s :] = seq[-1]
+    return shifted
+
+
 def _augment_batch(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """Training-only kinematic sequence augmentation (mirror, shift, jitter, dropout)."""
     out = x.copy()
@@ -66,10 +86,12 @@ def _augment_batch(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     for i in range(B):
         if rng.random() < 0.5:
             out[i] = mirror_sequence(out[i])
+        temporal_modified = False
         if rng.random() < 0.5:
             shift = int(rng.integers(-3, 4))
             if shift != 0:
-                out[i] = np.roll(out[i], shift, axis=0)
+                out[i] = _edge_pad_shift(out[i], shift)
+                temporal_modified = True
         if rng.random() < 0.5:
             # Slight temporal crop + linear resample
             start = int(rng.integers(0, 4))
@@ -81,6 +103,10 @@ def _augment_batch(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
                 hi = np.minimum(lo + 1, len(sub) - 1)
                 w = (idx - lo)[:, None]
                 out[i] = (1.0 - w) * sub[lo] + w * sub[hi]
+                temporal_modified = True
+        if temporal_modified:
+            out[i, 1:, BASE_DIM:] = out[i, 1:, :BASE_DIM] - out[i, :-1, :BASE_DIM]
+            out[i, 0, BASE_DIM:] = 0.0
         out[i] += rng.normal(0.0, 0.03, size=(T, F)).astype(np.float32)
         if rng.random() < 0.35:
             mask = rng.random(F) < 0.08

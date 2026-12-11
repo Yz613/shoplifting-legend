@@ -1,3 +1,10 @@
+# Deployment profiles:
+#   - Cloud / lightweight demo: DEMO_MODE="true" (matches render.yaml free tier)
+#   - Dedicated on-premises / edge live inference:
+#       Minimum compute: 2-4 vCPU & 4 GB RAM (CPU) or 1 NVIDIA GPU (recommended)
+#       Set DEMO_MODE="false" and DETECTOR_SCORING_MODE="kinematic".
+#       On CPU-only hosts, tune KINEMATIC_ENABLE_TTA="false" and
+#       KINEMATIC_MAX_FOLDS="1" (or "2") to stay within real-time frame budgets.
 version: "3.9"
 services:
   retailguard:
@@ -5,9 +12,12 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DEMO_MODE: "true"
+      DEMO_MODE: "${DEMO_MODE:-true}"
+      DETECTOR_SCORING_MODE: "${DETECTOR_SCORING_MODE:-kinematic}"
+      KINEMATIC_ENABLE_TTA: "${KINEMATIC_ENABLE_TTA:-true}"
+      KINEMATIC_MAX_FOLDS: "${KINEMATIC_MAX_FOLDS:-}"
     restart: unless-stopped
-    # To use GPU: uncomment below (requires nvidia-docker2)
+    # Dedicated GPU compute profile for live kinematic inference (requires nvidia-docker2):
     # deploy:
     #   resources:
     #     reservations:

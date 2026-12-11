@@ -47,6 +47,17 @@ def _env_int_unclamped(value: str | None, default: int) -> int:
         return default
 
 
+def _env_optional_positive_int(value: str | None) -> int | None:
+    """Parse an optional positive int env var (None means unset/unbounded)."""
+    if not value:
+        return None
+    try:
+        parsed = int(value)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
 def normalize_weights_reference(value: str) -> str:
     ref = value.strip()
     if not ref:
@@ -91,6 +102,8 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    kinematic_enable_tta: bool = True
+    kinematic_max_folds: int | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -105,9 +118,12 @@ class DetectorRuntimeConfig:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "kinematic_enable_tta": self.kinematic_enable_tta,
+            "kinematic_max_folds": self.kinematic_max_folds,
         }
 
     def summary_line(self) -> str:
+        folds_str = str(self.kinematic_max_folds) if self.kinematic_max_folds is not None else "all"
         return (
             f"detector={self.detector_weights} "
             f"pose={self.pose_weights} "
@@ -118,7 +134,9 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
-            f"kin_every={self.kinematic_score_every_frames}"
+            f"kin_every={self.kinematic_score_every_frames} "
+            f"kin_tta={self.kinematic_enable_tta} "
+            f"kin_folds={folds_str}"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -160,4 +178,6 @@ def load_runtime_config(
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),
+        kinematic_enable_tta=_env_bool(source.get("KINEMATIC_ENABLE_TTA"), True),
+        kinematic_max_folds=_env_optional_positive_int(source.get("KINEMATIC_MAX_FOLDS")),
     )

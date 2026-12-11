@@ -376,7 +376,15 @@
                         <div id="incident-empty"
                             class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-10">
                             <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">video_library</span>
-                            <p class="text-slate-500">No video selected</p>
+                            <p id="incident-empty-text" class="text-slate-500">No video selected</p>
+                        </div>
+                        <div id="incident-expired"
+                            class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-20 hidden px-6 text-center">
+                            <span class="material-symbols-outlined text-6xl text-amber-500/80 mb-3">timer_off</span>
+                            <h3 class="text-lg font-bold text-white uppercase tracking-wide">Clip Expired</h3>
+                            <p id="incident-expired-text" class="text-sm text-slate-400 mt-2 max-w-md">
+                                This incident clip was automatically deleted per the configured retention policy. Alert audit metadata remains preserved in History.
+                            </p>
                         </div>
                     </div>
 
@@ -451,7 +459,7 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        window.API_URL = localStorage.getItem('API_URL') || window.location.origin;
         let ws = null;
 
         // --- NAVIGATION LOGIC ---
@@ -526,15 +534,18 @@
                     }
                 }
                 else if (msg.type === 'alert_video_ready') {
-                    // Update stored alert data with video URL
+                    // Mark stored alert as having a clip (fresh signed URL is fetched on play)
                     if (activeAlerts.has(msg.alert_id)) {
-                        activeAlerts.get(msg.alert_id).video_url = msg.video_url;
+                        const existing = activeAlerts.get(msg.alert_id);
+                        existing.has_video = true;
+                        existing.video_expired = false;
+                        if (msg.video_url) existing.video_url = msg.video_url;
                     }
                     // Add a small video badge to the compact sidebar card
                     const card = document.getElementById(`alert-card-${msg.alert_id}`);
-                    if (card) {
+                    if (card && !card.querySelector('.clip-ready-badge')) {
                         const badge = document.createElement('span');
-                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
+                        badge.className = 'clip-ready-badge ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
                         badge.textContent = '▶ Clip';
                         const descEl = card.querySelector('p');
                         if (descEl) descEl.appendChild(badge);
@@ -588,6 +599,89 @@
             }
         }
 
+        function resolvePlayableUrl(url) {
+            if (!url) return '';
+            return url.startsWith('http://') || url.startsWith('https://') ? url : (window.API_URL + url);
+        }
+
+        function showIncidentExpired(title, message) {
+            const vid = document.getElementById('incident-video');
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+            document.getElementById('incident-empty').classList.add('hidden');
+            document.getElementById('incident-expired').classList.remove('hidden');
+            if (message) {
+                document.getElementById('incident-expired-text').textContent = message;
+            }
+            if (title) {
+                document.getElementById('player-title').textContent = title;
+            }
+        }
+
+        async function fetchFreshClipUrl(alertId) {
+            const resp = await fetch(`${window.API_URL}/api/alerts/${encodeURIComponent(alertId)}/clip-url`, {
+                cache: 'no-store',
+            });
+            if (resp.status === 410) {
+                return { expired: true, has_video: false, video_url: null };
+            }
+            if (resp.status === 404) {
+                return { not_found: true, expired: false, has_video: false, video_url: null };
+            }
+            if (!resp.ok) {
+                throw new Error(`HTTP ${resp.status}`);
+            }
+            return await resp.json();
+        }
+
+        async function playAlertClip(alertId, title) {
+            const vid = document.getElementById('incident-video');
+            const emptyEl = document.getElementById('incident-empty');
+            const emptyText = document.getElementById('incident-empty-text');
+            const expiredEl = document.getElementById('incident-expired');
+
+            document.getElementById('player-title').textContent = title || 'Alert Clip';
+            expiredEl.classList.add('hidden');
+            emptyEl.classList.remove('hidden');
+            if (emptyText) emptyText.textContent = 'Loading signed clip URL...';
+
+            try {
+                const clip = await fetchFreshClipUrl(alertId);
+                if (clip.expired) {
+                    showIncidentExpired(
+                        title || 'Alert Clip',
+                        'This incident clip has expired and was removed per the retention policy. Alert audit metadata remains preserved.'
+                    );
+                    return;
+                }
+                if (clip.not_found) {
+                    showIncidentExpired(title || 'Alert Clip', 'Alert record not found.');
+                    return;
+                }
+                if (!clip.has_video || !clip.video_url) {
+                    vid.pause();
+                    vid.removeAttribute('src');
+                    if (emptyText) emptyText.textContent = 'Incident clip is still rendering. Please try again in a few seconds.';
+                    return;
+                }
+
+                emptyEl.classList.add('hidden');
+                expiredEl.classList.add('hidden');
+                vid.onerror = () => {
+                    showIncidentExpired(
+                        title || 'Alert Clip',
+                        'This clip could not be played (it may have expired). Try refreshing to request a new signed URL.'
+                    );
+                };
+                vid.src = resolvePlayableUrl(clip.video_url);
+                vid.play().catch(() => {});
+            } catch (err) {
+                console.error('Failed to fetch signed clip URL', err);
+                showIncidentExpired(title || 'Alert Clip', 'Unable to load incident clip. Please try again.');
+            }
+        }
+
         function addLiveAlert(alertData, silent = false) {
             activeAlerts.set(alertData.id, alertData);
             updateAlertCounter();
@@ -596,32 +690,23 @@
             if (empty) empty.remove();
 
             const list = document.getElementById('alerts-list');
-            const confPercent = Math.round(alertData.confidence * 100);
 
             // Build Tailwind Card
             const card = document.createElement('div');
             card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
             card.id = `alert-card-${alertData.id}`;
 
-            let topMedia = '';
-            if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
-            } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
-            }
-
             card.onclick = () => {
                 navSwitch('view-incident');
-                // If this alert has a clip, auto-play it in the incident player
                 const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
-                }
+                playAlertClip(alertData.id, data.description || 'Alert Clip');
             };
+
+            const clipStatusBadge = alertData.video_expired
+                ? '<span class="ml-1 text-[9px] bg-amber-500/20 text-amber-400 px-1 py-0.5 rounded font-bold">Expired</span>'
+                : ((alertData.has_video || alertData.video_url)
+                    ? '<span class="clip-ready-badge ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold">▶ Clip</span>'
+                    : '');
 
             card['innerHTML'] = DOMPurify.sanitize(`
                 <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
@@ -630,7 +715,7 @@
                             <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
                             <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
                         </div>
-                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
+                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}${clipStatusBadge}</p>
                     </div>
                     <div class="flex items-center gap-2">
                         <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
@@ -712,42 +797,67 @@
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
+                    const isExpired = Boolean(a.video_expired) || (!a.has_video && !a.video_url);
 
                     let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
+                    if (isExpired) {
+                        thumb = '<div class="w-full h-full bg-slate-900 flex flex-col items-center justify-center text-amber-500/80"><span class="material-symbols-outlined text-base">timer_off</span><span class="text-[8px] font-bold uppercase tracking-wider">Expired</span></div>';
                     } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
+                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity" />`;
+                    } else if (a.video_url) {
+                        thumb = `<video src="${resolvePlayableUrl(a.video_url)}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
                     }
 
                     const statusBadge = a.archived
                         ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
                         : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
 
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
-                    `);
+                    const actionHtml = isExpired
+                        ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-amber-500/15 border border-amber-500/30 text-amber-400">
+                               <span class="material-symbols-outlined text-xs">timer_off</span>
+                               Clip Expired
+                           </span>`
+                        : `<button type="button" class="review-clip-btn inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                               <span class="material-symbols-outlined text-xl">play_circle</span>
+                               <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
+                           </button>`;
+
+                    const cells = [
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">${thumb}</div>`,
+                        },
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<span class="font-bold text-sm text-white uppercase">${(a.description || 'Alert').substring(0, 40)}</span>
+                                   <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(Math.max(0, a.id.length - 8))}</div>`,
+                        },
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span>`,
+                        },
+                        {
+                            cls: 'px-6 py-4',
+                            html: statusBadge,
+                        },
+                        {
+                            cls: 'px-6 py-4 text-right',
+                            html: actionHtml,
+                        },
+                    ];
+                    cells.forEach(c => {
+                        const td = document.createElement('td');
+                        td.className = c.cls;
+                        td['innerHTML'] = DOMPurify.sanitize(c.html);
+                        row.appendChild(td);
+                    });
+                    const reviewBtn = row.querySelector('.review-clip-btn');
+                    if (reviewBtn) {
+                        reviewBtn.addEventListener('click', () => {
+                            navSwitch('view-incident');
+                            playAlertClip(a.id, a.description ? a.description.substring(0, 40) : 'Alert Clip');
+                        });
+                    }
                     tbody.appendChild(row);
                 });
 
@@ -772,8 +882,11 @@
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
                     block.onclick = () => {
                         document.getElementById('incident-empty').classList.add('hidden');
-                        document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
-                        document.getElementById('incident-video').play();
+                        document.getElementById('incident-expired').classList.add('hidden');
+                        const vid = document.getElementById('incident-video');
+                        vid.onerror = () => showIncidentExpired(rec.filename, 'This recording has expired or is no longer available.');
+                        vid.src = window.API_URL + '/recordings/' + encodeURIComponent(rec.filename);
+                        vid.play().catch(() => {});
                         document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
                         // highlight active
                         document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
@@ -794,7 +907,7 @@
         }
 
         // --- FOCUS ALERT REVIEW LOGIC ---
-        function focusAlert(id) {
+        async function focusAlert(id) {
             const alertData = activeAlerts.get(id);
             if (!alertData) return;
 
@@ -805,18 +918,27 @@
             const returnBtn = document.getElementById('return-live-btn');
             const hudSource = document.getElementById('hud-source');
 
-            // Hide live feed & empty state
-            liveVideo.classList.add('hidden');
-            emptyState.classList.add('hidden');
+            try {
+                const clip = await fetchFreshClipUrl(id);
+                if (clip.expired) {
+                    alert("This incident clip has expired per the retention policy.");
+                    return;
+                }
+                if (!clip.has_video || !clip.video_url) {
+                    alert("Incident video is still rendering. Try again in just a few seconds.");
+                    return;
+                }
 
-            // Show alert video
-            alertVideo.classList.remove('hidden');
-            if (alertData.video_url) {
-                alertVideo.src = alertData.video_url;
-            } else if (alertData.frame_b64) {
-                alert("Incident video is still rendering. Try again in just a few seconds.");
-                liveVideo.classList.remove('hidden');
-                alertVideo.classList.add('hidden');
+                // Hide live feed & empty state
+                liveVideo.classList.add('hidden');
+                emptyState.classList.add('hidden');
+
+                // Show alert video with freshly signed URL
+                alertVideo.classList.remove('hidden');
+                alertVideo.src = resolvePlayableUrl(clip.video_url);
+            } catch (e) {
+                console.error('Failed to load clip for focusAlert', e);
+                alert("Unable to load incident video.");
                 return;
             }
 
@@ -1136,6 +1258,13 @@
         fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
             if (d.running) startStream(d.source || 'ACTIVE_STREAM');
         }).catch(() => { });
+
+        // Handle authenticated dashboard deep-link from email/SMS alert notifications (/?alert=<id>)
+        const _deepLinkAlertId = new URLSearchParams(window.location.search).get('alert');
+        if (_deepLinkAlertId) {
+            navSwitch('view-incident');
+            playAlertClip(_deepLinkAlertId, 'Incident Alert Clip');
+        }
 
     </script>
 </body>

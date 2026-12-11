@@ -44,6 +44,17 @@ except ImportError:
 # We use a thread pool to avoid blocking the main async FastAPI event loop when sending synchronous SMTP/Twilio HTTP requests.
 _executor = ThreadPoolExecutor(max_workers=5)
 
+DASHBOARD_BASE_URL = os.environ.get("DASHBOARD_BASE_URL", "http://localhost:8000").rstrip("/")
+
+
+def build_dashboard_alert_url(alert_id: Optional[str] = None, base_url: Optional[str] = None) -> str:
+    """Build an authenticated dashboard link for an alert without exposing raw media URLs."""
+    resolved_base = (base_url or os.environ.get("DASHBOARD_BASE_URL") or DASHBOARD_BASE_URL or "http://localhost:8000").strip().rstrip("/")
+    if alert_id:
+        return f"{resolved_base}/?alert={alert_id}"
+    return f"{resolved_base}/"
+
+
 class NotificationService:
     @staticmethod
     def _send_sms_sync(body: str) -> bool:
@@ -86,28 +97,51 @@ class NotificationService:
             print(f"[Notifier] Failed to dispatch Email: {e}")
             return False
 
+    @staticmethod
+    def format_alert_message(
+        alert_dict: dict,
+        *,
+        video_ready: bool = False,
+        dashboard_url: Optional[str] = None,
+    ) -> tuple[str, str]:
+        """Format notification subject and body linking only to the authenticated dashboard."""
+        camera = alert_dict.get("camera_id", "Unknown Camera")
+        confidence = float(alert_dict.get("confidence", 0.0) or 0.0)
+        desc = alert_dict.get("description", "Suspicious activity detected.")
+        alert_id = alert_dict.get("id")
+        link = dashboard_url or build_dashboard_alert_url(alert_id)
+
+        if video_ready:
+            subject = f"📹 Incident Video Ready: {camera} - SentryAI"
+            body = "SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
+            body += f"Location: {camera}\n"
+            body += f"Description: {desc}\n"
+            body += f"Confidence: {int(confidence * 100)}%\n"
+        else:
+            subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
+            body = "SENTRY-AI LOSS PREVENTION ALERT\n"
+            body += f"Location: {camera}\n"
+            body += f"Action: {desc}\n"
+            body += f"Confidence: {int(confidence * 100)}%\n"
+
+        body += f"\nSign in to review in SentryAI Dashboard:\n{link}\n"
+        body += "\nPlease review immediately."
+        return subject, body
+
     @classmethod
-    async def send_alert_notification(cls, alert_dict: dict, video_url: Optional[str] = None):
+    async def send_alert_notification(
+        cls,
+        alert_dict: dict,
+        video_url: Optional[str] = None,
+        dashboard_url: Optional[str] = None,
+    ):
         """
         Asynchronously formats and sends the alert to all configured channels.
-        Pushes blocking network I/O into the executor thread pool.
+        Direct media URLs (`video_url`) are intentionally omitted for privacy;
+        notifications link only to the authenticated dashboard route.
         """
-        camera = alert_dict.get('camera_id', 'Unknown Camera')
-        confidence = alert_dict.get('confidence', 0.0)
-        desc = alert_dict.get('description', 'Suspicious activity detected.')
-        
-        # Format the bodies
-        subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
-        
-        body = f"SENTRY-AI LOSS PREVENTION ALERT\n"
-        body += f"Location: {camera}\n"
-        body += f"Action: {desc}\n"
-        body += f"Confidence: {int(confidence * 100)}%\n"
-        
-        if video_url:
-            body += f"\nReview Incident Video:\n{video_url}\n"
-        
-        body += "\nPlease review immediately."
+        del video_url  # Never embed direct media URLs in outbound notifications.
+        subject, body = cls.format_alert_message(alert_dict, dashboard_url=dashboard_url)
 
         # Fire and forget both network requests on background threads
         loop = asyncio.get_running_loop()

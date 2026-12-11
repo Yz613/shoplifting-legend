@@ -7,6 +7,16 @@ from typing import Mapping
 
 DEFAULT_DETECTOR_MODEL = "yolo11s"
 DEFAULT_TRACKER = "bytetrack.yaml"
+DEFAULT_SIGNED_URL_TTL_SECONDS = 900  # 15 minutes
+MAX_SIGNED_URL_TTL_SECONDS = 3600     # 1 hour hard cap
+MIN_SIGNED_URL_TTL_SECONDS = 60
+DEFAULT_ALERTS_RETENTION_DAYS = 7
+DEFAULT_RECORDINGS_RETENTION_DAYS = 7
+DEFAULT_UPLOADS_RETENTION_DAYS = 1
+DEFAULT_MAX_LOCAL_STORAGE_MB = 2048
+DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS = 300
+DEFAULT_SUPABASE_ALERT_BUCKET = "alert-videos"
+DEFAULT_DASHBOARD_BASE_URL = "http://localhost:8000"
 MODEL_EXTENSIONS = (".pt", ".engine", ".onnx", ".torchscript", ".mlpackage", ".tflite")
 ARCHITECTURE_SUFFIXES = ("-pose", "-seg", "-obb", "-cls")
 
@@ -161,3 +171,134 @@ def load_runtime_config(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),
     )
+
+
+def _env_positive_float(value: str | None, default: float) -> float:
+    if not value:
+        return default
+    try:
+        parsed = float(value)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _parse_ttl_seconds(
+    source: Mapping[str, str],
+    seconds_key: str,
+    days_key: str,
+    default_days: int,
+) -> int:
+    raw_seconds = source.get(seconds_key)
+    if raw_seconds:
+        try:
+            parsed = int(float(raw_seconds))
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    days = _env_positive_float(source.get(days_key), float(default_days))
+    return max(1, int(days * 86400))
+
+
+def clamp_signed_url_ttl(ttl_seconds: int | None) -> int:
+    """Clamp signed URL TTL to [60s, 3600s] (default 900s = 15 minutes)."""
+    if ttl_seconds is None:
+        return DEFAULT_SIGNED_URL_TTL_SECONDS
+    return max(MIN_SIGNED_URL_TTL_SECONDS, min(MAX_SIGNED_URL_TTL_SECONDS, int(ttl_seconds)))
+
+
+@dataclass(frozen=True)
+class RetentionConfig:
+    alerts_ttl_seconds: int = DEFAULT_ALERTS_RETENTION_DAYS * 86400
+    recordings_ttl_seconds: int = DEFAULT_RECORDINGS_RETENTION_DAYS * 86400
+    uploads_ttl_seconds: int = DEFAULT_UPLOADS_RETENTION_DAYS * 86400
+    max_local_storage_bytes: int = DEFAULT_MAX_LOCAL_STORAGE_MB * 1024 * 1024
+    sweep_interval_seconds: int = DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS
+    signed_url_ttl_seconds: int = DEFAULT_SIGNED_URL_TTL_SECONDS
+    supabase_alert_bucket: str = DEFAULT_SUPABASE_ALERT_BUCKET
+    dashboard_base_url: str = DEFAULT_DASHBOARD_BASE_URL
+
+    def as_dict(self) -> dict:
+        return {
+            "alerts_ttl_seconds": self.alerts_ttl_seconds,
+            "recordings_ttl_seconds": self.recordings_ttl_seconds,
+            "uploads_ttl_seconds": self.uploads_ttl_seconds,
+            "max_local_storage_bytes": self.max_local_storage_bytes,
+            "sweep_interval_seconds": self.sweep_interval_seconds,
+            "signed_url_ttl_seconds": self.signed_url_ttl_seconds,
+            "supabase_alert_bucket": self.supabase_alert_bucket,
+            "dashboard_base_url": self.dashboard_base_url,
+        }
+
+
+def load_retention_config(env: Mapping[str, str] | None = None) -> RetentionConfig:
+    source = os.environ if env is None else env
+
+    alerts_ttl = _parse_ttl_seconds(
+        source,
+        "ALERTS_RETENTION_SECONDS",
+        "ALERTS_RETENTION_DAYS",
+        DEFAULT_ALERTS_RETENTION_DAYS,
+    )
+    recordings_ttl = _parse_ttl_seconds(
+        source,
+        "RECORDINGS_RETENTION_SECONDS",
+        "RECORDINGS_RETENTION_DAYS",
+        DEFAULT_RECORDINGS_RETENTION_DAYS,
+    )
+    uploads_ttl = _parse_ttl_seconds(
+        source,
+        "UPLOADS_RETENTION_SECONDS",
+        "UPLOADS_RETENTION_DAYS",
+        DEFAULT_UPLOADS_RETENTION_DAYS,
+    )
+
+    raw_bytes = source.get("MAX_LOCAL_STORAGE_BYTES")
+    max_bytes = None
+    if raw_bytes:
+        try:
+            parsed_bytes = int(raw_bytes)
+            if parsed_bytes > 0:
+                max_bytes = parsed_bytes
+        except ValueError:
+            pass
+    if max_bytes is None:
+        max_mb = _env_positive_float(
+            source.get("MAX_LOCAL_STORAGE_MB"),
+            float(DEFAULT_MAX_LOCAL_STORAGE_MB),
+        )
+        max_bytes = max(1, int(max_mb * 1024 * 1024))
+
+    sweep_interval = max(
+        1,
+        _env_int_unclamped(
+            source.get("RETENTION_SWEEP_INTERVAL_SECONDS"),
+            DEFAULT_RETENTION_SWEEP_INTERVAL_SECONDS,
+        ),
+    )
+
+    signed_url_ttl = clamp_signed_url_ttl(
+        _env_int_unclamped(
+            source.get("SIGNED_URL_TTL_SECONDS"),
+            DEFAULT_SIGNED_URL_TTL_SECONDS,
+        )
+    )
+
+    bucket = (source.get("SUPABASE_ALERT_BUCKET") or DEFAULT_SUPABASE_ALERT_BUCKET).strip() or DEFAULT_SUPABASE_ALERT_BUCKET
+    dashboard_base_url = (
+        (source.get("DASHBOARD_BASE_URL") or DEFAULT_DASHBOARD_BASE_URL).strip().rstrip("/")
+        or DEFAULT_DASHBOARD_BASE_URL
+    )
+
+    return RetentionConfig(
+        alerts_ttl_seconds=alerts_ttl,
+        recordings_ttl_seconds=recordings_ttl,
+        uploads_ttl_seconds=uploads_ttl,
+        max_local_storage_bytes=max_bytes,
+        sweep_interval_seconds=sweep_interval,
+        signed_url_ttl_seconds=signed_url_ttl,
+        supabase_alert_bucket=bucket,
+        dashboard_base_url=dashboard_base_url,
+    )
+

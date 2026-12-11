@@ -4,6 +4,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 
 import asyncio
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -20,9 +21,16 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .detector import Detector
+    from .retention import RetentionSweeper
+    from .runtime_config import load_retention_config, load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from detector import Detector
+    from retention import RetentionSweeper
+    from runtime_config import load_retention_config, load_runtime_config
 
 load_dotenv()
 
@@ -67,6 +75,46 @@ UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
 
+PRIVATE_NO_STORE_HEADERS = {
+    "Cache-Control": "private, no-store",
+}
+
+
+def _active_media_paths() -> set[Path]:
+    paths: set[Path] = set()
+    if detector is not None and getattr(detector, "recording_path", None):
+        paths.add(Path(detector.recording_path))
+    return paths
+
+
+retention_sweeper = RetentionSweeper(
+    alerts_dir=ALERTS_DIR,
+    recordings_dir=RECORDINGS_DIR,
+    uploads_dir=UPLOADS_DIR,
+    config=load_retention_config(),
+    alert_manager=alert_manager,
+    supabase_client=alert_manager._client,
+    active_paths_fn=_active_media_paths,
+)
+
+
+def _resolve_safe_media_path(base_dir: Path, filename: str) -> Path:
+    """Resolve `filename` strictly inside `base_dir`, rejecting path traversal."""
+    if (
+        not filename
+        or "\x00" in filename
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+        or Path(filename).name != filename
+    ):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename")
+    base = base_dir.resolve()
+    candidate = (base / filename).resolve()
+    if candidate == base or not candidate.is_relative_to(base):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename")
+    return candidate
+
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):
     user = request.session.get('user')
@@ -93,7 +141,10 @@ async def auth(request: Request):
         user = token.get('userinfo')
         if user:
             request.session['user'] = dict(user)
-        return RedirectResponse(url='/')
+        next_url = request.session.pop('next_url', '/')
+        if not isinstance(next_url, str) or not next_url.startswith('/') or next_url.startswith('//'):
+            next_url = '/'
+        return RedirectResponse(url=next_url)
     except Exception as e:
         print("Auth error:", e)
         # Instead of silently failing, show the error to the user
@@ -123,7 +174,13 @@ MAIN_LOOP = None
 async def startup():
     global MAIN_LOOP
     MAIN_LOOP = asyncio.get_running_loop()
+    retention_sweeper.start()
     print("[Server] Ready — waiting for video source.")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    retention_sweeper.stop()
 
 alert_manager.register_callback(
     lambda a: _schedule_broadcast({"type": "alert", "data": a})
@@ -225,6 +282,9 @@ async def health_check():
 async def index(request: Request):
     user = get_user(request)
     if not user:
+        alert_param = request.query_params.get("alert", "")
+        if alert_param and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", alert_param):
+            request.session["next_url"] = f"/?alert={alert_param}"
         return RedirectResponse(url='/login')
     
     p = FRONTEND_DIR / "index.html"
@@ -258,12 +318,47 @@ async def video_feed(request: Request):
 # ── Alerts + Stats ────────────────────────────────────────────────────────────
 @app.get("/api/alerts")
 async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
-    return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
+    return JSONResponse(
+        {"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count},
+        headers=PRIVATE_NO_STORE_HEADERS,
+    )
 
 @app.get("/api/alerts/history")
 async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
     # Canonical history endpoint: includes both active + archived alerts.
-    return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
+    return JSONResponse(
+        {"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count},
+        headers=PRIVATE_NO_STORE_HEADERS,
+    )
+
+@app.get("/api/alerts/{alert_id}/clip-url")
+async def get_alert_clip_url(alert_id: str, user: dict = Depends(require_auth)):
+    result = alert_manager.get_clip_url(alert_id)
+    if not result.get("found"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+    if result.get("expired"):
+        return JSONResponse(
+            {
+                "alert_id": alert_id,
+                "video_url": None,
+                "has_video": False,
+                "expired": True,
+                "expires_in": 0,
+                "detail": "Clip has expired per retention policy",
+            },
+            status_code=status.HTTP_410_GONE,
+            headers=PRIVATE_NO_STORE_HEADERS,
+        )
+    return JSONResponse(
+        {
+            "alert_id": alert_id,
+            "video_url": result.get("video_url"),
+            "has_video": result.get("has_video", False),
+            "expired": False,
+            "expires_in": result.get("expires_in", 0),
+        },
+        headers=PRIVATE_NO_STORE_HEADERS,
+    )
 
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):
@@ -385,23 +480,23 @@ async def list_recordings(user: dict = Depends(require_auth)):
 
 @app.get("/recordings/{filename}")
 async def serve_recording(filename: str, user: dict = Depends(require_auth)):
-    path = RECORDINGS_DIR / filename
-    if not path.exists():
-        return JSONResponse({"error": "not found"}, status_code=404)
+    path = _resolve_safe_media_path(RECORDINGS_DIR, filename)
+    if not path.exists() or not path.is_file():
+        return JSONResponse({"error": "not found"}, status_code=404, headers=PRIVATE_NO_STORE_HEADERS)
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "private, no-store",
     })
 
 # ── Alert Video Clips ─────────────────────────────────────────────────────────
 @app.get("/alerts/{filename}")
 async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
-    path = ALERTS_DIR / filename
-    if not path.exists():
-        return JSONResponse({"error": "not found"}, status_code=404)
+    path = _resolve_safe_media_path(ALERTS_DIR, filename)
+    if not path.exists() or not path.is_file():
+        return JSONResponse({"error": "not found"}, status_code=404, headers=PRIVATE_NO_STORE_HEADERS)
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=31536000",
+        "Cache-Control": "private, no-store",
     })
 
 # ── WebSocket ──────────────────────────────────────────────────────────────────

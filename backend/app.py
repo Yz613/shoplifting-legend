@@ -3,26 +3,34 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import csv
+import io
 import os
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager, UNREVIEWED_DISPOSITION, VALID_DISPOSITIONS
+    from .detector import Detector
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager, UNREVIEWED_DISPOSITION, VALID_DISPOSITIONS
+    from detector import Detector
+    from runtime_config import load_runtime_config
 
 load_dotenv()
 
@@ -256,6 +264,29 @@ async def video_feed(request: Request):
     )
 
 # ── Alerts + Stats ────────────────────────────────────────────────────────────
+class AlertDispositionRequest(BaseModel):
+    disposition: Literal["confirmed_theft", "deterred", "false_positive"]
+    review_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+EXPORT_CSV_COLUMNS = [
+    "alert_id",
+    "video_url",
+    "video_path",
+    "camera_id",
+    "person_id",
+    "confidence",
+    "description",
+    "timestamp",
+    "disposition",
+    "actual_label",
+    "outcome",
+    "reviewed_by",
+    "reviewed_at",
+    "review_note",
+]
+
+
 @app.get("/api/alerts")
 async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
     return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
@@ -265,6 +296,58 @@ async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
     # Canonical history endpoint: includes both active + archived alerts.
     return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
 
+@app.get("/api/alerts/export")
+async def export_alerts(
+    format: str = "json",
+    disposition: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    include_thumbnails: bool = False,
+    user: dict = Depends(require_auth),
+):
+    fmt = format.lower().strip()
+    if fmt not in ("json", "csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid format. Supported formats are 'json' and 'csv'.",
+        )
+    if disposition is not None and disposition not in VALID_DISPOSITIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid disposition filter '{disposition}'. Expected one of: {', '.join(VALID_DISPOSITIONS)}",
+        )
+    try:
+        records = alert_manager.export_labeled_alerts(
+            disposition=disposition,
+            start_date=start_date,
+            end_date=end_date,
+            include_thumbnails=include_thumbnails,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if fmt == "csv":
+        fieldnames = list(EXPORT_CSV_COLUMNS)
+        if include_thumbnails:
+            fieldnames.append("frame_b64")
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="sentryai_labeled_alerts.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    return JSONResponse(
+        content={"count": len(records), "alerts": records},
+        headers={"Cache-Control": "no-store"},
+    )
+
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):
     count = alert_manager.archive_all()
@@ -272,13 +355,32 @@ async def clear_alerts(user: dict = Depends(require_auth)):
     _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": count})
 
+@app.post("/api/alerts/{alert_id}/disposition")
+async def set_alert_disposition(
+    alert_id: str,
+    payload: AlertDispositionRequest,
+    user: dict = Depends(require_auth),
+):
+    reviewed_by = user.get("email") or user.get("name") or "operator"
+    updated = alert_manager.set_disposition(
+        alert_id=alert_id,
+        disposition=payload.disposition,
+        reviewed_by=reviewed_by,
+        review_note=payload.review_note,
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+
+    _schedule_broadcast({"type": "alert_updated", "data": updated})
+    return JSONResponse({"alert": updated, "archived": True})
+
 @app.post("/api/alerts/{alert_id}/archive")
 async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
     success = alert_manager.archive_alert(alert_id)
     if success:
         # Broadcast sync refresh to all watchers
         _schedule_broadcast({"type": "alerts_cleared"})
-    return JSONResponse({"archived": success})
+    return JSONResponse({"archived": success, "disposition": UNREVIEWED_DISPOSITION})
 
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):

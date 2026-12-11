@@ -310,7 +310,7 @@
                                 class="material-symbols-outlined text-base">delete_sweep</span></button>
                     </div>
 
-                    <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
+                    <div id="alerts-list" class="flex-1 overflow-y-auto custom-scrollbar p-3.5 flex flex-col gap-3.5">
                         <!-- Dynamic Alert Cards go here -->
                         <div id="alerts-empty"
                             class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
@@ -319,11 +319,15 @@
                         </div>
                     </div>
 
-                    <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0">
+                    <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0 flex items-center gap-2">
+                        <button onclick="exportLabeledSet('csv')" id="btn-sidebar-export"
+                            class="flex-1 py-2 px-2.5 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:bg-slate-800 text-[11px] font-semibold transition-colors truncate">
+                            Export Labeled Set
+                        </button>
                         <button onclick="navSwitch('view-history')"
-                            class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
-                            <span class="material-symbols-outlined text-sm">history</span>
-                            Complete Alert History
+                            class="flex-1 py-2 px-2.5 bg-primary/10 hover:bg-primary/20 border border-primary/30 text-primary text-[11px] font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5 truncate">
+                            <span class="material-symbols-outlined text-sm shrink-0">history</span>
+                            <span class="truncate">Complete Alert History</span>
                         </button>
                     </div>
                 </aside>
@@ -380,14 +384,34 @@
                         </div>
                     </div>
 
-                    <div
-                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex justify-between items-center">
-                        <div>
-                            <p class="text-xs text-slate-400 uppercase font-bold">Actions</p>
-                            <p class="text-sm text-slate-300">Share or download this incident clip for law enforcement.
-                            </p>
+                    <div id="incident-actions-bar"
+                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex flex-wrap justify-between items-center gap-4">
+                        <div class="flex flex-col gap-1">
+                            <div class="flex items-center gap-2">
+                                <p class="text-xs text-slate-400 uppercase font-bold">Actions &amp; Disposition</p>
+                                <span id="incident-disposition-badge"
+                                    class="hidden inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase"></span>
+                            </div>
+                            <p id="incident-actions-subtitle" class="text-sm text-slate-300">Record a verdict or download this incident clip for review.</p>
                         </div>
-                        <div class="flex gap-3">
+                        <div class="flex flex-wrap items-center gap-2.5">
+                            <div id="incident-verdict-controls" class="hidden flex items-center gap-2">
+                                <button type="button" data-incident-disposition="confirmed_theft"
+                                    onclick="submitIncidentDisposition('confirmed_theft')"
+                                    class="incident-verdict-btn py-2 px-3 rounded-lg text-xs font-semibold bg-red-950/60 border border-red-800/60 text-red-300 hover:bg-red-900/60 transition-colors">
+                                    Confirmed Theft
+                                </button>
+                                <button type="button" data-incident-disposition="deterred"
+                                    onclick="submitIncidentDisposition('deterred')"
+                                    class="incident-verdict-btn py-2 px-3 rounded-lg text-xs font-semibold bg-amber-950/50 border border-amber-800/60 text-amber-300 hover:bg-amber-900/50 transition-colors">
+                                    Deterred
+                                </button>
+                                <button type="button" data-incident-disposition="false_positive"
+                                    onclick="submitIncidentDisposition('false_positive')"
+                                    class="incident-verdict-btn py-2 px-3 rounded-lg text-xs font-semibold bg-emerald-950/40 border border-emerald-800/50 text-emerald-300 hover:bg-emerald-900/50 transition-colors">
+                                    False Positive
+                                </button>
+                            </div>
                             <button
                                 onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
                                 class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
@@ -405,20 +429,56 @@
         <div id="view-history"
             class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
             <header
-                class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
+                class="flex flex-wrap items-center justify-between gap-4 px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
                 <div class="flex flex-col gap-1">
                     <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
-                    <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
+                    <p class="text-slate-500 text-sm">Comprehensive audit of resolved, labeled, and archived security threats.</p>
                 </div>
-                <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
-                    <input type="text" id="history-search-input" placeholder="Search archived alerts..."
-                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
-                        onkeyup="filterHistory(this.value)">
+                <div class="flex items-center gap-3">
+                    <div class="relative w-64">
+                        <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
+                        <input type="text" id="history-search-input" placeholder="Search archived alerts..."
+                            class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
+                            onkeyup="filterHistory(this.value)">
+                    </div>
+                    <button type="button" id="btn-history-export-csv" onclick="exportLabeledSet('csv')"
+                        class="h-10 px-4 rounded-lg bg-primary hover:bg-primary/90 text-white text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-colors">
+                        <span class="material-symbols-outlined text-base">download</span>
+                        Export Labeled Set
+                    </button>
+                    <button type="button" id="btn-history-export-json" onclick="exportLabeledSet('json')"
+                        class="h-10 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-semibold transition-colors"
+                        title="Export labeled alerts as JSON manifest">
+                        JSON
+                    </button>
                 </div>
             </header>
 
-            <div class="p-10 max-w-7xl mx-auto w-full">
+            <div class="p-10 max-w-7xl mx-auto w-full flex flex-col gap-5">
+                <!-- Disposition Filter Pills -->
+                <div id="history-disposition-filters" class="flex flex-wrap items-center gap-2">
+                    <button type="button" data-filter="all" onclick="setHistoryDispositionFilter('all')"
+                        class="history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-primary/20 border-primary text-primary">
+                        All <span class="ml-1 opacity-75" data-count="all">0</span>
+                    </button>
+                    <button type="button" data-filter="confirmed_theft" onclick="setHistoryDispositionFilter('confirmed_theft')"
+                        class="history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-slate-900 border-slate-700 text-slate-300 hover:border-red-700">
+                        Confirmed Theft <span class="ml-1 opacity-75" data-count="confirmed_theft">0</span>
+                    </button>
+                    <button type="button" data-filter="deterred" onclick="setHistoryDispositionFilter('deterred')"
+                        class="history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-slate-900 border-slate-700 text-slate-300 hover:border-amber-700">
+                        Deterred <span class="ml-1 opacity-75" data-count="deterred">0</span>
+                    </button>
+                    <button type="button" data-filter="false_positive" onclick="setHistoryDispositionFilter('false_positive')"
+                        class="history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-700">
+                        False Positive <span class="ml-1 opacity-75" data-count="false_positive">0</span>
+                    </button>
+                    <button type="button" data-filter="unreviewed" onclick="setHistoryDispositionFilter('unreviewed')"
+                        class="history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500">
+                        Unreviewed <span class="ml-1 opacity-75" data-count="unreviewed">0</span>
+                    </button>
+                </div>
+
                 <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
                     <table class="w-full text-left border-collapse">
                         <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
@@ -451,8 +511,52 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        window.API_URL = localStorage.getItem('API_URL') || '';
         let ws = null;
+        let currentReviewAlert = null;
+        let historyAlertsCache = [];
+        let activeHistoryDispositionFilter = 'all';
+        let activeHistorySearchQuery = '';
+
+        const DISPOSITION_META = {
+            confirmed_theft: {
+                label: 'Confirmed Theft',
+                shortLabel: 'Confirmed Theft',
+                badgeClass: 'bg-red-950/70 border border-red-700/70 text-red-300',
+                btnActiveClass: 'bg-red-700 border-red-500 text-white',
+                btnIdleClass: 'bg-red-950/60 border-red-800/60 text-red-300 hover:bg-red-900/60',
+            },
+            deterred: {
+                label: 'Deterred',
+                shortLabel: 'Deterred',
+                badgeClass: 'bg-amber-950/70 border border-amber-700/70 text-amber-300',
+                btnActiveClass: 'bg-amber-700 border-amber-500 text-white',
+                btnIdleClass: 'bg-amber-950/50 border-amber-800/60 text-amber-300 hover:bg-amber-900/50',
+            },
+            false_positive: {
+                label: 'False Positive',
+                shortLabel: 'False Positive',
+                badgeClass: 'bg-emerald-950/60 border border-emerald-700/70 text-emerald-300',
+                btnActiveClass: 'bg-emerald-700 border-emerald-500 text-white',
+                btnIdleClass: 'bg-emerald-950/40 border-emerald-800/50 text-emerald-300 hover:bg-emerald-900/50',
+            },
+            unreviewed: {
+                label: 'Unreviewed',
+                shortLabel: 'Unreviewed',
+                badgeClass: 'bg-slate-800 border border-slate-700 text-slate-300',
+                btnActiveClass: 'bg-slate-700 border-slate-500 text-white',
+                btnIdleClass: 'bg-slate-800 border-slate-700 text-slate-300',
+            },
+        };
+
+        function getDispositionMeta(disposition) {
+            return DISPOSITION_META[disposition] || DISPOSITION_META.unreviewed;
+        }
+
+        function resolveAssetUrl(url) {
+            if (!url) return '';
+            return url.startsWith('http') ? url : (window.API_URL + url);
+        }
 
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
@@ -540,17 +644,28 @@
                         if (descEl) descEl.appendChild(badge);
                     }
                 }
+                else if (msg.type === 'alert_updated' && msg.data) {
+                    const updated = msg.data;
+                    if (updated.archived) {
+                        const card = document.getElementById(`alert-card-${updated.id}`);
+                        if (card) card.remove();
+                        activeAlerts.delete(updated.id);
+                        updateAlertCounter();
+                        ensureAlertsEmptyState();
+                    }
+                    if (currentReviewAlert && currentReviewAlert.id === updated.id) {
+                        currentReviewAlert = { ...currentReviewAlert, ...updated };
+                        renderIncidentDispositionState();
+                    }
+                    if (document.getElementById('view-history').classList.contains('active')) {
+                        loadHistory();
+                    }
+                }
                 else if (msg.type === 'alerts_cleared') {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
                     activeAlerts.clear();
                     updateAlertCounter();
+                    ensureAlertsEmptyState();
 
-                    // Note: If user is on history tab, maybe refresh it?
                     if (document.getElementById('view-history').classList.contains('active')) {
                         loadHistory();
                     }
@@ -569,7 +684,8 @@
             if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
             if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
             if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+                const analyticsEl = document.getElementById('analytics-total');
+                if (analyticsEl) analyticsEl.textContent = data.total_alerts;
             }
             if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
         }
@@ -579,16 +695,33 @@
         }, 2000);
 
         // --- ALERTS SIDEBAR LOGIC ---
+        function ensureAlertsEmptyState() {
+            const list = document.getElementById('alerts-list');
+            if (activeAlerts.size === 0 && !document.getElementById('alerts-empty')) {
+                list['innerHTML'] = DOMPurify.sanitize(`
+                    <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                        <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
+                        <p class="text-sm">All clear. Monitoring active.</p>
+                    </div>
+                `);
+            }
+        }
+
         function updateAlertCounter() {
             const count = activeAlerts.size;
             const badge = document.getElementById('sidebar-alert-badge');
-            badge.textContent = `${count} PENDING`;
+            if (badge) badge.textContent = `${count} PENDING`;
+            const statAlerts = document.getElementById('stat-alerts');
+            if (statAlerts) statAlerts.textContent = String(count);
             if (count > 0 && !document.getElementById('view-live').classList.contains('active')) {
                 document.getElementById('nav-badge').classList.remove('hidden');
             }
         }
 
         function addLiveAlert(alertData, silent = false) {
+            if (!alertData || !alertData.id || activeAlerts.has(alertData.id)) {
+                return;
+            }
             activeAlerts.set(alertData.id, alertData);
             updateAlertCounter();
 
@@ -596,54 +729,77 @@
             if (empty) empty.remove();
 
             const list = document.getElementById('alerts-list');
-            const confPercent = Math.round(alertData.confidence * 100);
+            const confPercent = Math.round((alertData.confidence || 0) * 100);
+            const confClass = confPercent >= 75 ? 'text-red-400' : 'text-amber-400';
 
-            // Build Tailwind Card
-            const card = document.createElement('div');
-            card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
+            const card = document.createElement('article');
+            card.className = "bg-slate-900/90 border border-slate-800/90 rounded-xl p-3 flex flex-col gap-2.5 hover:border-slate-700 transition-colors shrink-0";
             card.id = `alert-card-${alertData.id}`;
+            card.dataset.alertId = alertData.id;
 
-            let topMedia = '';
-            if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
-            } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
+            let thumbHtml = `
+                <div class="w-24 h-14 rounded-lg border border-slate-700/70 shrink-0 bg-slate-950 flex items-center justify-center text-slate-600">
+                    <span class="material-symbols-outlined text-xl">videocam</span>
+                </div>`;
+            if (alertData.frame_b64) {
+                thumbHtml = `<img alt="Alert snapshot" src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-24 h-14 object-cover rounded-lg border border-slate-700/70 shrink-0 bg-slate-950" />`;
+            } else if (alertData.video_url) {
+                thumbHtml = `<video src="${resolveAssetUrl(alertData.video_url)}" muted playsinline preload="metadata" class="w-24 h-14 object-cover rounded-lg border border-slate-700/70 shrink-0 bg-slate-950"></video>`;
             }
 
-            card.onclick = () => {
-                navSwitch('view-incident');
-                // If this alert has a clip, auto-play it in the incident player
-                const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
-                }
-            };
-
             card['innerHTML'] = DOMPurify.sanitize(`
-                <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
-                    <div class="flex flex-col gap-1">
+                <div class="alert-card-body flex flex-col gap-2.5 cursor-pointer">
+                    <div class="flex items-center justify-between text-xs">
                         <div class="flex items-center gap-2">
-                            <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
-                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
+                            <span class="font-bold text-alert-red uppercase">P-${alertData.person_id}</span>
+                            <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-medium font-mono uppercase">${alertData.camera_id}</span>
                         </div>
-                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
+                        <div class="flex items-center gap-2 text-[11px]">
+                            <span class="text-slate-400">${alertData.time_ago || 'Now'}</span>
+                            <span class="font-semibold ${confClass}">${confPercent}%</span>
+                        </div>
                     </div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
-                        <span class="material-symbols-outlined text-sm text-slate-400">chevron_right</span>
+                    <div class="flex gap-2.5 items-center">
+                        ${thumbHtml}
+                        <p class="text-xs text-slate-300 leading-snug line-clamp-2">${alertData.description || 'Suspicious activity detected'}</p>
                     </div>
                 </div>
+                <div class="grid grid-cols-3 gap-1.5 pt-1">
+                    <button type="button" data-disposition="confirmed_theft"
+                        class="verdict-btn py-1.5 px-1.5 rounded-md text-[10px] font-semibold bg-red-950/60 border border-red-800/60 text-red-300 hover:bg-red-900/60 transition-colors truncate">
+                        Confirmed Theft
+                    </button>
+                    <button type="button" data-disposition="deterred"
+                        class="verdict-btn py-1.5 px-1.5 rounded-md text-[10px] font-semibold bg-amber-950/50 border border-amber-800/60 text-amber-300 hover:bg-amber-900/50 transition-colors truncate">
+                        Deterred
+                    </button>
+                    <button type="button" data-disposition="false_positive"
+                        class="verdict-btn py-1.5 px-1.5 rounded-md text-[10px] font-semibold bg-emerald-950/40 border border-emerald-800/50 text-emerald-300 hover:bg-emerald-900/50 transition-colors truncate">
+                        False Positive
+                    </button>
+                </div>
             `);
+
+            const bodyEl = card.querySelector('.alert-card-body');
+            if (bodyEl) {
+                bodyEl.addEventListener('click', () => {
+                    const latest = activeAlerts.get(alertData.id) || alertData;
+                    openAlertInReview(latest);
+                });
+            }
+
+            card.querySelectorAll('.verdict-btn').forEach(btn => {
+                btn.addEventListener('click', (evt) => {
+                    evt.stopPropagation();
+                    const decision = btn.getAttribute('data-disposition');
+                    handleAlertDecision(alertData.id, decision);
+                });
+            });
 
             list.prepend(card);
 
             if (!silent) {
                 playPing();
-                // Show banner
                 const banner = document.getElementById('hud-alert-banner');
                 banner.textContent = DOMPurify.sanitize(alertData.description);
                 banner.classList.remove('opacity-0');
@@ -651,26 +807,96 @@
             }
         }
 
-        async function handleAlertDecision(id, decision) {
+        async function handleAlertDecision(id, decision, reviewNote = null) {
             try {
-                // Instantly remove from view
+                // Optimistically remove from live feed
                 const card = document.getElementById(`alert-card-${id}`);
                 if (card) card.remove();
                 activeAlerts.delete(id);
                 updateAlertCounter();
+                ensureAlertsEmptyState();
 
-                if (activeAlerts.size === 0) {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
+                const res = await fetch(window.API_URL + `/api/alerts/${encodeURIComponent(id)}/disposition`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ disposition: decision, review_note: reviewNote }),
+                });
+                if (!res.ok) {
+                    throw new Error(`Disposition save failed (${res.status})`);
                 }
+                const payload = await res.json();
+                if (currentReviewAlert && currentReviewAlert.id === id && payload.alert) {
+                    currentReviewAlert = { ...currentReviewAlert, ...payload.alert };
+                    renderIncidentDispositionState();
+                }
+                if (document.getElementById('view-history').classList.contains('active')) {
+                    loadHistory();
+                }
+                return payload.alert || null;
+            } catch (e) {
+                console.error('Disposition update failed', e);
+                return null;
+            }
+        }
 
-                // Ping backend to archive
-                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
-            } catch (e) { console.error('Archive failed', e); }
+        function openAlertInReview(alertData) {
+            currentReviewAlert = { ...alertData };
+            navSwitch('view-incident');
+            const vid = document.getElementById('incident-video');
+            const emptyEl = document.getElementById('incident-empty');
+            const titleEl = document.getElementById('player-title');
+
+            titleEl.textContent = `${alertData.camera_id || 'CAM'} • ${alertData.description || 'Alert Clip'}`;
+            if (alertData.video_url) {
+                emptyEl.classList.add('hidden');
+                vid.src = resolveAssetUrl(alertData.video_url);
+                vid.play().catch(() => { });
+            } else {
+                vid.pause();
+                vid.removeAttribute('src');
+                vid.load();
+                emptyEl.classList.remove('hidden');
+            }
+            renderIncidentDispositionState();
+        }
+
+        function renderIncidentDispositionState() {
+            const controls = document.getElementById('incident-verdict-controls');
+            const badge = document.getElementById('incident-disposition-badge');
+            const subtitle = document.getElementById('incident-actions-subtitle');
+            if (!controls || !badge || !subtitle) return;
+
+            if (!currentReviewAlert) {
+                controls.classList.add('hidden');
+                badge.classList.add('hidden');
+                subtitle.textContent = 'Share or download this incident clip for law enforcement.';
+                return;
+            }
+
+            controls.classList.remove('hidden');
+            const disp = currentReviewAlert.disposition || 'unreviewed';
+            const meta = getDispositionMeta(disp);
+            badge.className = `inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${meta.badgeClass}`;
+            badge.textContent = meta.label;
+            badge.classList.remove('hidden');
+
+            const reviewerSuffix = currentReviewAlert.reviewed_by ? ` • Reviewed by ${currentReviewAlert.reviewed_by}` : '';
+            subtitle.textContent = `Alert ${currentReviewAlert.camera_id || ''} (${Math.round((currentReviewAlert.confidence || 0) * 100)}% confidence)${reviewerSuffix}`;
+
+            controls.querySelectorAll('.incident-verdict-btn').forEach(btn => {
+                const btnDisp = btn.getAttribute('data-incident-disposition');
+                const btnMeta = getDispositionMeta(btnDisp);
+                btn.className = `incident-verdict-btn py-2 px-3 rounded-lg text-xs font-semibold border transition-colors ${btnDisp === disp ? btnMeta.btnActiveClass : btnMeta.btnIdleClass}`;
+            });
+        }
+
+        async function submitIncidentDisposition(decision) {
+            if (!currentReviewAlert) return;
+            const updated = await handleAlertDecision(currentReviewAlert.id, decision);
+            if (updated) {
+                currentReviewAlert = { ...currentReviewAlert, ...updated };
+                renderIncidentDispositionState();
+            }
         }
 
         async function clearAlerts() {
@@ -682,77 +908,210 @@
         }
 
         // --- HISTORY VIEW ---
-        function filterHistory(query) {
-            query = query.toLowerCase();
-            const rows = document.querySelectorAll('#history-table-body tr');
-            rows.forEach(row => {
-                if (row.children.length > 1) {
-                    row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
+        function setHistoryDispositionFilter(filter) {
+            activeHistoryDispositionFilter = filter;
+            document.querySelectorAll('.history-filter-pill').forEach(pill => {
+                const pillFilter = pill.getAttribute('data-filter');
+                if (pillFilter === filter) {
+                    pill.className = 'history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-primary/20 border-primary text-primary';
+                } else {
+                    pill.className = 'history-filter-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500';
                 }
+            });
+            renderHistoryRows();
+        }
+
+        function filterHistory(query) {
+            activeHistorySearchQuery = (query || '').toLowerCase().trim();
+            renderHistoryRows();
+        }
+
+        function updateHistoryFilterCounts() {
+            const counts = {
+                all: historyAlertsCache.length,
+                confirmed_theft: 0,
+                deterred: 0,
+                false_positive: 0,
+                unreviewed: 0,
+            };
+            historyAlertsCache.forEach(a => {
+                const d = a.disposition || 'unreviewed';
+                if (counts[d] !== undefined) counts[d] += 1;
+                else counts.unreviewed += 1;
+            });
+            Object.entries(counts).forEach(([key, count]) => {
+                const el = document.querySelector(`#history-disposition-filters [data-count="${key}"]`);
+                if (el) el.textContent = String(count);
+            });
+        }
+
+        async function relabelHistoryAlert(alertId, decision) {
+            const updated = await handleAlertDecision(alertId, decision);
+            if (updated) {
+                const idx = historyAlertsCache.findIndex(item => item.id === alertId);
+                if (idx !== -1) {
+                    historyAlertsCache[idx] = { ...historyAlertsCache[idx], ...updated };
+                }
+                updateHistoryFilterCounts();
+                renderHistoryRows();
+            }
+        }
+
+        function renderHistoryRows() {
+            const tbody = document.getElementById('history-table-body');
+            if (!tbody) return;
+
+            const filtered = historyAlertsCache.filter(a => {
+                const disp = a.disposition || 'unreviewed';
+                if (activeHistoryDispositionFilter !== 'all' && disp !== activeHistoryDispositionFilter) {
+                    return false;
+                }
+                if (activeHistorySearchQuery) {
+                    const haystack = `${a.description || ''} ${a.camera_id || ''} ${a.id || ''} ${disp} ${a.reviewed_by || ''}`.toLowerCase();
+                    if (!haystack.includes(activeHistorySearchQuery)) return false;
+                }
+                return true;
+            });
+
+            if (filtered.length === 0) {
+                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No alerts match the current filter.</td></tr>`);
+                return;
+            }
+
+            tbody['innerHTML'] = '';
+            filtered.forEach(a => {
+                const row = document.createElement('tr');
+                row.className = 'hover:bg-slate-800/30 transition-colors group';
+                row.dataset.alertId = a.id;
+                row.dataset.disposition = a.disposition || 'unreviewed';
+
+                let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
+                if (a.video_url) {
+                    thumb = `<video src="${resolveAssetUrl(a.video_url)}" muted preload="metadata" class="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity"></video>`;
+                } else if (a.frame_b64) {
+                    thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity" />`;
+                }
+
+                const disp = a.disposition || 'unreviewed';
+                const meta = getDispositionMeta(disp);
+                const confPercent = Math.round((a.confidence || 0) * 100);
+                const reviewerLine = a.reviewed_by
+                    ? `<div class="text-[10px] text-slate-500 mt-1 truncate max-w-[200px]" title="${a.reviewed_by}">by ${a.reviewed_by}</div>`
+                    : '';
+
+                const relabelButtons = ['confirmed_theft', 'deterred', 'false_positive'].map(opt => {
+                    const optMeta = getDispositionMeta(opt);
+                    const cls = opt === disp ? optMeta.btnActiveClass : optMeta.btnIdleClass;
+                    return `<button type="button" data-relabel="${opt}" class="history-relabel-btn px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${cls}">${optMeta.shortLabel}</button>`;
+                }).join('');
+
+                const tdThumb = document.createElement('td');
+                tdThumb.className = 'px-6 py-4';
+                tdThumb['innerHTML'] = DOMPurify.sanitize(`
+                    <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
+                        ${thumb}
+                    </div>
+                `);
+
+                const tdEvent = document.createElement('td');
+                tdEvent.className = 'px-6 py-4';
+                tdEvent['innerHTML'] = DOMPurify.sanitize(`
+                    <span class="font-bold text-sm text-white">${a.description || 'Alert Event'}</span>
+                    <div class="text-xs text-slate-500 font-mono mt-1">P-${a.person_id || 0} • ${confPercent}% • ID: ...${(a.id || '').slice(-8)}</div>
+                `);
+
+                const tdLocation = document.createElement('td');
+                tdLocation.className = 'px-6 py-4';
+                tdLocation['innerHTML'] = DOMPurify.sanitize(`
+                    <span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span>
+                `);
+
+                const tdDecision = document.createElement('td');
+                tdDecision.className = 'px-6 py-4';
+                tdDecision['innerHTML'] = DOMPurify.sanitize(`
+                    <div class="flex flex-col items-start gap-1.5">
+                        <span class="disposition-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${meta.badgeClass}">${meta.label}</span>
+                        ${reviewerLine}
+                        <div class="flex flex-wrap gap-1 pt-0.5">
+                            ${relabelButtons}
+                        </div>
+                    </div>
+                `);
+
+                const tdActions = document.createElement('td');
+                tdActions.className = 'px-6 py-4 text-right';
+                tdActions['innerHTML'] = DOMPurify.sanitize(`
+                    <button type="button" class="history-review-btn inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                        <span class="material-symbols-outlined text-xl">play_circle</span>
+                        <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
+                    </button>
+                `);
+
+                row.append(tdThumb, tdEvent, tdLocation, tdDecision, tdActions);
+
+                row.querySelectorAll('.history-relabel-btn').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        relabelHistoryAlert(a.id, btn.getAttribute('data-relabel'));
+                    });
+                });
+
+                const reviewBtn = row.querySelector('.history-review-btn');
+                if (reviewBtn) {
+                    reviewBtn.addEventListener('click', () => openAlertInReview(a));
+                }
+
+                tbody.appendChild(row);
             });
         }
 
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching alert records...</div></td></tr>`);
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from server.</td></tr>`);
                     return;
                 }
                 const d = await r.json();
-                if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                historyAlertsCache = Array.isArray(d.alerts) ? d.alerts : [];
+                updateHistoryFilterCounts();
+                if (historyAlertsCache.length === 0) {
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No alerts found.</td></tr>`);
                     return;
                 }
-
-                tbody['innerHTML'] = '';
-                d.alerts.forEach(a => {
-                    const row = document.createElement('tr');
-                    row.className = 'hover:bg-slate-800/30 transition-colors group';
-
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
-
-                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
-                    } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
-                    }
-
-                    const statusBadge = a.archived
-                        ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
-                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
-
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
-                    `);
-                    tbody.appendChild(row);
-                });
-
+                renderHistoryRows();
             } catch (e) {
                 tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+            }
+        }
+
+        async function exportLabeledSet(format = 'csv') {
+            try {
+                const params = new URLSearchParams({ format });
+                if (
+                    document.getElementById('view-history').classList.contains('active') &&
+                    ['confirmed_theft', 'deterred', 'false_positive'].includes(activeHistoryDispositionFilter)
+                ) {
+                    params.set('disposition', activeHistoryDispositionFilter);
+                }
+                const url = `${window.API_URL}/api/alerts/export?${params.toString()}`;
+                const res = await fetch(url);
+                if (!res.ok) {
+                    throw new Error(`Export failed (${res.status})`);
+                }
+                const blob = await res.blob();
+                const downloadUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = downloadUrl;
+                a.download = format === 'csv' ? 'sentryai_labeled_alerts.csv' : 'sentryai_labeled_alerts.json';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(downloadUrl);
+            } catch (e) {
+                console.error('Export failed', e);
+                alert('Failed to export labeled alerts.');
             }
         }
 
@@ -771,6 +1130,8 @@
                     const block = document.createElement('div');
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
                     block.onclick = () => {
+                        currentReviewAlert = null;
+                        renderIncidentDispositionState();
                         document.getElementById('incident-empty').classList.add('hidden');
                         document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
                         document.getElementById('incident-video').play();

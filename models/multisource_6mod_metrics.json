@@ -1,0 +1,252 @@
+{
+  "model": "Six-Modality Multi-Source Shoplifting Ensemble (R(2+1)D-18 + MC3-18 RGB + Frame-Diff MC3-18 + CLIP ViT-B/32 + ConvNeXt-S/T + YOLO11n-Pose)",
+  "matched_dataset_clips": 368,
+  "matched_sources": {
+    "dcsass": 119,
+    "mathusan2003": 8,
+    "sd2": 20,
+    "sentinel_eye": 38,
+    "shop_dataset": 4,
+    "yz613": 179
+  },
+  "protocol_1_5fold_multisource_cv": {
+    "abtt2_mkl_c3": {
+      "accuracy": 0.8614,
+      "precision": 0.8594,
+      "recall": 0.873,
+      "f1": 0.8661,
+      "roc_auc": 0.9114,
+      "tp": 165,
+      "fn": 24,
+      "fp": 27,
+      "tn": 152,
+      "per_source": {
+        "dcsass": {
+          "n": 119,
+          "accuracy": 0.8487,
+          "roc_auc": 0.9209
+        },
+        "mathusan2003": {
+          "n": 8,
+          "accuracy": 0.25,
+          "roc_auc": 0.0625
+        },
+        "sd2": {
+          "n": 20,
+          "accuracy": 0.65,
+          "roc_auc": 0.74
+        },
+        "sentinel_eye": {
+          "n": 38,
+          "accuracy": 0.9474,
+          "roc_auc": 0.9832
+        },
+        "shop_dataset": {
+          "n": 4,
+          "accuracy": 0.75,
+          "roc_auc": 1.0
+        },
+        "yz613": {
+          "n": 179,
+          "accuracy": 0.905,
+          "roc_auc": 0.9305
+        }
+      }
+    },
+    "zca_mkl_c3": {
+      "accuracy": 0.856,
+      "precision": 0.8469,
+      "recall": 0.8783,
+      "f1": 0.8623,
+      "roc_auc": 0.9126,
+      "tp": 166,
+      "fn": 23,
+      "fp": 30,
+      "tn": 149,
+      "per_source": {
+        "dcsass": {
+          "n": 119,
+          "accuracy": 0.8571,
+          "roc_auc": 0.9246
+        },
+        "mathusan2003": {
+          "n": 8,
+          "accuracy": 0.25,
+          "roc_auc": 0.0625
+        },
+        "sd2": {
+          "n": 20,
+          "accuracy": 0.6,
+          "roc_auc": 0.76
+        },
+        "sentinel_eye": {
+          "n": 38,
+          "accuracy": 0.9211,
+          "roc_auc": 0.986
+        },
+        "shop_dataset": {
+          "n": 4,
+          "accuracy": 0.75,
+          "roc_auc": 1.0
+        },
+        "yz613": {
+          "n": 179,
+          "accuracy": 0.8994,
+          "roc_auc": 0.9348
+        }
+      }
+    },
+    "centered_mkl_c5": {
+      "accuracy": 0.8397,
+      "precision": 0.8316,
+      "recall": 0.8624,
+      "f1": 0.8468,
+      "roc_auc": 0.9103,
+      "tp": 163,
+      "fn": 26,
+      "fp": 33,
+      "tn": 146,
+      "per_source": {
+        "dcsass": {
+          "n": 119,
+          "accuracy": 0.8403,
+          "roc_auc": 0.9124
+        },
+        "mathusan2003": {
+          "n": 8,
+          "accuracy": 0.25,
+          "roc_auc": 0.0625
+        },
+        "sd2": {
+          "n": 20,
+          "accuracy": 0.65,
+          "roc_auc": 0.8
+        },
+        "sentinel_eye": {
+          "n": 38,
+          "accuracy": 0.8947,
+          "roc_auc": 0.9748
+        },
+        "shop_dataset": {
+          "n": 4,
+          "accuracy": 0.75,
+          "roc_auc": 1.0
+        },
+        "yz613": {
+          "n": 179,
+          "accuracy": 0.8771,
+          "roc_auc": 0.9322
+        }
+      }
+    }
+  },
+  "protocol_2_6source_loso_unseen_cameras": {
+    "centered_mkl_c5": {
+      "accuracy": 0.663,
+      "precision": 0.7019,
+      "recall": 0.5979,
+      "f1": 0.6457,
+      "roc_auc": 0.7257,
+      "tp": 113,
+      "fn": 76,
+      "fp": 48,
+      "tn": 131,
+      "per_source": {
+        "dcsass": {
+          "n": 119,
+          "accuracy": 0.6471,
+          "roc_auc": 0.6661
+        },
+        "mathusan2003": {
+          "n": 8,
+          "accuracy": 0.625,
+          "roc_auc": 0.625
+        },
+        "sd2": {
+          "n": 20,
+          "accuracy": 0.5,
+          "roc_auc": 0.55
+        },
+        "sentinel_eye": {
+          "n": 38,
+          "accuracy": 0.6053,
+          "roc_auc": 0.6331
+        },
+        "shop_dataset": {
+          "n": 4,
+          "accuracy": 0.75,
+          "roc_auc": 1.0
+        },
+        "yz613": {
+          "n": 179,
+          "accuracy": 0.7039,
+          "roc_auc": 0.8122
+        }
+      }
+    },
+    "abtt2_mkl_c3": {
+      "accuracy": 0.6413,
+      "precision": 0.6686,
+      "recall": 0.5979,
+      "f1": 0.6313,
+      "roc_auc": 0.7076,
+      "tp": 113,
+      "fn": 76,
+      "fp": 56,
+      "tn": 123,
+      "per_source": {
+        "dcsass": {
+          "n": 119,
+          "accuracy": 0.5882,
+          "roc_auc": 0.6565
+        },
+        "mathusan2003": {
+          "n": 8,
+          "accuracy": 0.75,
+          "roc_auc": 0.625
+        },
+        "sd2": {
+          "n": 20,
+          "accuracy": 0.5,
+          "roc_auc": 0.6
+        },
+        "sentinel_eye": {
+          "n": 38,
+          "accuracy": 0.5789,
+          "roc_auc": 0.6499
+        },
+        "shop_dataset": {
+          "n": 4,
+          "accuracy": 0.75,
+          "roc_auc": 1.0
+        },
+        "yz613": {
+          "n": 179,
+          "accuracy": 0.6983,
+          "roc_auc": 0.7951
+        }
+      }
+    }
+  },
+  "full_track_benchmarks": {
+    "dense_5win_3dcnn_plus_motion_499clips": {
+      "n_clips": 499,
+      "cv5_accuracy": 0.8317,
+      "cv5_roc_auc": 0.9084,
+      "holdout_20pct_accuracy": 0.86,
+      "holdout_20pct_roc_auc": 0.9312,
+      "loso_pooled_accuracy": 0.6854,
+      "loso_macro_accuracy": 0.6777,
+      "loso_roc_auc": 0.743
+    },
+    "clip_vitb32_plus_convnext_s_mc3_494clips": {
+      "n_clips": 494,
+      "cv5_accuracy": 0.8279,
+      "cv5_roc_auc": 0.8827,
+      "holdout_20pct_accuracy": 0.8081,
+      "holdout_20pct_roc_auc": 0.8612,
+      "shop_dataset_cv5_accuracy": 0.8833
+    }
+  },
+  "elapsed_sec": 34.69
+}

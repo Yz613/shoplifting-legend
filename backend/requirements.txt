@@ -16,3 +16,6 @@ supabase>=2.3.0
 twilio==9.0.4
 scikit-learn>=1.4.0
 joblib>=1.3.0
+torch>=2.2.0
+torchvision>=0.17.0
+transformers>=4.40.0

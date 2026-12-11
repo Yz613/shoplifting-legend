@@ -57,8 +57,18 @@ def run_evaluation():
 
     kinematic_clf = None
     multimodal_clf = None
+    multisource_clf = None
     kinematic_thr = float(os.environ.get("KINEMATIC_THRESHOLD", "0.50"))
-    if eval_mode == "multimodal":
+    if eval_mode == "multisource_6mod":
+        from backend.multisource_6mod_classifier import MultiSource6ModDetector
+        multisource_clf = MultiSource6ModDetector(
+            bundle_path=os.environ.get("MULTISOURCE_BUNDLE", "models/multisource_6mod_ensemble.joblib"),
+            pose_weights=os.environ.get("KINEMATIC_POSE_WEIGHTS", "yolo11n-pose.pt"),
+            mode=os.environ.get("MULTISOURCE_MODE", "abtt2"),
+        )
+        detector = None
+        print(f"Evaluation mode: multisource 6-modality ensemble (threshold={kinematic_thr:.2f})")
+    elif eval_mode == "multimodal":
         from backend.multimodal_classifier import MultimodalShopliftingClassifier
         multimodal_clf = MultimodalShopliftingClassifier(
             bundle_path=os.environ.get("MULTIMODAL_BUNDLE", "models/multimodal_90_ensemble.joblib"),
@@ -98,6 +108,8 @@ def run_evaluation():
         print(f"Evaluation runtime: {runtime.summary_line()}")
 
     def _predict(vid: str) -> bool:
+        if multisource_clf is not None:
+            return bool(multisource_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
         if multimodal_clf is not None:
             return bool(multimodal_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
         if kinematic_clf is not None:

@@ -1,13 +1,17 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { StyleSheet, SafeAreaView, StatusBar, Platform, BackHandler, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import {
+  PUBLIC_URL,
+  isAllowedWebViewUrl,
+  rewriteLocalhostOAuthRedirect,
+} from './webviewSecurity';
 
 export default function App() {
   const webViewRef = useRef(null);
 
   // Connect to the public Render URL
-  const publicUrl = 'https://shopliftguard-backend.onrender.com';
-  const [currentUrl, setCurrentUrl] = useState(publicUrl);
+  const [currentUrl, setCurrentUrl] = useState(PUBLIC_URL);
   const [key, setKey] = useState(1);
 
   // Handle Android physical back button
@@ -24,15 +28,15 @@ export default function App() {
   }, []);
 
   const onShouldStartLoadWithRequest = (request) => {
-    // Intercept Google's redirect back to localhost
-    // We rewrite the URL to use our public localtunnel URL and force the WebView to load it
-    if (request.url.startsWith('http://localhost:8000/auth')) {
-      const newUrl = request.url.replace('http://localhost:8000', publicUrl);
-      setCurrentUrl(newUrl);
+    const url = request?.url;
+    // Intercept Google's redirect back to localhost and rewrite to the public HTTPS backend
+    const rewrittenUrl = rewriteLocalhostOAuthRedirect(url, PUBLIC_URL);
+    if (rewrittenUrl) {
+      setCurrentUrl(rewrittenUrl);
       setKey(prev => prev + 1);
       return false;
     }
-    return true;
+    return isAllowedWebViewUrl(url);
   };
 
   return (
@@ -44,13 +48,13 @@ export default function App() {
         source={{ uri: currentUrl }}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         style={styles.webview}
-        originWhitelist={['*']}
+        originWhitelist={['https://*']}
         allowsInlineMediaPlayback={true}
         bounces={false}
         javaScriptEnabled={true}
         domStorageEnabled={true}
         sharedCookiesEnabled={true}
-        thirdPartyCookiesEnabled={true}
+        thirdPartyCookiesEnabled={false}
       />
     </SafeAreaView>
   );

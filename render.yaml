@@ -12,6 +12,12 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: TRUSTED_PROXY_HOSTS
+        sync: false
       # Supabase
       - key: SUPABASE_URL
         sync: false

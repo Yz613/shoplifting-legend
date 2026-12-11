@@ -381,18 +381,49 @@
                     </div>
 
                     <div
-                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex justify-between items-center">
-                        <div>
-                            <p class="text-xs text-slate-400 uppercase font-bold">Actions</p>
-                            <p class="text-sm text-slate-300">Share or download this incident clip for law enforcement.
-                            </p>
+                        class="mt-6 p-4 rounded-xl bg-slate-800/60 border border-slate-700 flex flex-col gap-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <p class="text-xs text-slate-400 uppercase font-bold tracking-wider">Incident Triage &amp; Actions</p>
+                                <p id="incident-reviewer-attribution" class="text-xs text-slate-400 mt-1">Select an alert clip to record a structured verdict, or download the recording.</p>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <span id="incident-current-verdict-badge" class="hidden"></span>
+                                <button
+                                    onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
+                                    class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors">
+                                    <span class="material-symbols-outlined text-sm">download</span> Download Clip
+                                </button>
+                            </div>
                         </div>
-                        <div class="flex gap-3">
-                            <button
-                                onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
-                                <span class="material-symbols-outlined text-sm">download</span> Download Clip
-                            </button>
+
+                        <div id="incident-verdict-controls" class="hidden flex-col gap-3 pt-3 border-t border-slate-700/80">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="text-xs font-semibold text-slate-400 mr-1">Verdict:</span>
+                                <button type="button" data-verdict="confirmed_theft" onclick="selectIncidentVerdict('confirmed_theft')"
+                                    class="incident-verdict-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-red-500/40 bg-red-500/10 text-red-300 hover:bg-red-500/20 transition-colors flex items-center gap-1.5">
+                                    <span class="material-symbols-outlined text-[15px]">gpp_bad</span> Confirmed Theft
+                                </button>
+                                <button type="button" data-verdict="false_positive" onclick="selectIncidentVerdict('false_positive')"
+                                    class="incident-verdict-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-600 bg-slate-800 text-slate-300 hover:bg-slate-700 transition-colors flex items-center gap-1.5">
+                                    <span class="material-symbols-outlined text-[15px]">verified</span> False Positive
+                                </button>
+                                <button type="button" data-verdict="needs_followup" onclick="selectIncidentVerdict('needs_followup')"
+                                    class="incident-verdict-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition-colors flex items-center gap-1.5">
+                                    <span class="material-symbols-outlined text-[15px]">flag</span> Needs Follow-up
+                                </button>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-3">
+                                <input type="text" id="incident-review-notes" maxlength="500"
+                                    placeholder="Add optional review note (e.g., staff restocking aisle 3, partial occlusion)..."
+                                    class="flex-1 min-w-[240px] bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary" />
+                                <button type="button" id="btn-save-verdict" onclick="submitIncidentVerdict()"
+                                    class="bg-primary hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors">
+                                    <span class="material-symbols-outlined text-[15px]">save</span> Save Verdict
+                                </button>
+                                <span id="incident-verdict-status" class="text-xs text-emerald-400 font-medium hidden"></span>
+                            </div>
                         </div>
                     </div>
                 </main>
@@ -405,38 +436,82 @@
         <div id="view-history"
             class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
             <header
-                class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
-                <div class="flex flex-col gap-1">
-                    <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
-                    <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
+                class="flex flex-wrap items-center justify-between gap-4 px-8 py-5 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
+                <div class="flex flex-col gap-0.5">
+                    <h1 class="text-white text-2xl font-bold tracking-tight uppercase">Alerts History Log</h1>
+                    <p class="text-slate-400 text-sm">Audit operator verdicts, review notes, and export labeled clips.</p>
                 </div>
-                <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
-                    <input type="text" id="history-search-input" placeholder="Search archived alerts..."
-                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
-                        onkeyup="filterHistory(this.value)">
+                <div class="flex items-center gap-3">
+                    <div class="relative w-80">
+                        <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-[18px]">search</span>
+                        <input type="text" id="history-search-input" placeholder="Search alerts, cameras, or reviewers..."
+                            class="w-full bg-slate-900 border border-slate-700 rounded-lg h-10 pl-9 pr-3 text-sm text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary placeholder:text-slate-500"
+                            oninput="applyHistoryFilters()">
+                    </div>
+                    <button type="button" id="btn-export-hard-cases" onclick="exportHardCases()"
+                        class="inline-flex items-center gap-2 px-4 h-10 bg-primary hover:bg-primary/90 text-white rounded-lg text-xs font-semibold transition-colors shrink-0 shadow-sm">
+                        <span class="material-symbols-outlined text-[18px]">download</span>
+                        <span>Export Hard Cases</span>
+                    </button>
                 </div>
             </header>
 
-            <div class="p-10 max-w-7xl mx-auto w-full">
+            <div class="px-8 py-6 max-w-[1600px] mx-auto w-full flex flex-col gap-4">
+                <!-- Filter Row: Disposition Chips + Camera Dropdown -->
+                <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex flex-wrap items-center gap-2" id="history-filter-chips">
+                        <button type="button" data-filter="all" onclick="setHistoryDispositionFilter('all')"
+                            class="history-filter-chip px-3 py-1.5 rounded-lg text-xs font-medium bg-primary/20 text-blue-300 border border-primary/50 transition-colors">
+                            All (0)
+                        </button>
+                        <button type="button" data-filter="confirmed_theft" onclick="setHistoryDispositionFilter('confirmed_theft')"
+                            class="history-filter-chip px-3 py-1.5 rounded-lg text-xs font-medium bg-panel-dark text-slate-300 border border-slate-700 hover:bg-slate-800 hover:text-white transition-colors">
+                            Confirmed Theft (0)
+                        </button>
+                        <button type="button" data-filter="false_positive" onclick="setHistoryDispositionFilter('false_positive')"
+                            class="history-filter-chip px-3 py-1.5 rounded-lg text-xs font-medium bg-panel-dark text-slate-300 border border-slate-700 hover:bg-slate-800 hover:text-white transition-colors">
+                            False Positive (0)
+                        </button>
+                        <button type="button" data-filter="needs_followup" onclick="setHistoryDispositionFilter('needs_followup')"
+                            class="history-filter-chip px-3 py-1.5 rounded-lg text-xs font-medium bg-panel-dark text-slate-300 border border-slate-700 hover:bg-slate-800 hover:text-white transition-colors">
+                            Needs Follow-up (0)
+                        </button>
+                        <button type="button" data-filter="unresolved" onclick="setHistoryDispositionFilter('unresolved')"
+                            class="history-filter-chip px-3 py-1.5 rounded-lg text-xs font-medium bg-panel-dark text-slate-300 border border-slate-700 hover:bg-slate-800 hover:text-white transition-colors">
+                            Unresolved (0)
+                        </button>
+                    </div>
+                    <div class="relative">
+                        <select id="history-camera-filter" onchange="applyHistoryFilters()"
+                            class="appearance-none pl-3 pr-9 py-1.5 bg-panel-dark border border-slate-700 rounded-lg text-xs font-medium text-slate-200 focus:outline-none focus:border-primary cursor-pointer">
+                            <option value="all">All Cameras</option>
+                        </select>
+                        <span class="material-symbols-outlined pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[18px]">keyboard_arrow_down</span>
+                    </div>
+                </div>
+
+                <!-- Full-Width History Table -->
                 <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
-                    <table class="w-full text-left border-collapse">
-                        <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
-                            <tr>
-                                <th class="px-6 py-4">Thumbnail</th>
-                                <th class="px-6 py-4">Detection Event</th>
-                                <th class="px-6 py-4">Location</th>
-                                <th class="px-6 py-4">Decision</th>
-                                <th class="px-6 py-4 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
-                            <!-- Populated by JS -->
-                            <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
-                            </tr>
-                        </tbody>
-                    </table>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead class="bg-slate-900/70 font-semibold uppercase text-[11px] text-slate-400 tracking-wider border-b border-slate-800">
+                                <tr>
+                                    <th class="px-5 py-3.5 w-36">Thumbnail</th>
+                                    <th class="px-5 py-3.5">Detection Event</th>
+                                    <th class="px-5 py-3.5 w-32">Location</th>
+                                    <th class="px-5 py-3.5 w-44">Decision</th>
+                                    <th class="px-5 py-3.5">Reviewer &amp; Notes</th>
+                                    <th class="px-5 py-3.5 text-right w-40">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-table-body" class="divide-y divide-slate-800/80 text-sm">
+                                <!-- Populated by JS -->
+                                <tr>
+                                    <td colspan="6" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         </div>
@@ -540,6 +615,19 @@
                         if (descEl) descEl.appendChild(badge);
                     }
                 }
+                else if (msg.type === 'alert_disposition_updated') {
+                    const updatedId = msg.alert_id || (msg.data && msg.data.id);
+                    if (updatedId) {
+                        removeActiveAlertCard(updatedId);
+                        if (currentReviewAlert && currentReviewAlert.id === updatedId && msg.data) {
+                            currentReviewAlert = { ...currentReviewAlert, ...msg.data };
+                            renderIncidentReviewControls(currentReviewAlert);
+                        }
+                    }
+                    if (document.getElementById('view-history').classList.contains('active')) {
+                        loadHistory();
+                    }
+                }
                 else if (msg.type === 'alerts_cleared') {
                     document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
                         <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
@@ -588,6 +676,180 @@
             }
         }
 
+        // --- DISPOSITION HELPERS ---
+        const DISPOSITION_META = {
+            confirmed_theft: {
+                label: 'Confirmed Theft',
+                badgeClass: 'bg-red-500/15 border border-red-500/40 text-red-300',
+            },
+            false_positive: {
+                label: 'False Positive',
+                badgeClass: 'bg-slate-700/70 border border-slate-600 text-slate-300',
+            },
+            needs_followup: {
+                label: 'Needs Follow-up',
+                badgeClass: 'bg-amber-500/15 border border-amber-500/40 text-amber-300',
+            },
+            archived_legacy: {
+                label: 'Archived (Legacy)',
+                badgeClass: 'bg-transparent border border-slate-600 text-slate-400',
+            },
+            unresolved: {
+                label: 'Unresolved',
+                badgeClass: 'bg-transparent border border-slate-500 text-slate-200',
+            },
+        };
+
+        function getEffectiveDisposition(alertObj) {
+            if (alertObj && alertObj.disposition && DISPOSITION_META[alertObj.disposition]) {
+                return alertObj.disposition;
+            }
+            if (alertObj && alertObj.archived) {
+                return 'archived_legacy';
+            }
+            return 'unresolved';
+        }
+
+        function getFilterBucket(alertObj) {
+            const eff = getEffectiveDisposition(alertObj);
+            if (eff === 'archived_legacy' || eff === 'unresolved') return 'unresolved';
+            return eff;
+        }
+
+        function renderDecisionBadgeHtml(alertObj) {
+            const key = getEffectiveDisposition(alertObj);
+            const meta = DISPOSITION_META[key] || DISPOSITION_META.unresolved;
+            return `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium ${meta.badgeClass}">${DOMPurify.sanitize(meta.label)}</span>`;
+        }
+
+        function removeActiveAlertCard(id) {
+            const card = document.getElementById(`alert-card-${id}`);
+            if (card) card.remove();
+            activeAlerts.delete(id);
+            updateAlertCounter();
+
+            if (activeAlerts.size === 0) {
+                document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
+                    <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                        <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
+                        <p class="text-sm">All clear. Monitoring active.</p>
+                    </div>
+                `);
+            }
+        }
+
+        // --- INCIDENT REVIEW VERDICT STATE ---
+        let currentReviewAlert = null;
+        let selectedIncidentVerdict = null;
+
+        function openIncidentReview(alertData) {
+            currentReviewAlert = alertData;
+            navSwitch('view-incident');
+
+            const vid = document.getElementById('incident-video');
+            const empty = document.getElementById('incident-empty');
+            const titleEl = document.getElementById('player-title');
+
+            const safeDesc = DOMPurify.sanitize(alertData.description || 'Alert Clip');
+            const safeCam = DOMPurify.sanitize(alertData.camera_id || '');
+            titleEl.textContent = safeCam ? `${safeCam} — ${safeDesc}` : safeDesc;
+
+            if (alertData.video_url) {
+                empty.classList.add('hidden');
+                vid.src = alertData.video_url.startsWith('http') ? alertData.video_url : (window.API_URL + alertData.video_url);
+                vid.play().catch(() => { });
+            } else {
+                vid.removeAttribute('src');
+                vid.load();
+                empty.classList.remove('hidden');
+            }
+
+            renderIncidentReviewControls(alertData);
+        }
+
+        function clearIncidentAlertContext() {
+            currentReviewAlert = null;
+            selectedIncidentVerdict = null;
+            const controls = document.getElementById('incident-verdict-controls');
+            controls.classList.add('hidden');
+            controls.classList.remove('flex');
+            const badge = document.getElementById('incident-current-verdict-badge');
+            badge.classList.add('hidden');
+            badge['innerHTML'] = '';
+            document.getElementById('incident-reviewer-attribution').textContent = 'Share or download this incident clip for law enforcement.';
+        }
+
+        function renderIncidentReviewControls(alertData) {
+            const controls = document.getElementById('incident-verdict-controls');
+            const notesInput = document.getElementById('incident-review-notes');
+            const statusEl = document.getElementById('incident-verdict-status');
+            const attrEl = document.getElementById('incident-reviewer-attribution');
+            const badgeEl = document.getElementById('incident-current-verdict-badge');
+
+            controls.classList.remove('hidden');
+            controls.classList.add('flex');
+            statusEl.classList.add('hidden');
+
+            notesInput.value = alertData.review_notes || '';
+            selectedIncidentVerdict = (alertData.disposition && DISPOSITION_META[alertData.disposition]) ? alertData.disposition : null;
+            updateVerdictButtonStyles();
+
+            badgeEl.classList.remove('hidden');
+            badgeEl['innerHTML'] = DOMPurify.sanitize(renderDecisionBadgeHtml(alertData));
+
+            const currentEmail = window.USER_EMAIL || 'operator';
+            if (alertData.reviewed_by) {
+                const reviewedTime = alertData.reviewed_at ? ` · ${alertData.reviewed_at}` : '';
+                attrEl.textContent = `Reviewed by ${alertData.reviewed_by}${reviewedTime} — Updating as ${currentEmail}`;
+            } else {
+                attrEl.textContent = `Reviewing as ${currentEmail} — Select a verdict and save to record attribution.`;
+            }
+        }
+
+        function selectIncidentVerdict(verdict) {
+            selectedIncidentVerdict = verdict;
+            updateVerdictButtonStyles();
+        }
+
+        function updateVerdictButtonStyles() {
+            const buttons = document.querySelectorAll('.incident-verdict-btn');
+            buttons.forEach(btn => {
+                const isSelected = btn.getAttribute('data-verdict') === selectedIncidentVerdict;
+                btn.classList.toggle('ring-2', isSelected);
+                btn.classList.toggle('ring-white', isSelected);
+                btn.classList.toggle('brightness-125', isSelected);
+            });
+            const saveBtn = document.getElementById('btn-save-verdict');
+            if (saveBtn) {
+                saveBtn.disabled = !selectedIncidentVerdict || !currentReviewAlert;
+            }
+        }
+
+        async function submitIncidentVerdict() {
+            if (!currentReviewAlert || !selectedIncidentVerdict) return;
+            const notes = document.getElementById('incident-review-notes').value.trim();
+            const statusEl = document.getElementById('incident-verdict-status');
+            const saveBtn = document.getElementById('btn-save-verdict');
+
+            saveBtn.disabled = true;
+            try {
+                const updated = await handleAlertDecision(currentReviewAlert.id, selectedIncidentVerdict, notes);
+                if (updated) {
+                    currentReviewAlert = { ...currentReviewAlert, ...updated };
+                    renderIncidentReviewControls(currentReviewAlert);
+                    statusEl.textContent = 'Verdict saved';
+                    statusEl.classList.remove('hidden', 'text-red-400');
+                    statusEl.classList.add('text-emerald-400');
+                }
+            } catch (e) {
+                statusEl.textContent = 'Failed to save verdict';
+                statusEl.classList.remove('hidden', 'text-emerald-400');
+                statusEl.classList.add('text-red-400');
+            } finally {
+                updateVerdictButtonStyles();
+            }
+        }
+
         function addLiveAlert(alertData, silent = false) {
             activeAlerts.set(alertData.id, alertData);
             updateAlertCounter();
@@ -596,48 +858,58 @@
             if (empty) empty.remove();
 
             const list = document.getElementById('alerts-list');
-            const confPercent = Math.round(alertData.confidence * 100);
 
             // Build Tailwind Card
             const card = document.createElement('div');
-            card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
+            card.className = "relative flex flex-col border-b border-primary/20 bg-background-dark";
             card.id = `alert-card-${alertData.id}`;
 
-            let topMedia = '';
-            if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
-            } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
-            }
-
-            card.onclick = () => {
-                navSwitch('view-incident');
-                // If this alert has a clip, auto-play it in the incident player
-                const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
-                }
-            };
+            const safeDesc = DOMPurify.sanitize(alertData.description || '');
+            const safeCam = DOMPurify.sanitize(alertData.camera_id || '');
+            const safeTime = DOMPurify.sanitize(alertData.time_ago || 'Now');
 
             card['innerHTML'] = DOMPurify.sanitize(`
-                <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
-                    <div class="flex flex-col gap-1">
+                <div class="alert-card-main p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
+                    <div class="flex flex-col gap-1 min-w-0">
                         <div class="flex items-center gap-2">
                             <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
-                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
+                            <span class="bg-black/80 px-1.5 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${safeCam}</span>
                         </div>
-                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
+                        <p class="text-[11px] text-slate-300 truncate w-52">${safeDesc}</p>
                     </div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <span class="text-[10px] text-slate-500 font-mono">${safeTime}</span>
                         <span class="material-symbols-outlined text-sm text-slate-400">chevron_right</span>
                     </div>
                 </div>
+                <div class="px-3 pb-2.5 flex items-center gap-1.5">
+                    <button type="button" data-quick-verdict="confirmed_theft"
+                        class="flex-1 py-1 px-1.5 rounded text-[10px] font-semibold bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-red-300 transition-colors">
+                        Theft
+                    </button>
+                    <button type="button" data-quick-verdict="false_positive"
+                        class="flex-1 py-1 px-1.5 rounded text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition-colors">
+                        False Alarm
+                    </button>
+                    <button type="button" data-quick-verdict="needs_followup"
+                        class="flex-1 py-1 px-1.5 rounded text-[10px] font-semibold bg-amber-500/10 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 transition-colors">
+                        Follow-up
+                    </button>
+                </div>
             `);
+
+            card.querySelector('.alert-card-main').addEventListener('click', () => {
+                const latest = activeAlerts.get(alertData.id) || alertData;
+                openIncidentReview(latest);
+            });
+
+            card.querySelectorAll('[data-quick-verdict]').forEach(btn => {
+                btn.addEventListener('click', (evt) => {
+                    evt.stopPropagation();
+                    const verdict = btn.getAttribute('data-quick-verdict');
+                    handleAlertDecision(alertData.id, verdict, '');
+                });
+            });
 
             list.prepend(card);
 
@@ -651,26 +923,31 @@
             }
         }
 
-        async function handleAlertDecision(id, decision) {
+        async function handleAlertDecision(id, decision, reviewNotes = '') {
             try {
-                // Instantly remove from view
-                const card = document.getElementById(`alert-card-${id}`);
-                if (card) card.remove();
-                activeAlerts.delete(id);
-                updateAlertCounter();
-
-                if (activeAlerts.size === 0) {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
+                const resp = await fetch(window.API_URL + `/api/alerts/${encodeURIComponent(id)}/disposition`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        disposition: decision,
+                        review_notes: reviewNotes || null,
+                    }),
+                });
+                if (!resp.ok) {
+                    const errText = await resp.text();
+                    throw new Error(errText || `HTTP ${resp.status}`);
                 }
+                const payload = await resp.json();
+                removeActiveAlertCard(id);
 
-                // Ping backend to archive
-                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
-            } catch (e) { console.error('Archive failed', e); }
+                if (document.getElementById('view-history').classList.contains('active')) {
+                    loadHistory();
+                }
+                return payload.alert || null;
+            } catch (e) {
+                console.error('Disposition save failed', e);
+                throw e;
+            }
         }
 
         async function clearAlerts() {
@@ -682,77 +959,249 @@
         }
 
         // --- HISTORY VIEW ---
+        let historyAlertsCache = [];
+        let activeHistoryDispositionFilter = 'all';
+
+        function setHistoryDispositionFilter(filterKey) {
+            activeHistoryDispositionFilter = filterKey;
+            document.querySelectorAll('.history-filter-chip').forEach(chip => {
+                const isSelected = chip.getAttribute('data-filter') === filterKey;
+                chip.classList.toggle('bg-primary/20', isSelected);
+                chip.classList.toggle('text-blue-300', isSelected);
+                chip.classList.toggle('border-primary/50', isSelected);
+                chip.classList.toggle('bg-panel-dark', !isSelected);
+                chip.classList.toggle('text-slate-300', !isSelected);
+                chip.classList.toggle('border-slate-700', !isSelected);
+            });
+            applyHistoryFilters();
+        }
+
+        function updateHistoryFilterCounts(alerts) {
+            const counts = {
+                all: alerts.length,
+                confirmed_theft: 0,
+                false_positive: 0,
+                needs_followup: 0,
+                unresolved: 0,
+            };
+            alerts.forEach(a => {
+                const bucket = getFilterBucket(a);
+                if (counts[bucket] !== undefined) counts[bucket] += 1;
+            });
+
+            const labels = {
+                all: 'All',
+                confirmed_theft: 'Confirmed Theft',
+                false_positive: 'False Positive',
+                needs_followup: 'Needs Follow-up',
+                unresolved: 'Unresolved',
+            };
+            document.querySelectorAll('.history-filter-chip').forEach(chip => {
+                const key = chip.getAttribute('data-filter');
+                chip.textContent = `${labels[key]} (${counts[key] ?? 0})`;
+            });
+        }
+
+        function populateCameraFilter(alerts) {
+            const select = document.getElementById('history-camera-filter');
+            const prev = select.value || 'all';
+            const cameras = Array.from(new Set(alerts.map(a => a.camera_id).filter(Boolean))).sort();
+            select['innerHTML'] = '';
+            const allOpt = document.createElement('option');
+            allOpt.value = 'all';
+            allOpt.textContent = 'All Cameras';
+            select.appendChild(allOpt);
+            cameras.forEach(cam => {
+                const opt = document.createElement('option');
+                opt.value = cam;
+                opt.textContent = cam;
+                select.appendChild(opt);
+            });
+            if (cameras.includes(prev) || prev === 'all') {
+                select.value = prev;
+            }
+        }
+
+        function applyHistoryFilters() {
+            const query = (document.getElementById('history-search-input')?.value || '').trim().toLowerCase();
+            const camera = document.getElementById('history-camera-filter')?.value || 'all';
+
+            const filtered = historyAlertsCache.filter(a => {
+                const bucket = getFilterBucket(a);
+                const matchesDisp = activeHistoryDispositionFilter === 'all' || bucket === activeHistoryDispositionFilter;
+                const matchesCam = camera === 'all' || a.camera_id === camera;
+                const haystack = [
+                    a.description || '',
+                    a.camera_id || '',
+                    a.reviewed_by || '',
+                    a.review_notes || '',
+                    (DISPOSITION_META[getEffectiveDisposition(a)] || {}).label || '',
+                    a.id || '',
+                ].join(' ').toLowerCase();
+                const matchesQuery = query === '' || haystack.includes(query);
+                return matchesDisp && matchesCam && matchesQuery;
+            });
+
+            renderHistoryRows(filtered);
+        }
+
         function filterHistory(query) {
-            query = query.toLowerCase();
-            const rows = document.querySelectorAll('#history-table-body tr');
-            rows.forEach(row => {
-                if (row.children.length > 1) {
-                    row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
+            const input = document.getElementById('history-search-input');
+            if (input && typeof query === 'string') input.value = query;
+            applyHistoryFilters();
+        }
+
+        function setHistoryStatusRow(message, textClass = 'text-slate-500') {
+            const tbody = document.getElementById('history-table-body');
+            tbody.textContent = '';
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 6;
+            td.className = `px-6 py-10 text-center ${textClass}`;
+            td.textContent = message;
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+        }
+
+        function renderHistoryRows(alerts) {
+            const tbody = document.getElementById('history-table-body');
+            if (!alerts || alerts.length === 0) {
+                setHistoryStatusRow('No matching alerts found.');
+                return;
+            }
+
+            tbody.textContent = '';
+            alerts.forEach(a => {
+                const row = document.createElement('tr');
+                row.className = 'hover:bg-slate-800/40 transition-colors group';
+                row.setAttribute('data-camera', a.camera_id || '');
+                row.setAttribute('data-decision', getFilterBucket(a));
+
+                let thumb = '<div class="w-full h-full bg-slate-900 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
+                if (a.video_url) {
+                    const safeUrl = DOMPurify.sanitize(a.video_url);
+                    thumb = `<video src="${safeUrl}" muted preload="metadata" class="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity"></video>`;
+                } else if (a.frame_b64) {
+                    thumb = `<img src="data:image/jpeg;base64,${DOMPurify.sanitize(a.frame_b64)}" class="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity" />`;
                 }
+
+                const confPct = Math.round((Number(a.confidence) || 0) * 100);
+                const tsStr = DOMPurify.sanitize(a.timestamp_str || '');
+                const safeDesc = DOMPurify.sanitize((a.description || 'ALERT').toUpperCase());
+                const safeCam = DOMPurify.sanitize(a.camera_id || 'CAM-000');
+                const decisionBadge = renderDecisionBadgeHtml(a);
+
+                const effectiveDisp = getEffectiveDisposition(a);
+                let reviewerHtml = '';
+                if (a.reviewed_by || a.review_notes) {
+                    const safeReviewer = DOMPurify.sanitize(a.reviewed_by || 'Unknown reviewer');
+                    const safeNotes = a.review_notes ? DOMPurify.sanitize(a.review_notes) : '';
+                    reviewerHtml = `
+                        <div class="text-sm leading-snug max-w-md">
+                            <span class="font-medium text-blue-300">${safeReviewer}</span>
+                            ${safeNotes ? `<span class="text-slate-400"> · ${safeNotes}</span>` : ''}
+                        </div>
+                    `;
+                } else if (effectiveDisp === 'archived_legacy') {
+                    reviewerHtml = `<div class="text-sm text-slate-500 italic">Legacy archived record</div>`;
+                } else {
+                    reviewerHtml = `<div class="text-sm text-slate-500 italic">Not reviewed yet</div>`;
+                }
+
+                const isUnreviewed = effectiveDisp === 'unresolved' || effectiveDisp === 'archived_legacy';
+                const actionLabel = isUnreviewed ? 'Assign Verdict' : 'Review';
+
+                const makeCell = (className, html) => {
+                    const td = document.createElement('td');
+                    td.className = className;
+                    td.innerHTML = DOMPurify.sanitize(html);
+                    return td;
+                };
+
+                row.appendChild(makeCell(
+                    'px-5 py-3.5',
+                    `<div class="relative w-28 h-16 rounded-lg overflow-hidden bg-black border border-slate-700/80">${thumb}</div>`
+                ));
+                row.appendChild(makeCell(
+                    'px-5 py-3.5',
+                    `<div class="font-semibold text-sm text-slate-100 tracking-tight">${safeDesc}</div>
+                     <div class="text-xs text-slate-400 font-mono mt-1">${confPct}% conf${tsStr ? ' · ' + tsStr : ''}</div>`
+                ));
+                row.appendChild(makeCell(
+                    'px-5 py-3.5',
+                    `<span class="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-xs text-blue-300">${safeCam}</span>`
+                ));
+                row.appendChild(makeCell('px-5 py-3.5', decisionBadge));
+                row.appendChild(makeCell('px-5 py-3.5', reviewerHtml));
+
+                const actionsTd = document.createElement('td');
+                actionsTd.className = 'px-5 py-3.5 text-right';
+                const reviewBtn = document.createElement('button');
+                reviewBtn.type = 'button';
+                reviewBtn.className = 'history-review-btn px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-white text-xs font-semibold transition-colors';
+                reviewBtn.textContent = actionLabel;
+                reviewBtn.addEventListener('click', () => openIncidentReview(a));
+                actionsTd.appendChild(reviewBtn);
+                row.appendChild(actionsTd);
+
+                tbody.appendChild(row);
             });
         }
 
         async function loadHistory() {
-            const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            setHistoryStatusRow('Fetching alert history...', 'text-slate-500 animate-pulse');
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    setHistoryStatusRow('Failed to fetch history from server.');
                     return;
                 }
                 const d = await r.json();
-                if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
-                    return;
-                }
-
-                tbody['innerHTML'] = '';
-                d.alerts.forEach(a => {
-                    const row = document.createElement('tr');
-                    row.className = 'hover:bg-slate-800/30 transition-colors group';
-
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
-
-                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
-                    } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
-                    }
-
-                    const statusBadge = a.archived
-                        ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
-                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
-
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
-                    `);
-                    tbody.appendChild(row);
-                });
-
+                historyAlertsCache = Array.isArray(d.alerts) ? d.alerts : [];
+                updateHistoryFilterCounts(historyAlertsCache);
+                populateCameraFilter(historyAlertsCache);
+                applyHistoryFilters();
             } catch (e) {
-                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                setHistoryStatusRow('Failed to load history', 'text-red-500');
+            }
+        }
+
+        async function exportHardCases() {
+            const btn = document.getElementById('btn-export-hard-cases');
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            try {
+                const camera = document.getElementById('history-camera-filter')?.value || 'all';
+                const params = new URLSearchParams();
+                if (activeHistoryDispositionFilter === 'false_positive' || activeHistoryDispositionFilter === 'confirmed_theft' || activeHistoryDispositionFilter === 'needs_followup') {
+                    params.set('dispositions', activeHistoryDispositionFilter);
+                } else {
+                    params.set('dispositions', 'false_positive,confirmed_theft');
+                }
+                if (camera && camera !== 'all') {
+                    params.set('camera_id', camera);
+                }
+                const url = `${window.API_URL}/api/alerts/export/hard-cases?${params.toString()}`;
+                const resp = await fetch(url);
+                if (!resp.ok) {
+                    throw new Error(`Export failed (HTTP ${resp.status})`);
+                }
+                const manifest = await resp.json();
+                const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' });
+                const dlUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = dlUrl;
+                a.download = 'hard_cases_manifest.json';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(dlUrl);
+            } catch (e) {
+                console.error('Export hard cases failed', e);
+                alert('Failed to export hard cases manifest: ' + e.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
             }
         }
 
@@ -771,6 +1220,7 @@
                     const block = document.createElement('div');
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
                     block.onclick = () => {
+                        clearIncidentAlertContext();
                         document.getElementById('incident-empty').classList.add('hidden');
                         document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
                         document.getElementById('incident-video').play();

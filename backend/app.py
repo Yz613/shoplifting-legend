@@ -3,6 +3,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -15,12 +16,13 @@ import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
+from alert_manager import AlertManager, VALID_DISPOSITIONS
 from detector import Detector
 from runtime_config import load_runtime_config
 
@@ -229,7 +231,8 @@ async def index(request: Request):
     
     p = FRONTEND_DIR / "index.html"
     if p.exists():
-        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>")
+        safe_email = json.dumps(user.get("email") or "")
+        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = {safe_email};</script></head>")
         return HTMLResponse(html_content)
     return HTMLResponse("<h1>Not found</h1>", 404)
 
@@ -264,6 +267,68 @@ async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
 async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
     # Canonical history endpoint: includes both active + archived alerts.
     return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
+
+class DispositionRequest(BaseModel):
+    disposition: str
+    review_notes: Optional[str] = None
+
+
+@app.post("/api/alerts/{alert_id}/disposition")
+async def set_alert_disposition(
+    alert_id: str,
+    payload: DispositionRequest,
+    user: dict = Depends(require_auth),
+):
+    if payload.disposition not in VALID_DISPOSITIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid disposition '{payload.disposition}'. Must be one of: {', '.join(VALID_DISPOSITIONS)}",
+        )
+    reviewer_email = user.get("email") or user.get("sub") or "unknown"
+    updated = alert_manager.record_disposition(
+        alert_id=alert_id,
+        disposition=payload.disposition,
+        review_notes=payload.review_notes,
+        reviewed_by=reviewer_email,
+    )
+    _schedule_broadcast({
+        "type": "alert_disposition_updated",
+        "alert_id": alert_id,
+        "data": updated,
+    })
+    return JSONResponse({"status": "ok", "alert": updated})
+
+
+@app.get("/api/alerts/export/hard-cases")
+async def export_hard_cases_manifest(
+    dispositions: Optional[str] = None,
+    camera_id: Optional[str] = None,
+    limit: int = 500,
+    user: dict = Depends(require_auth),
+):
+    parsed_dispositions = None
+    if dispositions:
+        parsed_dispositions = [d.strip() for d in dispositions.split(",") if d.strip()]
+        invalid = [d for d in parsed_dispositions if d not in VALID_DISPOSITIONS]
+        if invalid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid disposition filter(s): {', '.join(invalid)}",
+            )
+    reviewer_email = user.get("email") or user.get("sub") or "unknown"
+    manifest = alert_manager.get_hard_case_export(
+        dispositions=parsed_dispositions,
+        camera_id=camera_id,
+        limit=limit,
+        exported_by=reviewer_email,
+    )
+    return JSONResponse(
+        content=manifest,
+        headers={
+            "Content-Disposition": 'attachment; filename="hard_cases_manifest.json"',
+        },
+    )
+
 
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):

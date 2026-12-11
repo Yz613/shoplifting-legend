@@ -3,6 +3,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -221,6 +222,15 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
 async def health_check():
     return JSONResponse({"status": "ok"})
 
+def _serialize_js_string(value: Optional[str]) -> str:
+    return (
+        json.dumps(value or "")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     user = get_user(request)
@@ -229,7 +239,12 @@ async def index(request: Request):
     
     p = FRONTEND_DIR / "index.html"
     if p.exists():
-        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>")
+        safe_email = _serialize_js_string(user.get("email"))
+        html_content = p.read_text().replace(
+            "</head>",
+            f"<script>window.USER_EMAIL = {safe_email};</script></head>",
+            1,
+        )
         return HTMLResponse(html_content)
     return HTMLResponse("<h1>Not found</h1>", 404)
 

@@ -91,6 +91,7 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    kinematic_max_tracks: int = 8
 
     def as_dict(self) -> dict:
         return {
@@ -105,6 +106,7 @@ class DetectorRuntimeConfig:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "kinematic_max_tracks": self.kinematic_max_tracks,
         }
 
     def summary_line(self) -> str:
@@ -118,7 +120,8 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
-            f"kin_every={self.kinematic_score_every_frames}"
+            f"kin_every={self.kinematic_score_every_frames} "
+            f"kin_max_tracks={self.kinematic_max_tracks}"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -159,5 +162,8 @@ def load_runtime_config(
         kinematic_threshold=_env_float(source.get("KINEMATIC_THRESHOLD"), 0.50),
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
+        ),
+        kinematic_max_tracks=max(
+            1, _env_int_unclamped(source.get("KINEMATIC_MAX_TRACKS"), 8)
         ),
     )

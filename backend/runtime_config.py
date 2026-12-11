@@ -37,6 +37,16 @@ def _env_float(value: str | None, default: float) -> float:
     return max(0.0, min(1.0, parsed))
 
 
+def _env_float_unclamped(value: str | None, default: float) -> float:
+    """float env parsing without the [0, 1] clamp in _env_float."""
+    if not value:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
 def _env_int_unclamped(value: str | None, default: int) -> int:
     """int env parsing without the imgsz >= 32 clamp in _env_int."""
     if not value:
@@ -91,6 +101,11 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    kinematic_min_frames: int = 16
+    kinematic_confirm_windows: int = 2
+    kinematic_confirm_history: int = 3
+    kinematic_calibration_scale: float = 1.0
+    kinematic_calibration_bias: float = 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -105,6 +120,11 @@ class DetectorRuntimeConfig:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "kinematic_min_frames": self.kinematic_min_frames,
+            "kinematic_confirm_windows": self.kinematic_confirm_windows,
+            "kinematic_confirm_history": self.kinematic_confirm_history,
+            "kinematic_calibration_scale": self.kinematic_calibration_scale,
+            "kinematic_calibration_bias": self.kinematic_calibration_bias,
         }
 
     def summary_line(self) -> str:
@@ -118,7 +138,10 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
-            f"kin_every={self.kinematic_score_every_frames}"
+            f"kin_every={self.kinematic_score_every_frames} "
+            f"kin_min={self.kinematic_min_frames} "
+            f"kin_confirm={self.kinematic_confirm_windows}/{self.kinematic_confirm_history} "
+            f"kin_cal=({self.kinematic_calibration_scale:.2f},{self.kinematic_calibration_bias:+.2f})"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -146,6 +169,21 @@ def load_runtime_config(
     if scoring_mode not in {"kinematic", "heuristic"}:
         scoring_mode = "kinematic"
 
+    kinematic_min_frames = max(
+        2, min(32, _env_int_unclamped(source.get("KINEMATIC_MIN_FRAMES"), 16))
+    )
+    kinematic_confirm_windows = max(
+        1, _env_int_unclamped(source.get("KINEMATIC_CONFIRM_WINDOWS"), 2)
+    )
+    kinematic_confirm_history = max(
+        kinematic_confirm_windows,
+        _env_int_unclamped(source.get("KINEMATIC_CONFIRM_HISTORY"), max(3, kinematic_confirm_windows)),
+    )
+    kinematic_calibration_scale = max(
+        0.05, _env_float_unclamped(source.get("KINEMATIC_CALIBRATION_SCALE"), 1.0)
+    )
+    kinematic_calibration_bias = _env_float_unclamped(source.get("KINEMATIC_CALIBRATION_BIAS"), 0.0)
+
     return DetectorRuntimeConfig(
         detector_weights=detector_weights,
         pose_weights=pose_weights,
@@ -160,4 +198,9 @@ def load_runtime_config(
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),
+        kinematic_min_frames=kinematic_min_frames,
+        kinematic_confirm_windows=kinematic_confirm_windows,
+        kinematic_confirm_history=kinematic_confirm_history,
+        kinematic_calibration_scale=kinematic_calibration_scale,
+        kinematic_calibration_bias=kinematic_calibration_bias,
     )

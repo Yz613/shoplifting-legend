@@ -10,9 +10,11 @@ ensemble combining:
 
 from __future__ import annotations
 
+import math
 import os
+from collections import deque
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import joblib
@@ -20,7 +22,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from ultralytics import YOLO
+
+try:
+    from ultralytics import YOLO
+except ImportError:
+    YOLO = None
 
 # COCO 17-keypoint indices
 NOSE = 0
@@ -130,26 +136,276 @@ def _crop_motion(gray_curr: np.ndarray, gray_prev: Optional[np.ndarray], box: Tu
     return float(np.mean(diff) / 255.0)
 
 
-def _sequence_from_frames(
-    frames: list,
-    pose_model: YOLO,
-    n_frames: int = 32,
-    imgsz: int = 384,
-) -> np.ndarray:
-    """Build a (n_frames, 72) kinematic sequence from in-memory BGR frames.
+class ProbabilityCalibrator:
+    """Logistic (Platt / temperature) probability calibrator on log-odds.
 
-    Shared by extract_video_sequence (video file) and extract_frames_sequence
-    (live frames). If more than n_frames are supplied, take n_frames evenly
-    spaced across them; if fewer, the last valid frame is repeated (see below).
+    Maps raw ensemble probability p -> sigmoid(scale * logit(p) + bias).
+    With default (scale=1.0, bias=0.0), this is the identity transform.
     """
-    if not frames:
+
+    def __init__(self, scale: float = 1.0, bias: float = 0.0):
+        self.scale = float(scale)
+        self.bias = float(bias)
+
+    def calibrate(self, prob: float) -> float:
+        p = min(max(float(prob), 1e-6), 1.0 - 1e-6)
+        logit = math.log(p / (1.0 - p))
+        z = self.scale * logit + self.bias
+        if z >= 0.0:
+            ez = math.exp(-z)
+            return float(1.0 / (1.0 + ez))
+        ez = math.exp(z)
+        return float(ez / (1.0 + ez))
+
+    @classmethod
+    def fit(cls, raw_probs: Sequence[float], labels: Sequence[int]) -> "ProbabilityCalibrator":
+        from sklearn.linear_model import LogisticRegression
+
+        probs = np.clip(np.asarray(raw_probs, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+        logits = np.log(probs / (1.0 - probs)).reshape(-1, 1)
+        y = np.asarray(labels, dtype=np.int32)
+        lr = LogisticRegression(solver="lbfgs", max_iter=500)
+        lr.fit(logits, y)
+        return cls(scale=float(lr.coef_[0, 0]), bias=float(lr.intercept_[0]))
+
+    def to_dict(self) -> Dict[str, float]:
+        return {"scale": self.scale, "bias": self.bias}
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ProbabilityCalibrator":
+        return cls(
+            scale=float(data.get("scale", 1.0)),
+            bias=float(data.get("bias", 0.0)),
+        )
+
+
+class TemporalConfirmationTracker:
+    """Per-track M-of-N sliding-window temporal confirmation gate.
+
+    Prevents transient single-window probability spikes from firing alerts by
+    requiring at least `confirm_windows` (M) positive scores within the most
+    recent `confirm_history` (N) scoring cycles for a given track ID.
+    """
+
+    def __init__(self, confirm_windows: int = 2, confirm_history: int = 3):
+        self.confirm_windows = max(1, int(confirm_windows))
+        self.confirm_history = max(self.confirm_windows, int(confirm_history))
+        self._history: Dict[int, deque] = {}
+
+    def update(self, track_id: int, probability: float, threshold: float) -> Tuple[bool, int, int]:
+        hist = self._history.get(track_id)
+        if hist is None:
+            hist = deque(maxlen=self.confirm_history)
+            self._history[track_id] = hist
+        hist.append(bool(float(probability) >= float(threshold)))
+        hits = sum(1 for flag in hist if flag)
+        confirmed = hits >= self.confirm_windows
+        return confirmed, hits, self.confirm_windows
+
+    def reset(self, track_id: int) -> None:
+        hist = self._history.get(track_id)
+        if hist is not None:
+            hist.clear()
+
+    def remove(self, track_id: int) -> None:
+        self._history.pop(track_id, None)
+
+    def clear(self) -> None:
+        self._history.clear()
+
+
+def compute_frame_kinematic_vector(
+    box: np.ndarray,
+    kxy: np.ndarray,
+    kcf: np.ndarray,
+    gray_curr: np.ndarray,
+    gray_prev: Optional[np.ndarray],
+    n_people: float,
+    prev_box: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Compute the 36-dim torso-normalized kinematic vector for one person in one frame."""
+    h_img, w_img = gray_curr.shape[:2]
+    bx1, by1, bx2, by2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+    bw = max(1.0, bx2 - bx1)
+    bh = max(1.0, by2 - by1)
+
+    # Torso center & torso height (scale-invariant normalizer)
+    sh_pts = [kxy[j] for j in (L_SHOULDER, R_SHOULDER) if kcf[j] > 0.15]
+    hip_pts = [kxy[j] for j in (L_HIP, R_HIP) if kcf[j] > 0.15]
+    sh_mid = np.mean(sh_pts, axis=0) if sh_pts else np.array([0.5 * (bx1 + bx2), by1 + 0.25 * bh])
+    hip_mid = np.mean(hip_pts, axis=0) if hip_pts else np.array([0.5 * (bx1 + bx2), by1 + 0.60 * bh])
+    torso_center = 0.5 * (sh_mid + hip_mid)
+    torso_h = float(np.linalg.norm(sh_mid - hip_mid))
+    if torso_h < 0.10 * bh:
+        torso_h = 0.35 * bh
+    torso_h = max(torso_h, 8.0)
+
+    lw, rw = kxy[L_WRIST], kxy[R_WRIST]
+    le, re = kxy[L_ELBOW], kxy[R_ELBOW]
+    ls, rs = kxy[L_SHOULDER], kxy[R_SHOULDER]
+    nose = kxy[NOSE] if kcf[NOSE] > 0.15 else np.array([sh_mid[0], sh_mid[1] - 0.35 * torso_h])
+
+    # Distances normalized by torso height
+    lw_torso = float(np.linalg.norm(lw - torso_center)) / torso_h if kcf[L_WRIST] > 0.15 else 1.2
+    rw_torso = float(np.linalg.norm(rw - torso_center)) / torso_h if kcf[R_WRIST] > 0.15 else 1.2
+    lw_hip = float(np.linalg.norm(lw - hip_mid)) / torso_h if kcf[L_WRIST] > 0.15 else 1.2
+    rw_hip = float(np.linalg.norm(rw - hip_mid)) / torso_h if kcf[R_WRIST] > 0.15 else 1.2
+    lw_sh = float(np.linalg.norm(lw - sh_mid)) / torso_h if kcf[L_WRIST] > 0.15 else 1.2
+    rw_sh = float(np.linalg.norm(rw - sh_mid)) / torso_h if kcf[R_WRIST] > 0.15 else 1.2
+    lw_nose = float(np.linalg.norm(lw - nose)) / torso_h if kcf[L_WRIST] > 0.15 else 1.5
+    rw_nose = float(np.linalg.norm(rw - nose)) / torso_h if kcf[R_WRIST] > 0.15 else 1.5
+
+    # Elbow angles & arm extension
+    l_ang = _safe_angle(ls, le, lw) if (kcf[L_SHOULDER] > 0.15 and kcf[L_ELBOW] > 0.15 and kcf[L_WRIST] > 0.15) else 0.5
+    r_ang = _safe_angle(rs, re, rw) if (kcf[R_SHOULDER] > 0.15 and kcf[R_ELBOW] > 0.15 and kcf[R_WRIST] > 0.15) else 0.5
+    l_ext = float(np.linalg.norm(lw - ls)) / torso_h if (kcf[L_SHOULDER] > 0.15 and kcf[L_WRIST] > 0.15) else 0.6
+    r_ext = float(np.linalg.norm(rw - rs)) / torso_h if (kcf[R_SHOULDER] > 0.15 and kcf[R_WRIST] > 0.15) else 0.6
+
+    # Relative wrist coordinates
+    lwx = float(lw[0] - torso_center[0]) / torso_h if kcf[L_WRIST] > 0.15 else 0.0
+    rwx = float(rw[0] - torso_center[0]) / torso_h if kcf[R_WRIST] > 0.15 else 0.0
+    lwy = float(lw[1] - torso_center[1]) / torso_h if kcf[L_WRIST] > 0.15 else 0.0
+    rwy = float(rw[1] - torso_center[1]) / torso_h if kcf[R_WRIST] > 0.15 else 0.0
+
+    # Wrist inside torso rectangle
+    t_x1 = min(sh_mid[0], hip_mid[0]) - 0.55 * torso_h
+    t_x2 = max(sh_mid[0], hip_mid[0]) + 0.55 * torso_h
+    t_y1 = min(sh_mid[1], hip_mid[1]) - 0.10 * torso_h
+    t_y2 = max(sh_mid[1], hip_mid[1]) + 0.25 * torso_h
+    l_in_torso = 1.0 if (kcf[L_WRIST] > 0.15 and t_x1 <= lw[0] <= t_x2 and t_y1 <= lw[1] <= t_y2) else 0.0
+    r_in_torso = 1.0 if (kcf[R_WRIST] > 0.15 and t_x1 <= rw[0] <= t_x2 and t_y1 <= rw[1] <= t_y2) else 0.0
+
+    # Local motion energy around left wrist, right wrist, torso, and full person crop
+    rad = max(8, int(0.35 * torso_h))
+    l_wmot = _crop_motion(gray_curr, gray_prev, (int(lw[0] - rad), int(lw[1] - rad), int(lw[0] + rad), int(lw[1] + rad))) if kcf[L_WRIST] > 0.15 else 0.0
+    r_wmot = _crop_motion(gray_curr, gray_prev, (int(rw[0] - rad), int(rw[1] - rad), int(rw[0] + rad), int(rw[1] + rad))) if kcf[R_WRIST] > 0.15 else 0.0
+    torso_mot = _crop_motion(gray_curr, gray_prev, (int(t_x1), int(t_y1), int(t_x2), int(t_y2)))
+    person_mot = _crop_motion(gray_curr, gray_prev, (int(bx1), int(by1), int(bx2), int(by2)))
+
+    # Inter-wrist distance, head yaw proxy, torso lean, shoulder width ratio
+    inter_wrist = float(np.linalg.norm(lw - rw)) / torso_h if (kcf[L_WRIST] > 0.15 and kcf[R_WRIST] > 0.15) else 1.0
+    head_yaw = float(nose[0] - sh_mid[0]) / torso_h
+    torso_lean_x = float(sh_mid[0] - hip_mid[0]) / torso_h
+    sh_width = float(np.linalg.norm(ls - rs)) / torso_h if (kcf[L_SHOULDER] > 0.15 and kcf[R_SHOULDER] > 0.15) else 0.6
+    aspect = bw / bh
+    area_frac = (bw * bh) / float(max(1, h_img * w_img))
+    if prev_box is not None:
+        pcx = 0.5 * (float(prev_box[0]) + float(prev_box[2]))
+        pcy = 0.5 * (float(prev_box[1]) + float(prev_box[3]))
+        center_speed = float(np.hypot(0.5 * (bx1 + bx2) - pcx, 0.5 * (by1 + by2) - pcy)) / torso_h
+    else:
+        center_speed = 0.0
+
+    mean_kcf = float(np.mean(kcf))
+    vec = np.array(
+        [
+            min(lw_torso, 4.0),
+            min(rw_torso, 4.0),
+            min(lw_hip, 4.0),
+            min(rw_hip, 4.0),
+            min(lw_sh, 4.0),
+            min(rw_sh, 4.0),
+            min(lw_nose, 4.0),
+            min(rw_nose, 4.0),
+            l_ang,
+            r_ang,
+            min(l_ext, 3.5),
+            min(r_ext, 3.5),
+            np.clip(lwx, -3.0, 3.0),
+            np.clip(rwx, -3.0, 3.0),
+            np.clip(lwy, -3.0, 3.0),
+            np.clip(rwy, -3.0, 3.0),
+            float(kcf[L_WRIST]),
+            float(kcf[R_WRIST]),
+            float(kcf[L_ELBOW]),
+            float(kcf[R_ELBOW]),
+            l_in_torso,
+            r_in_torso,
+            l_wmot,
+            r_wmot,
+            min(inter_wrist, 4.0),
+            np.clip(head_yaw, -2.0, 2.0),
+            np.clip(torso_lean_x, -2.0, 2.0),
+            min(sh_width, 2.5),
+            min(aspect, 3.0),
+            min(area_frac, 1.0),
+            torso_mot,
+            person_mot,
+            min(center_speed, 3.0),
+            min(float(n_people) / 5.0, 2.0),
+            mean_kcf,
+            1.0,  # person_present
+        ],
+        dtype=np.float32,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def sequence_from_track_observations(
+    observations: Sequence[Any],
+    n_frames: int = 32,
+    resample: bool = False,
+) -> np.ndarray:
+    """Build a (n_frames, 72) float32 sequence from a single track's base vectors.
+
+    `observations` may be a sequence of `(step_idx, vec36)` tuples (allowing
+    explicit occlusion-gap decay) or a sequence of raw 36-dim float32 vectors.
+    """
+    if not observations:
         return np.zeros((n_frames, SEQ_DIM), dtype=np.float32)
-    if len(frames) > n_frames:
-        idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
-        frames = [frames[int(i)] for i in idxs]
+
+    if isinstance(observations[0], tuple) and len(observations[0]) == 2:
+        step_map: Dict[int, np.ndarray] = {}
+        for step_idx, vec in observations:
+            step_map[int(step_idx)] = np.asarray(vec, dtype=np.float32)
+        min_step = min(step_map.keys())
+        max_step = max(step_map.keys())
+        span = max_step - min_step + 1
+        dense = np.zeros((span, BASE_DIM), dtype=np.float32)
+        last_valid: Optional[np.ndarray] = None
+        for offset in range(span):
+            s = min_step + offset
+            if s in step_map:
+                dense[offset] = step_map[s]
+                last_valid = step_map[s]
+            elif last_valid is not None:
+                decayed = last_valid * 0.92
+                decayed[35] = 0.0
+                dense[offset] = decayed
+                last_valid = decayed
+    else:
+        dense = np.stack([np.asarray(v, dtype=np.float32) for v in observations], axis=0)
+
+    if len(dense) > n_frames:
+        if resample:
+            idxs = np.linspace(0, len(dense) - 1, n_frames).round().astype(int)
+            base = dense[idxs]
+        else:
+            base = dense[-n_frames:].copy()
+    elif len(dense) < n_frames:
+        base = np.zeros((n_frames, BASE_DIM), dtype=np.float32)
+        base[: len(dense)] = dense
+        base[len(dense) :] = dense[-1]
+    else:
+        base = dense.copy()
+
+    deltas = np.zeros_like(base)
+    deltas[1:] = base[1:] - base[:-1]
+    seq = np.concatenate([base, deltas], axis=1).astype(np.float32)
+    return np.nan_to_num(seq, nan=0.0, posinf=0.0, neginf=0.0)
 
 
-    # Run pose inference in mini-batches for speed
+def _track_detections_across_frames(
+    frames: list,
+    pose_model: Any,
+    imgsz: int = 384,
+) -> Tuple[list[Dict[str, Any]], list, list[np.ndarray]]:
+    """Run pose inference on frames and associate person detections into tracks."""
+    if pose_model is None:
+        raise RuntimeError(
+            "KinematicShopliftingClassifier has no pose_model loaded; "
+            "pass load_pose_model=True or call predict_sequence() with pre-extracted features."
+        )
     results = []
     batch_size = 8
     for i in range(0, len(frames), batch_size):
@@ -157,8 +413,6 @@ def _sequence_from_frames(
         res = pose_model.predict(batch, imgsz=imgsz, conf=0.20, verbose=False)
         results.extend(res)
 
-    # Track persons across frames with simple IoU + center proximity matching
-    # and pick the most active / consistently visible shopper.
     tracks: list[Dict[str, Any]] = []
     for t, res in enumerate(results):
         boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None and len(res.boxes) > 0 else np.zeros((0, 4))
@@ -197,7 +451,105 @@ def _sequence_from_frames(
                 tr["last_box"] = box
                 used_tracks.add(best_ti)
             else:
-                tracks.append({"obs": {t: (box, kxy, kcf)}, "last_t": t, "last_box": box})
+                tracks.append({"track_id": len(tracks) + 1, "obs": {t: (box, kxy, kcf)}, "last_t": t, "last_box": box})
+
+    grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
+    return tracks, results, grays
+
+
+def _build_sequence_for_obs(
+    chosen_obs: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]],
+    results: list,
+    grays: list[np.ndarray],
+    n_frames: int = 32,
+) -> np.ndarray:
+    """Build a (n_frames, 72) sequence for one track's frame-indexed observations."""
+    base = np.zeros((n_frames, BASE_DIM), dtype=np.float32)
+    last_valid = None
+    prev_box = None
+
+    for t in range(len(grays)):
+        gray_prev = grays[t - 1] if t > 0 else None
+        if t not in chosen_obs:
+            if last_valid is not None:
+                base[t] = last_valid * 0.92
+                base[t, 35] = 0.0
+            continue
+
+        box, kxy, kcf = chosen_obs[t]
+        n_people = float(len(results[t].boxes)) if results[t].boxes is not None else 0.0
+        vec = compute_frame_kinematic_vector(
+            box=box,
+            kxy=kxy,
+            kcf=kcf,
+            gray_curr=grays[t],
+            gray_prev=gray_prev,
+            n_people=n_people,
+            prev_box=prev_box,
+        )
+        prev_box = box
+        base[t] = vec
+        last_valid = vec
+
+    if len(grays) < n_frames and last_valid is not None:
+        for t in range(len(grays), n_frames):
+            base[t] = last_valid
+
+    deltas = np.zeros_like(base)
+    deltas[1:] = base[1:] - base[:-1]
+    seq = np.concatenate([base, deltas], axis=1).astype(np.float32)
+    return np.nan_to_num(seq, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def extract_all_track_sequences(
+    frames: list,
+    pose_model: Any,
+    n_frames: int = 32,
+    imgsz: int = 384,
+    min_obs: int = 4,
+) -> List[Dict[str, Any]]:
+    """Extract independent (n_frames, 72) sequences for every tracked person in `frames`."""
+    if not frames:
+        return []
+    if len(frames) > n_frames:
+        idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
+        frames = [frames[int(i)] for i in idxs]
+
+    tracks, results, grays = _track_detections_across_frames(frames, pose_model, imgsz=imgsz)
+    out: List[Dict[str, Any]] = []
+    for tr in tracks:
+        if len(tr["obs"]) < min_obs:
+            continue
+        seq = _build_sequence_for_obs(tr["obs"], results, grays, n_frames=n_frames)
+        out.append(
+            {
+                "track_id": int(tr["track_id"]),
+                "num_obs": len(tr["obs"]),
+                "sequence": seq,
+            }
+        )
+    return out
+
+
+def _sequence_from_frames(
+    frames: list,
+    pose_model: Any,
+    n_frames: int = 32,
+    imgsz: int = 384,
+) -> np.ndarray:
+    """Build a (n_frames, 72) kinematic sequence from in-memory BGR frames.
+
+    Shared by extract_video_sequence (video file) and extract_frames_sequence
+    (live frames). If more than n_frames are supplied, take n_frames evenly
+    spaced across them; if fewer, the last valid frame is repeated (see below).
+    """
+    if not frames:
+        return np.zeros((n_frames, SEQ_DIM), dtype=np.float32)
+    if len(frames) > n_frames:
+        idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
+        frames = [frames[int(i)] for i in idxs]
+
+    tracks, results, grays = _track_detections_across_frames(frames, pose_model, imgsz=imgsz)
 
     chosen_obs: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     if tracks:
@@ -228,154 +580,7 @@ def _sequence_from_frames(
         if best_tr is not None:
             chosen_obs = best_tr["obs"]
 
-    # Precompute grayscale frames for motion energy
-    grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
-    h_img, w_img = grays[0].shape
-
-    base = np.zeros((n_frames, BASE_DIM), dtype=np.float32)
-    last_valid = None
-    prev_box = None
-
-    for t in range(len(frames)):
-        gray_prev = grays[t - 1] if t > 0 else None
-        if t not in chosen_obs:
-            if last_valid is not None:
-                base[t] = last_valid * 0.92  # gentle decay when briefly occluded
-                base[t, 35] = 0.0  # person_present = 0
-            continue
-
-        box, kxy, kcf = chosen_obs[t]
-        bx1, by1, bx2, by2 = box
-        bw = max(1.0, float(bx2 - bx1))
-        bh = max(1.0, float(by2 - by1))
-
-        # Torso center & torso height (scale-invariant normalizer)
-        sh_pts = [kxy[j] for j in (L_SHOULDER, R_SHOULDER) if kcf[j] > 0.15]
-        hip_pts = [kxy[j] for j in (L_HIP, R_HIP) if kcf[j] > 0.15]
-        sh_mid = np.mean(sh_pts, axis=0) if sh_pts else np.array([0.5 * (bx1 + bx2), by1 + 0.25 * bh])
-        hip_mid = np.mean(hip_pts, axis=0) if hip_pts else np.array([0.5 * (bx1 + bx2), by1 + 0.60 * bh])
-        torso_center = 0.5 * (sh_mid + hip_mid)
-        torso_h = float(np.linalg.norm(sh_mid - hip_mid))
-        if torso_h < 0.10 * bh:
-            torso_h = 0.35 * bh
-        torso_h = max(torso_h, 8.0)
-
-        lw, rw = kxy[L_WRIST], kxy[R_WRIST]
-        le, re = kxy[L_ELBOW], kxy[R_ELBOW]
-        ls, rs = kxy[L_SHOULDER], kxy[R_SHOULDER]
-        lh, rh = kxy[L_HIP], kxy[R_HIP]
-        nose = kxy[NOSE] if kcf[NOSE] > 0.15 else np.array([sh_mid[0], sh_mid[1] - 0.35 * torso_h])
-
-        # Distances normalized by torso height
-        lw_torso = float(np.linalg.norm(lw - torso_center)) / torso_h if kcf[L_WRIST] > 0.15 else 1.2
-        rw_torso = float(np.linalg.norm(rw - torso_center)) / torso_h if kcf[R_WRIST] > 0.15 else 1.2
-        lw_hip = float(np.linalg.norm(lw - hip_mid)) / torso_h if kcf[L_WRIST] > 0.15 else 1.2
-        rw_hip = float(np.linalg.norm(rw - hip_mid)) / torso_h if kcf[R_WRIST] > 0.15 else 1.2
-        lw_sh = float(np.linalg.norm(lw - sh_mid)) / torso_h if kcf[L_WRIST] > 0.15 else 1.2
-        rw_sh = float(np.linalg.norm(rw - sh_mid)) / torso_h if kcf[R_WRIST] > 0.15 else 1.2
-        lw_nose = float(np.linalg.norm(lw - nose)) / torso_h if kcf[L_WRIST] > 0.15 else 1.5
-        rw_nose = float(np.linalg.norm(rw - nose)) / torso_h if kcf[R_WRIST] > 0.15 else 1.5
-
-        # Elbow angles & arm extension
-        l_ang = _safe_angle(ls, le, lw) if (kcf[L_SHOULDER] > 0.15 and kcf[L_ELBOW] > 0.15 and kcf[L_WRIST] > 0.15) else 0.5
-        r_ang = _safe_angle(rs, re, rw) if (kcf[R_SHOULDER] > 0.15 and kcf[R_ELBOW] > 0.15 and kcf[R_WRIST] > 0.15) else 0.5
-        l_ext = float(np.linalg.norm(lw - ls)) / torso_h if (kcf[L_SHOULDER] > 0.15 and kcf[L_WRIST] > 0.15) else 0.6
-        r_ext = float(np.linalg.norm(rw - rs)) / torso_h if (kcf[R_SHOULDER] > 0.15 and kcf[R_WRIST] > 0.15) else 0.6
-
-        # Relative wrist coordinates
-        lwx = float(lw[0] - torso_center[0]) / torso_h if kcf[L_WRIST] > 0.15 else 0.0
-        rwx = float(rw[0] - torso_center[0]) / torso_h if kcf[R_WRIST] > 0.15 else 0.0
-        lwy = float(lw[1] - torso_center[1]) / torso_h if kcf[L_WRIST] > 0.15 else 0.0
-        rwy = float(rw[1] - torso_center[1]) / torso_h if kcf[R_WRIST] > 0.15 else 0.0
-
-        # Wrist inside torso rectangle
-        t_x1 = min(sh_mid[0], hip_mid[0]) - 0.55 * torso_h
-        t_x2 = max(sh_mid[0], hip_mid[0]) + 0.55 * torso_h
-        t_y1 = min(sh_mid[1], hip_mid[1]) - 0.10 * torso_h
-        t_y2 = max(sh_mid[1], hip_mid[1]) + 0.25 * torso_h
-        l_in_torso = 1.0 if (kcf[L_WRIST] > 0.15 and t_x1 <= lw[0] <= t_x2 and t_y1 <= lw[1] <= t_y2) else 0.0
-        r_in_torso = 1.0 if (kcf[R_WRIST] > 0.15 and t_x1 <= rw[0] <= t_x2 and t_y1 <= rw[1] <= t_y2) else 0.0
-
-        # Local motion energy around left wrist, right wrist, torso, and full person crop
-        rad = max(8, int(0.35 * torso_h))
-        l_wmot = _crop_motion(grays[t], gray_prev, (int(lw[0] - rad), int(lw[1] - rad), int(lw[0] + rad), int(lw[1] + rad))) if kcf[L_WRIST] > 0.15 else 0.0
-        r_wmot = _crop_motion(grays[t], gray_prev, (int(rw[0] - rad), int(rw[1] - rad), int(rw[0] + rad), int(rw[1] + rad))) if kcf[R_WRIST] > 0.15 else 0.0
-        torso_mot = _crop_motion(grays[t], gray_prev, (int(t_x1), int(t_y1), int(t_x2), int(t_y2)))
-        person_mot = _crop_motion(grays[t], gray_prev, (int(bx1), int(by1), int(bx2), int(by2)))
-
-        # Inter-wrist distance, head yaw proxy, torso lean, shoulder width ratio
-        inter_wrist = float(np.linalg.norm(lw - rw)) / torso_h if (kcf[L_WRIST] > 0.15 and kcf[R_WRIST] > 0.15) else 1.0
-        head_yaw = float(nose[0] - sh_mid[0]) / torso_h
-        torso_lean_x = float(sh_mid[0] - hip_mid[0]) / torso_h
-        sh_width = float(np.linalg.norm(ls - rs)) / torso_h if (kcf[L_SHOULDER] > 0.15 and kcf[R_SHOULDER] > 0.15) else 0.6
-        aspect = bw / bh
-        area_frac = (bw * bh) / float(h_img * w_img)
-        bbox_cx_norm = (0.5 * (bx1 + bx2)) / float(w_img)
-        bbox_cy_norm = (0.5 * (by1 + by2)) / float(h_img)
-        if prev_box is not None:
-            pcx = 0.5 * (prev_box[0] + prev_box[2])
-            pcy = 0.5 * (prev_box[1] + prev_box[3])
-            center_speed = float(np.hypot(0.5 * (bx1 + bx2) - pcx, 0.5 * (by1 + by2) - pcy)) / torso_h
-        else:
-            center_speed = 0.0
-        prev_box = box
-
-        n_people = float(len(results[t].boxes)) if results[t].boxes is not None else 0.0
-        mean_kcf = float(np.mean(kcf))
-
-        vec = np.array(
-            [
-                min(lw_torso, 4.0),
-                min(rw_torso, 4.0),
-                min(lw_hip, 4.0),
-                min(rw_hip, 4.0),
-                min(lw_sh, 4.0),
-                min(rw_sh, 4.0),
-                min(lw_nose, 4.0),
-                min(rw_nose, 4.0),
-                l_ang,
-                r_ang,
-                min(l_ext, 3.5),
-                min(r_ext, 3.5),
-                np.clip(lwx, -3.0, 3.0),
-                np.clip(rwx, -3.0, 3.0),
-                np.clip(lwy, -3.0, 3.0),
-                np.clip(rwy, -3.0, 3.0),
-                float(kcf[L_WRIST]),
-                float(kcf[R_WRIST]),
-                float(kcf[L_ELBOW]),
-                float(kcf[R_ELBOW]),
-                l_in_torso,
-                r_in_torso,
-                l_wmot,
-                r_wmot,
-                min(inter_wrist, 4.0),
-                np.clip(head_yaw, -2.0, 2.0),
-                np.clip(torso_lean_x, -2.0, 2.0),
-                min(sh_width, 2.5),
-                min(aspect, 3.0),
-                min(area_frac, 1.0),
-                torso_mot,
-                person_mot,
-                min(center_speed, 3.0),
-                min(n_people / 5.0, 2.0),
-                mean_kcf,
-                1.0,  # person_present
-            ],
-            dtype=np.float32,
-        )
-        base[t] = vec
-        last_valid = vec
-
-    # Pad if video had fewer than n_frames
-    if len(frames) < n_frames and last_valid is not None:
-        for t in range(len(frames), n_frames):
-            base[t] = last_valid
-
-    deltas = np.zeros_like(base)
-    deltas[1:] = base[1:] - base[:-1]
-    seq = np.concatenate([base, deltas], axis=1).astype(np.float32)
-    return np.nan_to_num(seq, nan=0.0, posinf=0.0, neginf=0.0)
+    return _build_sequence_for_obs(chosen_obs, results, grays, n_frames=n_frames)
 
 
 def extract_video_sequence(
@@ -617,15 +822,27 @@ class KinematicShopliftingClassifier:
         self,
         nn_checkpoint_path: str = "models/kinematic_sequence_nn.pt",
         tree_checkpoint_path: str = "models/kinematic_multiwindow_trees.joblib",
-        pose_weights: str = "yolo11n-pose.pt",
+        pose_weights: Optional[str] = "yolo11n-pose.pt",
         nn_weight: float = 0.50,
         imgsz: int = 384,
         n_frames: int = 32,
+        load_pose_model: bool = True,
+        calibration_scale: float = 1.0,
+        calibration_bias: float = 0.0,
     ):
         self.nn_weight = float(nn_weight)
         self.imgsz = int(imgsz)
         self.n_frames = int(n_frames)
-        self.pose_model = YOLO(pose_weights)
+        self.calibrator = ProbabilityCalibrator(
+            scale=calibration_scale,
+            bias=calibration_bias,
+        )
+        if load_pose_model and pose_weights:
+            if YOLO is None:
+                raise ImportError("ultralytics is required when load_pose_model=True")
+            self.pose_model = YOLO(pose_weights)
+        else:
+            self.pose_model = None
 
         ckpt = torch.load(nn_checkpoint_path, map_location="cpu", weights_only=False)
         self.nn_folds = []
@@ -671,12 +888,22 @@ class KinematicShopliftingClassifier:
                 tree_probs.append(0.5 * (p1 + p2))
         p_tree = float(np.mean(tree_probs))
 
-        p_ens = self.nn_weight * p_nn + (1.0 - self.nn_weight) * p_tree
+        p_raw = self.nn_weight * p_nn + (1.0 - self.nn_weight) * p_tree
+        p_cal = self.calibrator.calibrate(p_raw)
         return {
-            "probability": float(p_ens),
+            "probability": float(p_cal),
+            "raw_probability": float(p_raw),
+            "calibrated_probability": float(p_cal),
             "nn_probability": p_nn,
             "tree_probability": p_tree,
         }
+
+    def predict_sequence(self, seq: np.ndarray, threshold: float = 0.50) -> Dict[str, Any]:
+        """Score a pre-extracted (n_frames, 72) kinematic sequence without pose inference."""
+        scores = self.predict_proba_from_sequence(seq)
+        scores["is_shoplifting"] = bool(scores["probability"] >= threshold)
+        scores["threshold"] = float(threshold)
+        return scores
 
     def predict_video(self, video_path: str, threshold: float = 0.50) -> Dict[str, Any]:
         seq = extract_video_sequence(
@@ -690,6 +917,103 @@ class KinematicShopliftingClassifier:
         scores["threshold"] = float(threshold)
         scores["video_path"] = str(video_path)
         return scores
+
+    def predict_video_multitrack(
+        self,
+        video_path: str,
+        threshold: float = 0.50,
+        min_obs: int = 4,
+        confirm_windows: int = 2,
+        confirm_history: int = 3,
+    ) -> Dict[str, Any]:
+        """Score every tracked shopper in a video clip with multi-window confirmation."""
+        confirm_windows = max(1, int(confirm_windows))
+        confirm_history = max(confirm_windows, int(confirm_history))
+        n_windows = confirm_history if confirm_windows > 1 else 1
+        stride = max(4, self.n_frames // 4)
+        sample_count = self.n_frames + (n_windows - 1) * stride
+        frames, _ = _sample_video_frames(video_path, n_frames=sample_count)
+        if not frames:
+            return {
+                "probability": 0.0,
+                "raw_probability": 0.0,
+                "calibrated_probability": 0.0,
+                "is_shoplifting": False,
+                "threshold": float(threshold),
+                "confirmed_track_ids": [],
+                "tracks": [],
+                "video_path": str(video_path),
+            }
+
+        tracks, results, grays = _track_detections_across_frames(
+            frames, self.pose_model, imgsz=self.imgsz
+        )
+        window_starts = [w * stride for w in range(n_windows) if w * stride < len(frames)]
+        if not window_starts:
+            window_starts = [0]
+
+        tracker = TemporalConfirmationTracker(
+            confirm_windows=confirm_windows,
+            confirm_history=confirm_history,
+        )
+        track_summaries: List[Dict[str, Any]] = []
+        confirmed_track_ids: List[int] = []
+        best_prob = 0.0
+        best_raw = 0.0
+
+        for tr in tracks:
+            tid = int(tr["track_id"])
+            if len(tr["obs"]) < min_obs:
+                continue
+            track_max_prob = 0.0
+            track_max_raw = 0.0
+            track_confirmed = False
+            hits = 0
+            for start in window_starts:
+                end = min(len(frames), start + self.n_frames)
+                sub_obs = {
+                    t - start: val
+                    for t, val in tr["obs"].items()
+                    if start <= t < end
+                }
+                if len(sub_obs) < min(min_obs, 2):
+                    continue
+                sub_results = results[start:end]
+                sub_grays = grays[start:end]
+                seq = _build_sequence_for_obs(sub_obs, sub_results, sub_grays, n_frames=self.n_frames)
+                sc = self.predict_proba_from_sequence(seq)
+                track_max_prob = max(track_max_prob, sc["probability"])
+                track_max_raw = max(track_max_raw, sc["raw_probability"])
+                confirmed, h, _ = tracker.update(tid, sc["probability"], threshold)
+                hits = max(hits, h)
+                if confirmed:
+                    track_confirmed = True
+
+            best_prob = max(best_prob, track_max_prob)
+            best_raw = max(best_raw, track_max_raw)
+            if track_confirmed:
+                confirmed_track_ids.append(tid)
+            track_summaries.append(
+                {
+                    "track_id": tid,
+                    "num_obs": len(tr["obs"]),
+                    "probability": track_max_prob,
+                    "raw_probability": track_max_raw,
+                    "confirmed": track_confirmed,
+                    "confirm_hits": hits,
+                }
+            )
+
+        return {
+            "probability": float(best_prob),
+            "raw_probability": float(best_raw),
+            "calibrated_probability": float(best_prob),
+            "is_shoplifting": bool(len(confirmed_track_ids) > 0),
+            "threshold": float(threshold),
+            "confirmed_track_ids": confirmed_track_ids,
+            "tracks": track_summaries,
+            "video_path": str(video_path),
+        }
 
     def predict_frames(self, frames: list, threshold: float = 0.50) -> Dict[str, Any]:
         """Score a list of in-memory BGR frames; same result dict as

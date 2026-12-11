@@ -27,6 +27,19 @@ except ImportError:
     # Fallback for direct script execution from backend/ cwd.
     from alert_manager import AlertManager
 
+try:
+    from .kinematic_classifier import (
+        TemporalConfirmationTracker,
+        compute_frame_kinematic_vector,
+        sequence_from_track_observations,
+    )
+except ImportError:
+    from kinematic_classifier import (
+        TemporalConfirmationTracker,
+        compute_frame_kinematic_vector,
+        sequence_from_track_observations,
+    )
+
 # ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS  = 0
 BAG_CLASSES   = {24, 26, 28}   # backpack, handbag, suitcase
@@ -86,6 +99,96 @@ def _iou(a, b) -> float:
 def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
 
+
+def _segments_intersect(a1, a2, b1, b2) -> bool:
+    """Return True if 2D line segments a1-a2 and b1-b2 intersect."""
+    def _orient(p, q, r) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def _on_segment(p, q, r) -> bool:
+        return (
+            min(p[0], r[0]) - 1e-6 <= q[0] <= max(p[0], r[0]) + 1e-6
+            and min(p[1], r[1]) - 1e-6 <= q[1] <= max(p[1], r[1]) + 1e-6
+        )
+
+    o1 = _orient(a1, a2, b1)
+    o2 = _orient(a1, a2, b2)
+    o3 = _orient(b1, b2, a1)
+    o4 = _orient(b1, b2, a2)
+
+    if (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0):
+        return True
+    if abs(o1) <= 1e-6 and _on_segment(a1, b1, a2):
+        return True
+    if abs(o2) <= 1e-6 and _on_segment(a1, b2, a2):
+        return True
+    if abs(o3) <= 1e-6 and _on_segment(b1, a1, b2):
+        return True
+    if abs(o4) <= 1e-6 and _on_segment(b1, a2, b2):
+        return True
+    return False
+
+
+def _zone_polygon_pts(custom_zone: Optional[list], height: int, width: int) -> Optional[np.ndarray]:
+    """Convert normalized custom_zone dicts to pixel polygon points, or None if inactive."""
+    if not custom_zone or len(custom_zone) < 3:
+        return None
+    pts = np.array(
+        [[float(p["x"]) * width, float(p["y"]) * height] for p in custom_zone],
+        dtype=np.float32,
+    )
+    return pts
+
+
+def _track_intersects_zone(
+    pbox: tuple | list,
+    wrists: list,
+    zone_pts: Optional[np.ndarray],
+) -> bool:
+    """Return True if a shopper's wrist or bounding box enters/intersects `zone_pts`."""
+    if zone_pts is None or len(zone_pts) < 3:
+        return True
+
+    # 1. Check wrists inside polygon
+    for wx, wy in wrists:
+        if cv2.pointPolygonTest(zone_pts, (float(wx), float(wy)), False) >= 0:
+            return True
+
+    # 2. Check bbox corners & center inside polygon
+    x1, y1, x2, y2 = float(pbox[0]), float(pbox[1]), float(pbox[2]), float(pbox[3])
+    bbox_corners = [
+        (x1, y1),
+        (x2, y1),
+        (x2, y2),
+        (x1, y2),
+        (0.5 * (x1 + x2), 0.5 * (y1 + y2)),
+    ]
+    for pt in bbox_corners:
+        if cv2.pointPolygonTest(zone_pts, pt, False) >= 0:
+            return True
+
+    # 3. Check polygon vertices inside bbox
+    for px, py in zone_pts:
+        if x1 <= float(px) <= x2 and y1 <= float(py) <= y2:
+            return True
+
+    # 4. Check bbox edges intersecting polygon edges
+    bbox_edges = [
+        ((x1, y1), (x2, y1)),
+        ((x2, y1), (x2, y2)),
+        ((x2, y2), (x1, y2)),
+        ((x1, y2), (x1, y1)),
+    ]
+    n_pts = len(zone_pts)
+    for i in range(n_pts):
+        p1 = (float(zone_pts[i][0]), float(zone_pts[i][1]))
+        p2 = (float(zone_pts[(i + 1) % n_pts][0]), float(zone_pts[(i + 1) % n_pts][1]))
+        for e1, e2 in bbox_edges:
+            if _segments_intersect(p1, p2, e1, e2):
+                return True
+
+    return False
+
 class Detector:
     def __init__(
         self,
@@ -105,6 +208,11 @@ class Detector:
         scoring_mode: str = "kinematic",
         kinematic_threshold: float = 0.50,
         kinematic_score_every_frames: int = 30,
+        kinematic_min_frames: int = 16,
+        kinematic_confirm_windows: int = 2,
+        kinematic_confirm_history: int = 3,
+        kinematic_calibration_scale: float = 1.0,
+        kinematic_calibration_bias: float = 0.0,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -146,6 +254,30 @@ class Detector:
             self.kinematic_score_every_frames = max(1, int(kinematic_score_every_frames))
         except (TypeError, ValueError):
             self.kinematic_score_every_frames = max(1, _env_int("KINEMATIC_SCORE_EVERY_FRAMES", 30))
+        try:
+            self.kinematic_min_frames = max(2, min(32, int(kinematic_min_frames)))
+        except (TypeError, ValueError):
+            self.kinematic_min_frames = max(2, min(32, _env_int("KINEMATIC_MIN_FRAMES", 16)))
+        try:
+            self.kinematic_confirm_windows = max(1, int(kinematic_confirm_windows))
+        except (TypeError, ValueError):
+            self.kinematic_confirm_windows = max(1, _env_int("KINEMATIC_CONFIRM_WINDOWS", 2))
+        try:
+            self.kinematic_confirm_history = max(
+                self.kinematic_confirm_windows, int(kinematic_confirm_history)
+            )
+        except (TypeError, ValueError):
+            self.kinematic_confirm_history = max(
+                self.kinematic_confirm_windows, _env_int("KINEMATIC_CONFIRM_HISTORY", 3)
+            )
+        try:
+            self.kinematic_calibration_scale = max(0.05, float(kinematic_calibration_scale))
+        except (TypeError, ValueError):
+            self.kinematic_calibration_scale = max(0.05, _env_float("KINEMATIC_CALIBRATION_SCALE", 1.0))
+        try:
+            self.kinematic_calibration_bias = float(kinematic_calibration_bias)
+        except (TypeError, ValueError):
+            self.kinematic_calibration_bias = _env_float("KINEMATIC_CALIBRATION_BIAS", 0.0)
         self.detector_weights = self._normalize_weights_reference(detector_weights or model_size)
         self.pose_weights = self._normalize_weights_reference(
             pose_weights or self._default_pose_weights(self.detector_weights)
@@ -162,6 +294,11 @@ class Detector:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "kinematic_min_frames": self.kinematic_min_frames,
+            "kinematic_confirm_windows": self.kinematic_confirm_windows,
+            "kinematic_confirm_history": self.kinematic_confirm_history,
+            "kinematic_calibration_scale": self.kinematic_calibration_scale,
+            "kinematic_calibration_bias": self.kinematic_calibration_bias,
             "reach_empty_frames": self.reach_empty_frames,
             "hold_confirm_frames": self.hold_confirm_frames,
             "return_confirm_frames": self.return_confirm_frames,
@@ -194,16 +331,28 @@ class Detector:
         self._frame_buffer: deque = deque(maxlen=30)
         self._pending_clips: list[dict] = []
 
-        # Kinematic live scoring: rolling window of raw frames, sampled every
-        # 3rd frame (32 frames ≈ 3.8s at 25fps). Scored in a background thread
-        # every kinematic_score_every_frames frames, only when full.
-        self._kinematic_frames: deque = deque(maxlen=32)
+        # Per-track kinematic live scoring: rolling 32-frame feature buffer per
+        # active tracked shopper, sampled every 3rd frame from live pose tracker
+        # outputs (no duplicate pose inference). Scored in a background thread
+        # every kinematic_score_every_frames frames.
+        self._track_kinematic_obs: dict[int, deque] = {}
+        self._track_last_box: dict[int, np.ndarray] = {}
+        self._track_last_seen_frame: dict[int, int] = {}
+        self._track_kinematic_scores: dict[int, dict] = {}
+        self._track_kinematic_suspicious: dict[int, bool] = {}
+        self._kinematic_prev_gray: Optional[np.ndarray] = None
+        self._kinematic_sample_step: int = 0
+        self._kinematic_track_stale_frames: int = 45
+        self._kinematic_confirm = TemporalConfirmationTracker(
+            confirm_windows=self.kinematic_confirm_windows,
+            confirm_history=self.kinematic_confirm_history,
+        )
         self._kinematic_last_probability: Optional[float] = None
         self._kinematic_last_scores: Optional[dict] = None
         self._kinematic_scoring: bool = False
+        self._kinematic_thread: Optional[threading.Thread] = None
         self._kinematic_lock = threading.Lock()
         self._kinematic_classifier = None
-        self._last_active_person_id: Optional[int] = None
 
         # Stats
         self.frame_count    = 0
@@ -282,13 +431,18 @@ class Detector:
             self._kinematic_classifier = KinematicShopliftingClassifier(
                 nn_checkpoint_path=str(nn_path),
                 tree_checkpoint_path=str(tree_path),
-                pose_weights=self.pose_weights,
+                pose_weights=None,
                 nn_weight=0.50,
+                load_pose_model=False,
+                calibration_scale=self.kinematic_calibration_scale,
+                calibration_bias=self.kinematic_calibration_bias,
             )
             print(
-                "[Detector] Kinematic ensemble ready "
-                f"(threshold={self.kinematic_threshold:.2f}, "
-                f"score_every={self.kinematic_score_every_frames} frames)."
+                "[Detector] Kinematic ensemble ready (reusing live pose tracker, "
+                f"threshold={self.kinematic_threshold:.2f}, "
+                f"score_every={self.kinematic_score_every_frames} frames, "
+                f"min_frames={self.kinematic_min_frames}, "
+                f"confirm={self.kinematic_confirm_windows}/{self.kinematic_confirm_history})."
             )
         except Exception as e:
             print(f"[Detector] WARNING: kinematic ensemble failed to load ({e}) — falling back to heuristic scoring.")
@@ -412,11 +566,19 @@ class Detector:
         self._person_bag_binding.clear()
         self._frame_buffer.clear()
         self._pending_clips.clear()
-        self._kinematic_frames.clear()
-        self._kinematic_last_probability = None
-        self._kinematic_last_scores = None
-        self._kinematic_scoring = False
-        self._last_active_person_id = None
+        with self._kinematic_lock:
+            self._track_kinematic_obs.clear()
+            self._track_last_box.clear()
+            self._track_last_seen_frame.clear()
+            self._track_kinematic_scores.clear()
+            self._track_kinematic_suspicious.clear()
+            self._kinematic_confirm.clear()
+            self._kinematic_prev_gray = None
+            self._kinematic_sample_step = 0
+            self._kinematic_last_probability = None
+            self._kinematic_last_scores = None
+            self._kinematic_scoring = False
+            self._kinematic_thread = None
         self._fps_times.clear()
         self._demo_alerts_sent.clear()
         self.frame_count = 0
@@ -468,11 +630,10 @@ class Detector:
         else:
             self._run_yolo_detections(frame, annotated)
 
-        # Kinematic live scoring: sample every 3rd raw frame into the rolling
-        # 32-frame window, and score in a background thread when due.
+        # Kinematic live scoring: per-track observations are recorded inside
+        # _run_yolo_detections from the live pose tracker; trigger background
+        # scoring when due.
         if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
-            if self.frame_count % 3 == 0:
-                self._kinematic_frames.append(frame.copy())
             self._maybe_trigger_kinematic_score(annotated)
 
         self._fps_times.append(time.time() - t0)
@@ -515,99 +676,226 @@ class Detector:
 
     # ── Kinematic live scoring ────────────────────────────────────────────────
 
-    def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
-        """Start a background kinematic score when the window is full and due.
+    def _record_kinematic_observations(self, frame: np.ndarray, persons: list):
+        """Record per-track kinematic features from live pose tracker outputs."""
+        gray_curr = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        self._kinematic_sample_step += 1
+        step = self._kinematic_sample_step
+        n_people = float(len(persons))
+        gray_prev = self._kinematic_prev_gray
 
-        Scoring runs in a thread so the ~1s pose+ensemble pass never blocks
-        the per-frame YOLO loop. Only one score runs at a time; if a score is
-        already running, this frame's trigger is skipped.
+        with self._kinematic_lock:
+            for tid, xyxy, _conf, wrists, _hips, _arms, _head, kxy, kcf in persons:
+                if tid is None:
+                    continue
+                box_arr = np.asarray(xyxy, dtype=np.float32)
+                prev_box = self._track_last_box.get(tid)
+                vec = compute_frame_kinematic_vector(
+                    box=box_arr,
+                    kxy=kxy,
+                    kcf=kcf,
+                    gray_curr=gray_curr,
+                    gray_prev=gray_prev,
+                    n_people=n_people,
+                    prev_box=prev_box,
+                )
+                self._track_last_box[tid] = box_arr
+                buf = self._track_kinematic_obs.get(tid)
+                if buf is None:
+                    buf = deque(maxlen=32)
+                    self._track_kinematic_obs[tid] = buf
+                buf.append(
+                    {
+                        "step": step,
+                        "vec": vec,
+                        "box": (float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])),
+                        "wrists": [(float(w[0]), float(w[1])) for w in wrists],
+                    }
+                )
+        self._kinematic_prev_gray = gray_curr
+
+    def _evict_stale_kinematic_tracks(self):
+        """Drop kinematic buffers for tracks unseen longer than the grace window."""
+        stale_tids = [
+            tid
+            for tid, last_f in self._track_last_seen_frame.items()
+            if (self.frame_count - last_f) > self._kinematic_track_stale_frames
+        ]
+        if not stale_tids:
+            return
+        with self._kinematic_lock:
+            for tid in stale_tids:
+                self._track_last_seen_frame.pop(tid, None)
+                self._track_kinematic_obs.pop(tid, None)
+                self._track_last_box.pop(tid, None)
+                self._track_kinematic_scores.pop(tid, None)
+                self._track_kinematic_suspicious.pop(tid, None)
+                self._kinematic_confirm.remove(tid)
+
+    def _snapshot_eligible_tracks(self) -> dict[int, list]:
+        with self._kinematic_lock:
+            return {
+                tid: list(obs)
+                for tid, obs in self._track_kinematic_obs.items()
+                if len(obs) >= self.kinematic_min_frames
+            }
+
+    def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
+        """Start a background per-track kinematic score when due.
+
+        Scoring runs in a background thread so it never blocks the per-frame
+        YOLO loop. Only one score cycle runs at a time; if a cycle is already
+        running, this frame's trigger is skipped.
         """
         if self._kinematic_classifier is None:
-            return
-        if len(self._kinematic_frames) < 32:
             return
         if self.frame_count % self.kinematic_score_every_frames != 0:
             return
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
+            track_snapshots = {
+                tid: list(obs)
+                for tid, obs in self._track_kinematic_obs.items()
+                if len(obs) >= self.kinematic_min_frames
+            }
+            if not track_snapshots:
+                return
             self._kinematic_scoring = True
-        frames = list(self._kinematic_frames)
-        snap = annotated.copy()
-        person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
-        threading.Thread(
-            target=self._run_kinematic_score,
-            args=(frames, snap, person_id),
-            daemon=True,
-        ).start()
 
-    def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
+        with self._lock:
+            zone_snapshot = list(self.custom_zone) if self.custom_zone else None
+        snap = annotated.copy()
+        thread = threading.Thread(
+            target=self._run_kinematic_score,
+            args=(track_snapshots, snap, zone_snapshot),
+            daemon=True,
+        )
+        self._kinematic_thread = thread
+        thread.start()
+
+    def _run_kinematic_score(
+        self,
+        track_snapshots: dict[int, list],
+        snap: np.ndarray,
+        zone_snapshot: Optional[list],
+    ):
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(track_snapshots, snap, zone_snapshot)
         except Exception as e:
             print(f"[Detector] Kinematic scoring failed: {e}")
         finally:
             with self._kinematic_lock:
                 self._kinematic_scoring = False
 
-    def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
-        """Score one 32-frame window; fire one alert if it clears threshold.
+    def _score_kinematic_once(
+        self,
+        track_snapshots: dict[int, list],
+        snap: np.ndarray,
+        zone_snapshot: Optional[list],
+    ):
+        """Score every eligible shopper track independently with zone gating and confirmation."""
+        if self._kinematic_classifier is None or not track_snapshots:
+            return
 
-        Attribution compromise: the ensemble scores the whole window, not a
-        single person, so the alert is attributed to the most recently active
-        tracked person (or 0 if none was seen). AlertManager's 60s per-person
-        cooldown still applies.
-        """
-        if self._kinematic_classifier is None:
-            return
-        scores = self._kinematic_classifier.predict_frames(
-            frames, threshold=self.kinematic_threshold
-        )
+        h_img, w_img = snap.shape[:2]
+        zone_pts = _zone_polygon_pts(zone_snapshot, h_img, w_img)
+        n_frames = getattr(self._kinematic_classifier, "n_frames", 32)
+
+        cycle_max_prob: Optional[float] = None
+        cycle_scores: dict[int, dict] = {}
+
+        for tid, obs_list in track_snapshots.items():
+            # Active custom_zone gating: skip tracks whose rolling window never
+            # entered the polygon (wrist or bounding box).
+            if zone_pts is not None:
+                entered_zone = any(
+                    _track_intersects_zone(o["box"], o["wrists"], zone_pts)
+                    for o in obs_list
+                )
+                if not entered_zone:
+                    with self._kinematic_lock:
+                        self._kinematic_confirm.reset(tid)
+                        self._track_kinematic_suspicious[tid] = False
+                    continue
+
+            seq = sequence_from_track_observations(
+                [(o["step"], o["vec"]) for o in obs_list],
+                n_frames=n_frames,
+            )
+            scores = self._kinematic_classifier.predict_sequence(
+                seq, threshold=self.kinematic_threshold
+            )
+            prob = float(scores["probability"])
+            raw_prob = float(scores.get("raw_probability", prob))
+
+            with self._kinematic_lock:
+                confirmed, hits, required = self._kinematic_confirm.update(
+                    tid, prob, self.kinematic_threshold
+                )
+                scores["confirmed"] = confirmed
+                scores["confirm_hits"] = hits
+                scores["confirm_required"] = required
+                self._track_kinematic_scores[tid] = scores
+                self._track_kinematic_suspicious[tid] = confirmed
+                if confirmed:
+                    self._kinematic_confirm.reset(tid)
+
+            cycle_scores[tid] = scores
+            cycle_max_prob = prob if cycle_max_prob is None else max(cycle_max_prob, prob)
+
+            if not confirmed:
+                continue
+
+            alert = self.alert_manager.try_add_alert(
+                person_id=tid,
+                confidence=prob,
+                camera_id=self.camera_id,
+                description=(
+                    f"Person #{tid}: Kinematic ensemble shoplifting p={prob:.2f} "
+                    f"(raw={raw_prob:.2f}, nn={scores['nn_probability']:.2f}, "
+                    f"tree={scores['tree_probability']:.2f}, confirm={hits}/{required})"
+                ),
+                frame=snap,
+            )
+            if alert and not self.benchmark_mode:
+                with self._lock:
+                    frames_collected = list(self._frame_buffer)
+                self._pending_clips.append({
+                    "alert_id": alert.id,
+                    "frames_collected": frames_collected,
+                    "frames_needed": 15,
+                    "fps": max(self.fps_display, 5.0),
+                    "w": snap.shape[1],
+                    "h": snap.shape[0],
+                })
+
         with self._kinematic_lock:
-            self._kinematic_last_probability = float(scores["probability"])
-            self._kinematic_last_scores = scores
-        if not scores["is_shoplifting"]:
-            return
-        alert = self.alert_manager.try_add_alert(
-            person_id=person_id,
-            confidence=float(scores["probability"]),
-            camera_id=self.camera_id,
-            description=(
-                f"Kinematic ensemble: shoplifting p={scores['probability']:.2f} "
-                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
-            ),
-            frame=snap,
-        )
-        if alert and not self.benchmark_mode:
-            self._pending_clips.append({
-                "alert_id": alert.id,
-                "frames_collected": list(self._frame_buffer),
-                "frames_needed": 15,
-                "fps": max(self.fps_display, 5.0),
-                "w": snap.shape[1],
-                "h": snap.shape[0],
-            })
+            if cycle_max_prob is not None:
+                self._kinematic_last_probability = cycle_max_prob
+                self._kinematic_last_scores = cycle_scores
 
     def _final_kinematic_score(self):
-        """Synchronous final score on the buffered window at end of a video.
+        """Synchronous final per-track score on buffered windows at end of a video.
 
         Called by process_source only when the source was exhausted (not when
         stopped early), so uploaded videos get their tail scored.
         """
         if self.scoring_mode != "kinematic" or self._kinematic_classifier is None:
             return
-        if len(self._kinematic_frames) < 32:
+        thread = self._kinematic_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+        track_snapshots = self._snapshot_eligible_tracks()
+        if not track_snapshots:
             return
-        with self._kinematic_lock:
-            if self._kinematic_scoring:
-                return
-        frames = list(self._kinematic_frames)
         snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
         if snap is None:
             return
-        person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
+        with self._lock:
+            zone_snapshot = list(self.custom_zone) if self.custom_zone else None
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(track_snapshots, snap, zone_snapshot)
         except Exception as e:
             print(f"[Detector] Final kinematic scoring failed: {e}")
 
@@ -688,18 +976,30 @@ class Detector:
                 hips = []
                 arms = []
                 head = None
-                if keypoints is not None and keypoints.xy is not None:
+                kxy = np.zeros((17, 2), dtype=np.float32)
+                kcf = np.zeros((17,), dtype=np.float32)
+                if keypoints is not None and keypoints.xy is not None and len(keypoints.xy) > i:
                     kpts = keypoints.xy[i]
+                    kpts_np = kpts.cpu().numpy() if hasattr(kpts, "cpu") else np.asarray(kpts, dtype=np.float32)
+                    n_kp = min(17, len(kpts_np))
+                    kxy[:n_kp] = kpts_np[:n_kp]
+                    if keypoints.conf is not None and len(keypoints.conf) > i:
+                        conf_i = keypoints.conf[i]
+                        conf_np = conf_i.cpu().numpy() if hasattr(conf_i, "cpu") else np.asarray(conf_i, dtype=np.float32)
+                        kcf[: min(17, len(conf_np))] = conf_np[: min(17, len(conf_np))]
+                    else:
+                        kcf[:n_kp] = ((kxy[:n_kp, 0] > 0) & (kxy[:n_kp, 1] > 0)).astype(np.float32)
+
                     if len(kpts) > 12: # YOLO pose has 17 keypoints
-                        nose = kpts[0].tolist()
-                        ls = kpts[5].tolist()
-                        rs = kpts[6].tolist()
-                        le = kpts[7].tolist()
-                        re = kpts[8].tolist()
-                        lw = kpts[9].tolist()
-                        rw = kpts[10].tolist()
-                        lh = kpts[11].tolist()
-                        rh = kpts[12].tolist()
+                        nose = kxy[0].tolist()
+                        ls = kxy[5].tolist()
+                        rs = kxy[6].tolist()
+                        le = kxy[7].tolist()
+                        re = kxy[8].tolist()
+                        lw = kxy[9].tolist()
+                        rw = kxy[10].tolist()
+                        lh = kxy[11].tolist()
+                        rh = kxy[12].tolist()
                         
                         if nose[0] > 0 and nose[1] > 0: head = nose
                         
@@ -711,32 +1011,37 @@ class Detector:
                         
                         if ls[0] > 0 and le[0] > 0 and lw[0] > 0: arms.append((ls, le, lw))
                         if rs[0] > 0 and re[0] > 0 and rw[0] > 0: arms.append((rs, re, rw))
-                persons.append((tid, xyxy, conf, wrists, hips, arms, head))
+                persons.append((tid, xyxy, conf, wrists, hips, arms, head, kxy, kcf))
 
         self.active_persons = len(persons)
-
-        # Most recent active tracked person, for kinematic alert attribution
-        # (the ensemble scores the whole window, not a single person).
-        for _tid, *_rest in persons:
-            if _tid is not None:
-                self._last_active_person_id = _tid
 
         active_tids = {p[0] for p in persons if p[0] is not None}
         self._cleanup_track_state(active_tids)
 
-        for tid, pbox, conf, wrists, hips, arms, head in persons:
+        if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
+            for tid in active_tids:
+                self._track_last_seen_frame[tid] = self.frame_count
+            if self.frame_count % 3 == 0:
+                self._record_kinematic_observations(frame, persons)
+            self._evict_stale_kinematic_tracks()
+
+        for tid, pbox, conf, wrists, hips, arms, head, _kxy, _kcf in persons:
             color = self._color(tid or 0)
             
-            is_susp  = self._evaluate_suspicious(
-                tid=tid,
-                pbox=pbox,
-                wrists=wrists,
-                hips=hips,
-                bags=bags,
-                hand_items=hand_items,
-                source_fixtures=source_fixtures,
-                snap=annotated.copy(),
-            )
+            if self.scoring_mode == "kinematic":
+                with self._kinematic_lock:
+                    is_susp = bool(self._track_kinematic_suspicious.get(tid, False)) if tid is not None else False
+            else:
+                is_susp = self._evaluate_suspicious(
+                    tid=tid,
+                    pbox=pbox,
+                    wrists=wrists,
+                    hips=hips,
+                    bags=bags,
+                    hand_items=hand_items,
+                    source_fixtures=source_fixtures,
+                    snap=annotated.copy(),
+                )
 
             x1, y1, x2, y2 = map(int, pbox)
 

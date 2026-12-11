@@ -90,6 +90,9 @@ class DetectorRuntimeConfig:
     requested_model: str = DEFAULT_DETECTOR_MODEL
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
+    watch_threshold: float = 0.25
+    caution_threshold: float = 0.38
+    critical_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
 
     def as_dict(self) -> dict:
@@ -104,6 +107,9 @@ class DetectorRuntimeConfig:
             "benchmark_mode": self.benchmark_mode,
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
+            "watch_threshold": self.watch_threshold,
+            "caution_threshold": self.caution_threshold,
+            "critical_threshold": self.critical_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
         }
 
@@ -118,6 +124,7 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
+            f"tiers={self.watch_threshold:.2f}/{self.caution_threshold:.2f}/{self.critical_threshold:.2f} "
             f"kin_every={self.kinematic_score_every_frames}"
         )
 
@@ -146,6 +153,11 @@ def load_runtime_config(
     if scoring_mode not in {"kinematic", "heuristic"}:
         scoring_mode = "kinematic"
 
+    kinematic_threshold = _env_float(source.get("KINEMATIC_THRESHOLD"), 0.50)
+    watch_threshold = _env_float(source.get("WATCH_THRESHOLD"), 0.25)
+    caution_threshold = _env_float(source.get("CAUTION_THRESHOLD"), 0.38)
+    critical_threshold = _env_float(source.get("CRITICAL_THRESHOLD"), kinematic_threshold)
+
     return DetectorRuntimeConfig(
         detector_weights=detector_weights,
         pose_weights=pose_weights,
@@ -156,7 +168,10 @@ def load_runtime_config(
         benchmark_mode=_env_bool(source.get("BENCHMARK_MODE"), False),
         requested_model=requested_model,
         scoring_mode=scoring_mode,
-        kinematic_threshold=_env_float(source.get("KINEMATIC_THRESHOLD"), 0.50),
+        kinematic_threshold=kinematic_threshold,
+        watch_threshold=watch_threshold,
+        caution_threshold=caution_threshold,
+        critical_threshold=critical_threshold,
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),

@@ -104,6 +104,9 @@ class Detector:
         benchmark_mode: bool = False,
         scoring_mode: str = "kinematic",
         kinematic_threshold: float = 0.50,
+        watch_threshold: float = 0.25,
+        caution_threshold: float = 0.38,
+        critical_threshold: Optional[float] = None,
         kinematic_score_every_frames: int = 30,
     ):
         self.alert_manager  = alert_manager
@@ -143,6 +146,19 @@ class Detector:
         except (TypeError, ValueError):
             self.kinematic_threshold = _env_float("KINEMATIC_THRESHOLD", 0.50)
         try:
+            self.watch_threshold = max(0.0, min(1.0, float(watch_threshold)))
+        except (TypeError, ValueError):
+            self.watch_threshold = _env_float("WATCH_THRESHOLD", 0.25)
+        try:
+            self.caution_threshold = max(0.0, min(1.0, float(caution_threshold)))
+        except (TypeError, ValueError):
+            self.caution_threshold = _env_float("CAUTION_THRESHOLD", 0.38)
+        try:
+            crit_val = self.kinematic_threshold if critical_threshold is None else float(critical_threshold)
+            self.critical_threshold = max(0.0, min(1.0, crit_val))
+        except (TypeError, ValueError):
+            self.critical_threshold = _env_float("CRITICAL_THRESHOLD", self.kinematic_threshold)
+        try:
             self.kinematic_score_every_frames = max(1, int(kinematic_score_every_frames))
         except (TypeError, ValueError):
             self.kinematic_score_every_frames = max(1, _env_int("KINEMATIC_SCORE_EVERY_FRAMES", 30))
@@ -161,6 +177,9 @@ class Detector:
             "benchmark_mode": self.benchmark_mode,
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
+            "watch_threshold": self.watch_threshold,
+            "caution_threshold": self.caution_threshold,
+            "critical_threshold": self.critical_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
             "reach_empty_frames": self.reach_empty_frames,
             "hold_confirm_frames": self.hold_confirm_frames,
@@ -204,6 +223,14 @@ class Detector:
         self._kinematic_lock = threading.Lock()
         self._kinematic_classifier = None
         self._last_active_person_id: Optional[int] = None
+
+        # Rolling per-camera risk history buffer (retains every kinematic & heuristic score)
+        self._risk_history: deque[dict] = deque(maxlen=180)
+        self._current_risk_probability: float = 0.0
+        self._current_risk_tier: str = "normal"
+        self._risk_trend: str = "stable"
+        self._risk_callbacks: list = []
+        self._last_heuristic_risk_frame: int = -100
 
         # Stats
         self.frame_count    = 0
@@ -313,6 +340,110 @@ class Detector:
 
     # ── Public ────────────────────────────────────────────────────────────────
 
+    def register_risk_callback(self, cb):
+        """Register a callback invoked with live risk_update payloads."""
+        self._risk_callbacks.append(cb)
+
+    def _classify_risk_tier(self, probability: float) -> str:
+        if probability >= self.critical_threshold:
+            return "critical"
+        if probability >= self.caution_threshold:
+            return "caution"
+        if probability >= self.watch_threshold:
+            return "watch"
+        return "normal"
+
+    def _compute_risk_trend_locked(self) -> str:
+        if len(self._risk_history) < 2:
+            return "stable"
+        recent = list(self._risk_history)[-6:]
+        mid = max(1, len(recent) // 2)
+        early_avg = sum(e["probability"] for e in recent[:mid]) / mid
+        late_avg = sum(e["probability"] for e in recent[mid:]) / max(1, len(recent) - mid)
+        delta = late_avg - early_avg
+        if delta >= 0.03:
+            return "rising"
+        if delta <= -0.03:
+            return "falling"
+        return "stable"
+
+    def _record_risk_sample(
+        self,
+        probability: float,
+        person_id: int = 0,
+        source: str = "kinematic",
+        timestamp: Optional[float] = None,
+    ) -> dict:
+        prob = max(0.0, min(1.0, float(probability)))
+        now = time.time() if timestamp is None else float(timestamp)
+        tier = self._classify_risk_tier(prob)
+        with self._kinematic_lock:
+            self._risk_history.append({
+                "timestamp": now,
+                "probability": round(prob, 4),
+                "tier": tier,
+                "person_id": person_id,
+                "camera_id": self.camera_id,
+                "source": source,
+            })
+            cutoff = now - 30.0
+            while self._risk_history and self._risk_history[0]["timestamp"] < cutoff:
+                self._risk_history.popleft()
+            self._current_risk_probability = round(prob, 4)
+            self._current_risk_tier = tier
+            self._risk_trend = self._compute_risk_trend_locked()
+            payload = self._build_risk_telemetry_locked(now=now, window_seconds=30.0)
+
+        for cb in self._risk_callbacks:
+            try:
+                cb(payload)
+            except Exception:
+                pass
+        return payload
+
+    def _build_risk_telemetry_locked(self, now: Optional[float] = None, window_seconds: float = 30.0) -> dict:
+        ref_now = time.time() if now is None else now
+        cutoff = ref_now - window_seconds
+        recent = [e for e in self._risk_history if e["timestamp"] >= cutoff]
+        return {
+            "camera_id": self.camera_id,
+            "probability": self._current_risk_probability,
+            "tier": self._current_risk_tier,
+            "risk_trend": self._risk_trend,
+            "person_id": self._last_active_person_id if self._last_active_person_id is not None else 0,
+            "thresholds": {
+                "watch": self.watch_threshold,
+                "caution": self.caution_threshold,
+                "critical": self.critical_threshold,
+            },
+            "history": [
+                {
+                    "timestamp": e["timestamp"],
+                    "probability": e["probability"],
+                    "tier": e["tier"],
+                }
+                for e in recent
+            ],
+        }
+
+    def get_risk_telemetry(self, window_seconds: float = 30.0) -> dict:
+        """Return thread-safe current risk probability, tier, trend, and 30s rolling history."""
+        with self._kinematic_lock:
+            return self._build_risk_telemetry_locked(window_seconds=window_seconds)
+
+    def dismiss_warning(self, person_id: Optional[int] = None):
+        """Reset warning state after an operator dismisses a false positive."""
+        if person_id is not None and person_id in self._person_state:
+            self._person_state[person_id] = "IDLE"
+            self._state_age[person_id] = 0
+            self._empty_source_hits[person_id] = 0
+            self._hold_hits[person_id] = 0
+            self._return_hits[person_id] = 0
+            self._conceal_hits[person_id] = 0
+            self._bag_conceal_hits[person_id] = 0
+            self._pocket_conceal_hits[person_id] = 0
+        self._record_risk_sample(0.05, person_id=person_id or 0, source="dismissed")
+
     def set_custom_zone(self, zone: Optional[list]):
         with self._lock:
             self.custom_zone = zone
@@ -417,6 +548,12 @@ class Detector:
         self._kinematic_last_scores = None
         self._kinematic_scoring = False
         self._last_active_person_id = None
+        with self._kinematic_lock:
+            self._risk_history.clear()
+            self._current_risk_probability = 0.0
+            self._current_risk_tier = "normal"
+            self._risk_trend = "stable"
+        self._last_heuristic_risk_frame = -100
         self._fps_times.clear()
         self._demo_alerts_sent.clear()
         self.frame_count = 0
@@ -551,34 +688,57 @@ class Detector:
                 self._kinematic_scoring = False
 
     def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
-        """Score one 32-frame window; fire one alert if it clears threshold.
+        """Score one 32-frame window; retain every score and emit tiered alerts.
 
-        Attribution compromise: the ensemble scores the whole window, not a
-        single person, so the alert is attributed to the most recently active
-        tracked person (or 0 if none was seen). AlertManager's 60s per-person
-        cooldown still applies.
+        Every probability sample is stored in the per-camera 30-second risk
+        history and streamed to listeners, even below critical_threshold.
+        Tier mapping:
+          - [watch_threshold, caution_threshold): Watch (UI-only)
+          - [caution_threshold, critical_threshold): Caution (UI + optional webhook)
+          - >= critical_threshold: Critical (UI + 6s clip + SMS/email)
         """
         if self._kinematic_classifier is None:
             return
         scores = self._kinematic_classifier.predict_frames(
-            frames, threshold=self.kinematic_threshold
+            frames, threshold=self.critical_threshold
         )
+        prob = float(scores["probability"])
         with self._kinematic_lock:
-            self._kinematic_last_probability = float(scores["probability"])
+            self._kinematic_last_probability = prob
             self._kinematic_last_scores = scores
-        if not scores["is_shoplifting"]:
+
+        telemetry = self._record_risk_sample(prob, person_id=person_id, source="kinematic")
+        tier = telemetry["tier"]
+        trend = telemetry["risk_trend"]
+        if tier == "normal":
             return
+
+        if tier == "watch":
+            desc = (
+                f"Watch: elevated shelf activity p={prob:.2f} "
+                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
+            )
+        elif tier == "caution":
+            desc = (
+                f"Caution: rising theft risk p={prob:.2f} "
+                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
+            )
+        else:
+            desc = (
+                f"Kinematic ensemble: shoplifting p={prob:.2f} "
+                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
+            )
+
         alert = self.alert_manager.try_add_alert(
             person_id=person_id,
-            confidence=float(scores["probability"]),
+            confidence=prob,
             camera_id=self.camera_id,
-            description=(
-                f"Kinematic ensemble: shoplifting p={scores['probability']:.2f} "
-                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
-            ),
+            description=desc,
             frame=snap,
+            severity=tier,
+            risk_trend=trend,
         )
-        if alert and not self.benchmark_mode:
+        if tier == "critical" and alert and not self.benchmark_mode:
             self._pending_clips.append({
                 "alert_id": alert.id,
                 "frames_collected": list(self._frame_buffer),
@@ -944,6 +1104,21 @@ class Detector:
                     set_state("REACH_EMPTY")
                     self._hold_hits[tid] = 0
                     self._return_hits[tid] = 0
+                    watch_prob = min(
+                        max(self.watch_threshold, self.caution_threshold - 0.02),
+                        self.watch_threshold + 0.04,
+                    )
+                    telemetry = self._record_risk_sample(watch_prob, person_id=tid, source="heuristic")
+                    self._last_heuristic_risk_frame = self.frame_count
+                    self.alert_manager.try_add_alert(
+                        person_id=tid,
+                        confidence=watch_prob,
+                        camera_id=self.camera_id,
+                        description=f"Person #{tid}: repeated shelf reach detected",
+                        frame=snap,
+                        severity="watch",
+                        risk_trend=telemetry["risk_trend"],
+                    )
             else:
                 self._empty_source_hits[tid] = max(0, self._empty_source_hits[tid] - 1)
             return False
@@ -965,6 +1140,21 @@ class Detector:
             ):
                 set_state("HAS_ITEM")
                 self._conceal_hits[tid] = 0
+                caution_prob = min(
+                    max(self.caution_threshold, self.critical_threshold - 0.02),
+                    self.caution_threshold + 0.04,
+                )
+                telemetry = self._record_risk_sample(caution_prob, person_id=tid, source="heuristic")
+                self._last_heuristic_risk_frame = self.frame_count
+                self.alert_manager.try_add_alert(
+                    person_id=tid,
+                    confidence=caution_prob,
+                    camera_id=self.camera_id,
+                    description=f"Person #{tid}: rising risk — item picked up from shelf",
+                    frame=snap,
+                    severity="caution",
+                    risk_trend=telemetry["risk_trend"],
+                )
             elif state_age > self.chain_timeout_frames or (
                 not source_evidence and empty_conf and self._hold_hits[tid] == 0 and self._return_hits[tid] == 0
             ):
@@ -972,6 +1162,14 @@ class Detector:
                 self._empty_source_hits[tid] = 0
                 self._hold_hits[tid] = 0
                 self._return_hits[tid] = 0
+                self._record_risk_sample(0.08, person_id=tid, source="heuristic")
+            elif self.frame_count - self._last_heuristic_risk_frame >= 15:
+                watch_prob = min(
+                    max(self.watch_threshold, self.caution_threshold - 0.02),
+                    self.watch_threshold + 0.04,
+                )
+                self._record_risk_sample(watch_prob, person_id=tid, source="heuristic")
+                self._last_heuristic_risk_frame = self.frame_count
             return False
 
         # HAS_ITEM stage
@@ -1026,12 +1224,16 @@ class Detector:
         conceal_mode = "bag" if bag_conceal_evidence else ("pocket" if pocket_conceal_evidence else None)
         if chain_evidence and conceal_evidence:
             conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
+            telemetry = self._record_risk_sample(conf, person_id=tid, source="heuristic")
+            self._last_heuristic_risk_frame = self.frame_count
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
                 camera_id=self.camera_id,
                 description=f"Person #{tid}: empty-hand shelf reach -> item pickup -> conceal in {conceal_mode or 'bag/pocket'}",
                 frame=snap,
+                severity="critical",
+                risk_trend=telemetry["risk_trend"],
             )
             if alert:
                 if not self.benchmark_mode:
@@ -1064,6 +1266,7 @@ class Detector:
             self._conceal_hits[tid] = 0
             self._bag_conceal_hits[tid] = 0
             self._pocket_conceal_hits[tid] = 0
+            self._record_risk_sample(0.08, person_id=tid, source="heuristic")
             return False
 
         if empty_conf and not conceal_touch and state_age > 35:
@@ -1071,7 +1274,16 @@ class Detector:
             self._conceal_hits[tid] = 0
             self._bag_conceal_hits[tid] = 0
             self._pocket_conceal_hits[tid] = 0
+            self._record_risk_sample(0.08, person_id=tid, source="heuristic")
             return False
+
+        if self.frame_count - self._last_heuristic_risk_frame >= 15:
+            caution_prob = min(
+                max(self.caution_threshold, self.critical_threshold - 0.02),
+                self.caution_threshold + 0.04,
+            )
+            self._record_risk_sample(caution_prob, person_id=tid, source="heuristic")
+            self._last_heuristic_risk_frame = self.frame_count
         return conceal_touch and self._conceal_hits[tid] >= 2
 
         # Removed legacy fallback `_draw_hand_box` and unused store BG generators
@@ -1108,6 +1320,35 @@ class Detector:
         bags = [(1, bag_box)]
 
         self.active_persons = len(persons)
+        self._last_active_person_id = 2
+
+        # Demo mode: stream a rising risk trajectory across Watch -> Caution -> Critical
+        if self.frame_count % 10 == 0:
+            demo_prob = min(0.78, 0.12 + (self.frame_count / 100.0) * 0.65)
+            self._record_risk_sample(demo_prob, person_id=2, source="demo")
+
+        if self.frame_count == 25 and 101 not in self._demo_alerts_sent:
+            self._demo_alerts_sent.add(101)
+            self.alert_manager.try_add_alert(
+                person_id=1,
+                confidence=0.29,
+                camera_id=self.camera_id,
+                description="Repeated shelf reach detected (DEMO)",
+                frame=annotated,
+                severity="watch",
+                risk_trend="rising",
+            )
+        if self.frame_count == 45 and 102 not in self._demo_alerts_sent:
+            self._demo_alerts_sent.add(102)
+            self.alert_manager.try_add_alert(
+                person_id=2,
+                confidence=0.42,
+                camera_id=self.camera_id,
+                description="Rising risk near Cosmetics Aisle (DEMO)",
+                frame=annotated,
+                severity="caution",
+                risk_trend="rising",
+            )
 
         for p in persons:
             x1, y1, x2, y2 = p["x"], p["y"], p["x"]+p["w"], p["y"]+p["h"]
@@ -1140,6 +1381,8 @@ class Detector:
                         camera_id=self.camera_id,
                         description="Person concealing item in bag (DEMO)",
                         frame=annotated,
+                        severity="critical",
+                        risk_trend="rising",
                     )
                     # Queue a video clip so it gets saved to Supabase + triggers notify_video_ready
                     if alert:

@@ -1,5 +1,7 @@
+import json
 import os
 import smtplib
+import urllib.request
 from email.message import EmailMessage
 from typing import Optional
 from dotenv import load_dotenv
@@ -35,6 +37,12 @@ ALERT_TARGET_EMAIL = os.environ.get("ALERT_TARGET_EMAIL")
 if not ALERT_TARGET_EMAIL:
     ALERT_TARGET_EMAIL = None
 
+# Optional deterrence & caution webhooks
+DETERRENCE_WEBHOOK_URL = os.environ.get("DETERRENCE_WEBHOOK_URL") or None
+CAUTION_WEBHOOK_URL = os.environ.get("CAUTION_WEBHOOK_URL") or DETERRENCE_WEBHOOK_URL
+DETERRENCE_GREET_WEBHOOK_URL = os.environ.get("DETERRENCE_GREET_WEBHOOK_URL") or DETERRENCE_WEBHOOK_URL
+DETERRENCE_CHIME_WEBHOOK_URL = os.environ.get("DETERRENCE_CHIME_WEBHOOK_URL") or DETERRENCE_WEBHOOK_URL
+
 try:
     from twilio.rest import Client as TwilioClient
     twilio_client = TwilioClient(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN) if TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN else None
@@ -45,6 +53,58 @@ except ImportError:
 _executor = ThreadPoolExecutor(max_workers=5)
 
 class NotificationService:
+    @staticmethod
+    def _send_webhook_sync(url: Optional[str], payload: dict, timeout: float = 5.0) -> bool:
+        """Synchronously POST JSON payload to a configured webhook URL."""
+        if not url:
+            return False
+        try:
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status_code = getattr(resp, "status", 200)
+                print(f"[Notifier] Webhook dispatched to {url} (status={status_code})")
+                return 200 <= status_code < 300
+        except Exception as e:
+            print(f"[Notifier] Failed to dispatch webhook to {url}: {e}")
+            return False
+
+    @classmethod
+    def send_caution_webhook_sync(cls, alert_dict: dict) -> bool:
+        """Send a Caution-tier alert to the optional deterrence webhook (no SMS/email)."""
+        url = os.environ.get("CAUTION_WEBHOOK_URL") or CAUTION_WEBHOOK_URL
+        if not url:
+            return False
+        payload = {
+            "event": "caution_alert",
+            "severity": "caution",
+            "alert_id": alert_dict.get("id"),
+            "camera_id": alert_dict.get("camera_id"),
+            "person_id": alert_dict.get("person_id"),
+            "confidence": alert_dict.get("confidence"),
+            "risk_trend": alert_dict.get("risk_trend", "stable"),
+            "description": alert_dict.get("description"),
+        }
+        return cls._send_webhook_sync(url, payload)
+
+    @classmethod
+    def dispatch_deterrence_hook_sync(cls, action: str, payload: dict) -> bool:
+        """Trigger operator-confirmed deterrence webhook (greet_shopper / play_chime)."""
+        if action == "greet_shopper":
+            url = os.environ.get("DETERRENCE_GREET_WEBHOOK_URL") or os.environ.get("DETERRENCE_WEBHOOK_URL") or DETERRENCE_GREET_WEBHOOK_URL
+        elif action == "play_chime":
+            url = os.environ.get("DETERRENCE_CHIME_WEBHOOK_URL") or os.environ.get("DETERRENCE_WEBHOOK_URL") or DETERRENCE_CHIME_WEBHOOK_URL
+        else:
+            return False
+        if not url:
+            return False
+        return cls._send_webhook_sync(url, {"event": "operator_intervention", "action": action, **payload})
+
     @staticmethod
     def _send_sms_sync(body: str) -> bool:
         """Synchronously dispatch SMS via Twilio."""
@@ -89,17 +149,31 @@ class NotificationService:
     @classmethod
     async def send_alert_notification(cls, alert_dict: dict, video_url: Optional[str] = None):
         """
-        Asynchronously formats and sends the alert to all configured channels.
-        Pushes blocking network I/O into the executor thread pool.
+        Asynchronously routes outbound notifications by severity tier:
+        - watch: UI only (no outbound channels)
+        - caution: optional deterrence webhook only
+        - critical: SMS + SMTP email
         """
+        severity = (alert_dict.get("severity") or "critical").strip().lower()
+        if severity == "watch":
+            return
+
+        loop = asyncio.get_running_loop()
+
+        if severity == "caution":
+            url = os.environ.get("CAUTION_WEBHOOK_URL") or CAUTION_WEBHOOK_URL
+            if url:
+                await loop.run_in_executor(_executor, cls.send_caution_webhook_sync, alert_dict)
+            return
+
         camera = alert_dict.get('camera_id', 'Unknown Camera')
         confidence = alert_dict.get('confidence', 0.0)
         desc = alert_dict.get('description', 'Suspicious activity detected.')
         
-        # Format the bodies
-        subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
+        # Format the bodies for Critical alerts
+        subject = f"🚨 CRITICAL ALERT: {camera} - SentryAI 🚨"
         
-        body = f"SENTRY-AI LOSS PREVENTION ALERT\n"
+        body = f"SENTRY-AI LOSS PREVENTION ALERT (CRITICAL)\n"
         body += f"Location: {camera}\n"
         body += f"Action: {desc}\n"
         body += f"Confidence: {int(confidence * 100)}%\n"
@@ -110,8 +184,6 @@ class NotificationService:
         body += "\nPlease review immediately."
 
         # Fire and forget both network requests on background threads
-        loop = asyncio.get_running_loop()
-        
         tasks = []
         if twilio_client and ALERT_TARGET_PHONE:
             tasks.append(loop.run_in_executor(_executor, cls._send_sms_sync, body))

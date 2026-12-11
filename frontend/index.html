@@ -209,37 +209,63 @@
                 <!-- Center Feed Section -->
                 <div class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto custom-scrollbar">
 
-                    <!-- Live Stats Bar -->
-                    <div class="grid grid-cols-4 gap-4 shrink-0">
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">groups</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Persons
-                                </p>
-                                <p class="text-2xl font-bold" id="stat-persons">0</p>
+                    <!-- Live Stats & Risk Trajectory Band -->
+                    <div class="grid grid-cols-12 gap-3 shrink-0">
+                        <div class="col-span-2 bg-panel-dark border border-slate-800/90 p-3.5 rounded-xl flex items-center gap-3">
+                            <div class="w-9 h-9 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                                <span class="material-symbols-outlined text-xl">groups</span>
+                            </div>
+                            <div class="min-w-0">
+                                <p class="text-[10px] text-slate-400 uppercase font-semibold tracking-wider truncate">Active Persons</p>
+                                <p class="text-xl font-bold text-white leading-tight mt-0.5" id="stat-persons">0</p>
                             </div>
                         </div>
-                        <div class="bg-alert-red/10 border border-alert-red/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-alert-red text-3xl">warning</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Alerts
-                                </p>
-                                <p class="text-2xl font-bold text-alert-red" id="stat-alerts">0</p>
+                        <div class="col-span-2 bg-red-950/20 border border-red-900/50 p-3.5 rounded-xl flex items-center gap-3">
+                            <div class="w-9 h-9 rounded-lg bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 shrink-0">
+                                <span class="material-symbols-outlined text-xl">warning</span>
+                            </div>
+                            <div class="min-w-0">
+                                <p class="text-[10px] text-slate-400 uppercase font-semibold tracking-wider truncate">Active Alerts</p>
+                                <p class="text-xl font-bold text-red-400 leading-tight mt-0.5" id="stat-alerts">0</p>
                             </div>
                         </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">memory</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Stream FPS</p>
-                                <p class="text-2xl font-bold text-primary" id="stat-fps">—</p>
+                        <div class="col-span-2 bg-panel-dark border border-slate-800/90 p-3.5 rounded-xl flex items-center gap-3">
+                            <div class="w-9 h-9 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                                <span class="material-symbols-outlined text-xl">memory</span>
+                            </div>
+                            <div class="min-w-0">
+                                <p class="text-[10px] text-slate-400 uppercase font-semibold tracking-wider truncate">Stream FPS</p>
+                                <p class="text-xl font-bold text-blue-400 leading-tight mt-0.5" id="stat-fps">—</p>
                             </div>
                         </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-amber-500 text-3xl">motion_photos_auto</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Frames Analyzed
-                                </p>
-                                <p class="text-xl font-bold text-amber-500" id="stat-frames">0</p>
+                        <!-- Live Risk Trajectory Panel (30s rolling window) -->
+                        <div class="col-span-6 bg-panel-dark border border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-col justify-between" data-purpose="live-risk-trajectory">
+                            <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">LIVE RISK TRAJECTORY</span>
+                                    <span class="text-[10px] text-slate-500">30s window</span>
+                                </div>
+                                <div id="risk-trajectory-readout" class="text-xs font-bold text-emerald-400">0% Normal</div>
+                            </div>
+                            <div class="relative h-12 w-full mt-1">
+                                <svg id="risk-trajectory-svg" class="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 360 56">
+                                    <!-- Critical Band (>= 50%) -->
+                                    <rect fill="rgba(239, 68, 68, 0.08)" height="16" width="360" x="0" y="0"></rect>
+                                    <!-- Caution Band (38% - 50%) -->
+                                    <rect fill="rgba(245, 158, 11, 0.10)" height="14" width="360" x="0" y="16"></rect>
+                                    <!-- Watch Band (25% - 38%) -->
+                                    <rect fill="rgba(59, 130, 246, 0.08)" height="14" width="360" x="0" y="30"></rect>
+                                    <!-- Threshold dashed lines -->
+                                    <line stroke="rgba(239, 68, 68, 0.25)" stroke-dasharray="3 3" stroke-width="0.75" x1="0" x2="360" y1="16" y2="16"></line>
+                                    <line stroke="rgba(245, 158, 11, 0.30)" stroke-dasharray="3 3" stroke-width="0.75" x1="0" x2="360" y1="30" y2="30"></line>
+                                    <line stroke="rgba(59, 130, 246, 0.25)" stroke-dasharray="3 3" stroke-width="0.75" x1="0" x2="360" y1="44" y2="44"></line>
+                                    <!-- Dynamic sparkline path & live reading dot -->
+                                    <path id="risk-sparkline-path" d="M 0 52 L 354 52" fill="none" stroke="#34d399" stroke-linecap="round" stroke-width="2"></path>
+                                    <circle id="risk-sparkline-dot" cx="354" cy="52" fill="#34d399" r="3.5" stroke="#0b111c" stroke-width="1.5"></circle>
+                                </svg>
+                                <div class="absolute right-1 top-0 text-[8px] text-red-400/70 font-mono">50%</div>
+                                <div class="absolute right-1 top-[14px] text-[8px] text-amber-400/70 font-mono">38%</div>
+                                <div class="absolute right-1 top-[28px] text-[8px] text-blue-400/70 font-mono">25%</div>
                             </div>
                         </div>
                     </div>
@@ -296,22 +322,21 @@
                     </div>
                 </div>
 
-                <!-- Right Sidebar: Alerts -->
-                <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
-                    <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
-                        <div class="flex items-center gap-2">
-                            <h2 class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
+                <!-- Right Sidebar: Tiered Alerts Feed -->
+                <aside class="w-80 xl:w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
+                    <div class="h-12 px-4 border-b border-primary/10 flex items-center justify-between shrink-0">
+                        <div class="flex items-center gap-2.5">
+                            <h2 class="font-bold text-xs tracking-wider uppercase text-slate-200">Alerts Feed</h2>
                             <span id="sidebar-alert-badge"
-                                class="bg-alert-red text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
-                                PENDING</span>
+                                class="bg-slate-800 border border-slate-700 text-slate-300 text-[10px] px-2 py-0.5 rounded-full font-bold">0 ACTIVE</span>
                         </div>
-                        <button onclick="clearAlerts()" class="text-slate-500 hover:text-white"
+                        <button onclick="clearAlerts()" class="text-slate-400 hover:text-white transition-colors"
                             title="Clear All Active Alerts"><span
                                 class="material-symbols-outlined text-base">delete_sweep</span></button>
                     </div>
 
-                    <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
-                        <!-- Dynamic Alert Cards go here -->
+                    <div id="alerts-list" class="flex-1 p-3.5 space-y-3 overflow-y-auto custom-scrollbar">
+                        <!-- Dynamic Tiered Alert Cards go here -->
                         <div id="alerts-empty"
                             class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
                             <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
@@ -321,7 +346,7 @@
 
                     <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0">
                         <button onclick="navSwitch('view-history')"
-                            class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
+                            class="w-full py-2.5 bg-primary/10 hover:bg-primary/20 border border-primary/20 text-primary text-[11px] font-bold uppercase tracking-wider rounded-lg transition-colors flex items-center justify-center gap-2">
                             <span class="material-symbols-outlined text-sm">history</span>
                             Complete Alert History
                         </button>
@@ -425,15 +450,16 @@
                             <tr>
                                 <th class="px-6 py-4">Thumbnail</th>
                                 <th class="px-6 py-4">Detection Event</th>
+                                <th class="px-6 py-4">Severity</th>
                                 <th class="px-6 py-4">Location</th>
-                                <th class="px-6 py-4">Decision</th>
+                                <th class="px-6 py-4">Intervention</th>
                                 <th class="px-6 py-4 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
                             <!-- Populated by JS -->
                             <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
+                                <td colspan="6" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -451,7 +477,7 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        window.API_URL = localStorage.getItem('API_URL') || '';
         let ws = null;
 
         // --- NAVIGATION LOGIC ---
@@ -481,18 +507,107 @@
         // --- BACKEND INTEGRATION ---
         let activeAlerts = new Map(); // Store active alerts to avoid duplicates
 
-        // Audio notification
+        // Audio notifications (Watch is silent; Caution plays soft ping; Critical plays urgent tone)
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         function playPing() {
-            if (audioCtx.state === 'suspended') audioCtx.resume();
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            osc.connect(gain); gain.connect(audioCtx.destination);
-            osc.type = 'sine'; osc.frequency.setValueAtTime(880, audioCtx.currentTime);
-            osc.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.1);
-            gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
-            osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+            try {
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.connect(gain); gain.connect(audioCtx.destination);
+                osc.type = 'sine'; osc.frequency.setValueAtTime(660, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(520, audioCtx.currentTime + 0.12);
+                gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.25);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.25);
+            } catch { }
+        }
+        function playCriticalAlarm() {
+            try {
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+                [0, 0.18].forEach((offset) => {
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.connect(gain); gain.connect(audioCtx.destination);
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(980, audioCtx.currentTime + offset);
+                    osc.frequency.exponentialRampToValueAtTime(620, audioCtx.currentTime + offset + 0.14);
+                    gain.gain.setValueAtTime(0.28, audioCtx.currentTime + offset);
+                    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + offset + 0.16);
+                    osc.start(audioCtx.currentTime + offset);
+                    osc.stop(audioCtx.currentTime + offset + 0.16);
+                });
+            } catch { }
+        }
+
+        // --- LIVE RISK TRAJECTORY SPARKLINE ---
+        const TIER_META = {
+            critical: { label: 'Critical', color: '#ef4444', textClass: 'text-red-400', borderClass: 'border-red-500/60' },
+            caution:  { label: 'Caution',  color: '#f59e0b', textClass: 'text-amber-400', borderClass: 'border-amber-500/50' },
+            watch:    { label: 'Watch',    color: '#3b82f6', textClass: 'text-blue-400', borderClass: 'border-blue-500/50' },
+            normal:   { label: 'Normal',   color: '#34d399', textClass: 'text-emerald-400', borderClass: 'border-slate-700' },
+        };
+
+        const INTERVENTION_LABELS = {
+            greet_shopper: 'Shopper Greeted',
+            play_chime: 'Chime Played',
+            dismissed: 'Dismissed',
+            none: 'None',
+        };
+
+        function _probToSvgY(prob) {
+            const p = Math.max(0, Math.min(1, Number(prob) || 0));
+            // Aligns 0.50 -> y=16, 0.38 -> y=30, 0.25 -> y=44, 0.00 -> y=54, 1.00 -> y=2
+            if (p >= 0.50) {
+                return 16 - ((p - 0.50) / 0.50) * 14;
+            }
+            if (p >= 0.38) {
+                return 30 - ((p - 0.38) / 0.12) * 14;
+            }
+            if (p >= 0.25) {
+                return 44 - ((p - 0.25) / 0.13) * 14;
+            }
+            return 54 - (p / 0.25) * 10;
+        }
+
+        function updateRiskTrajectory(riskData) {
+            if (!riskData) return;
+            const prob = Math.max(0, Math.min(1, Number(riskData.probability) || 0));
+            const tier = (riskData.tier || 'normal').toLowerCase();
+            const meta = TIER_META[tier] || TIER_META.normal;
+            const pct = Math.round(prob * 100);
+
+            const readout = document.getElementById('risk-trajectory-readout');
+            if (readout) {
+                readout.textContent = `${pct}% ${meta.label}`;
+                readout.className = `text-xs font-bold ${meta.textClass}`;
+            }
+
+            const pathEl = document.getElementById('risk-sparkline-path');
+            const dotEl = document.getElementById('risk-sparkline-dot');
+            if (!pathEl || !dotEl) return;
+
+            const history = Array.isArray(riskData.history) ? riskData.history : [];
+            let points = [];
+            if (history.length >= 2) {
+                const lastTs = history[history.length - 1].timestamp;
+                const minTs = lastTs - 30.0;
+                points = history.map((pt) => {
+                    const ratio = Math.max(0, Math.min(1, (pt.timestamp - minTs) / 30.0));
+                    return { x: ratio * 354, y: _probToSvgY(pt.probability) };
+                });
+            } else {
+                const y = _probToSvgY(prob);
+                points = [{ x: 0, y }, { x: 354, y }];
+            }
+
+            const d = points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ');
+            const lastPt = points[points.length - 1];
+            pathEl.setAttribute('d', d);
+            pathEl.setAttribute('stroke', meta.color);
+            dotEl.setAttribute('cx', lastPt.x.toFixed(1));
+            dotEl.setAttribute('cy', lastPt.y.toFixed(1));
+            dotEl.setAttribute('fill', meta.color);
         }
 
         function connectWS() {
@@ -525,19 +640,28 @@
                         addLiveAlert(msg.data, false);
                     }
                 }
-                else if (msg.type === 'alert_video_ready') {
-                    // Update stored alert data with video URL
-                    if (activeAlerts.has(msg.alert_id)) {
-                        activeAlerts.get(msg.alert_id).video_url = msg.video_url;
+                else if (msg.type === 'risk_update') {
+                    updateRiskTrajectory(msg.data);
+                }
+                else if (msg.type === 'alert_updated') {
+                    const updated = msg.data;
+                    if (!updated || !updated.id) return;
+                    if (updated.archived || updated.intervention_status === 'dismissed') {
+                        removeAlertCard(updated.id);
+                    } else if (activeAlerts.has(updated.id)) {
+                        const merged = { ...activeAlerts.get(updated.id), ...updated };
+                        activeAlerts.set(updated.id, merged);
+                        renderAlertCard(merged, document.getElementById(`alert-card-${updated.id}`));
                     }
-                    // Add a small video badge to the compact sidebar card
-                    const card = document.getElementById(`alert-card-${msg.alert_id}`);
-                    if (card) {
-                        const badge = document.createElement('span');
-                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
-                        badge.textContent = '▶ Clip';
-                        const descEl = card.querySelector('p');
-                        if (descEl) descEl.appendChild(badge);
+                    if (document.getElementById('view-history').classList.contains('active')) {
+                        loadHistory();
+                    }
+                }
+                else if (msg.type === 'alert_video_ready') {
+                    if (activeAlerts.has(msg.alert_id)) {
+                        const existing = activeAlerts.get(msg.alert_id);
+                        existing.video_url = msg.video_url;
+                        renderAlertCard(existing, document.getElementById(`alert-card-${msg.alert_id}`));
                     }
                 }
                 else if (msg.type === 'alerts_cleared') {
@@ -550,28 +674,32 @@
                     activeAlerts.clear();
                     updateAlertCounter();
 
-                    // Note: If user is on history tab, maybe refresh it?
                     if (document.getElementById('view-history').classList.contains('active')) {
                         loadHistory();
                     }
+                }
+                else if (msg.type === 'connected' && msg.stats) {
+                    updateStats(msg.stats);
                 }
                 else updateStats(msg);
             };
             // Also fetch current state to populate UI on load/reconnect
             fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-                if (d.alerts) d.alerts.forEach(a => {
+                if (d.alerts) [...d.alerts].reverse().forEach(a => {
                     if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
                 });
             }).catch(console.error);
         }
 
         function updateStats(data) {
-            if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
-            if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
-            if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
-            }
-            if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
+            if (!data) return;
+            const fpsEl = document.getElementById('stat-fps');
+            if (fpsEl && data.fps !== undefined) fpsEl.textContent = data.fps;
+            const personsEl = document.getElementById('stat-persons');
+            if (personsEl && data.active_persons !== undefined) personsEl.textContent = data.active_persons;
+            const framesEl = document.getElementById('stat-frames');
+            if (framesEl && data.frame_count !== undefined) framesEl.textContent = data.frame_count;
+            if (data.risk) updateRiskTrajectory(data.risk);
         }
 
         setInterval(async () => {
@@ -581,96 +709,193 @@
         // --- ALERTS SIDEBAR LOGIC ---
         function updateAlertCounter() {
             const count = activeAlerts.size;
+            const statAlerts = document.getElementById('stat-alerts');
+            if (statAlerts) statAlerts.textContent = count;
+
             const badge = document.getElementById('sidebar-alert-badge');
-            badge.textContent = `${count} PENDING`;
+            if (badge) {
+                badge.textContent = `${count} ACTIVE`;
+                let hasCritical = false;
+                let hasCaution = false;
+                activeAlerts.forEach((a) => {
+                    const sev = (a.severity || 'critical').toLowerCase();
+                    if (sev === 'critical') hasCritical = true;
+                    if (sev === 'caution') hasCaution = true;
+                });
+                if (hasCritical) {
+                    badge.className = 'px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 text-[10px] font-bold';
+                } else if (hasCaution) {
+                    badge.className = 'px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 text-[10px] font-bold';
+                } else if (count > 0) {
+                    badge.className = 'px-2 py-0.5 rounded-full bg-blue-500/20 border border-blue-500/40 text-blue-400 text-[10px] font-bold';
+                } else {
+                    badge.className = 'px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold';
+                }
+            }
             if (count > 0 && !document.getElementById('view-live').classList.contains('active')) {
                 document.getElementById('nav-badge').classList.remove('hidden');
             }
         }
 
+        function removeAlertCard(id) {
+            const card = document.getElementById(`alert-card-${id}`);
+            if (card) card.remove();
+            activeAlerts.delete(id);
+            updateAlertCounter();
+            if (activeAlerts.size === 0) {
+                document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
+                    <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                        <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
+                        <p class="text-sm">All clear. Monitoring active.</p>
+                    </div>
+                `);
+            }
+        }
+
+        function renderAlertCard(alertData, existingEl = null) {
+            const sev = (alertData.severity || 'critical').toLowerCase();
+            const meta = TIER_META[sev] || TIER_META.critical;
+            const confPercent = Math.round((Number(alertData.confidence) || 0) * 100);
+            const pidLabel = `P-${String(alertData.person_id ?? 0).padStart(2, '0')}`;
+            const status = (alertData.intervention_status || 'none').toLowerCase();
+
+            const card = existingEl || document.createElement('article');
+            card.id = `alert-card-${alertData.id}`;
+            card.dataset.severity = sev;
+            card.className = `bg-background-dark/90 border ${meta.borderClass} rounded-xl p-3.5 shadow-sm transition-colors`;
+
+            const statusPill = status !== 'none'
+                ? `<div class="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-semibold">✓ ${INTERVENTION_LABELS[status] || status}</div>`
+                : '';
+
+            const clipBadge = alertData.video_url
+                ? `<button type="button" data-action="review_clip" class="ml-auto px-2 py-0.5 rounded bg-primary/20 hover:bg-primary/30 text-primary text-[10px] font-bold">▶ Clip</button>`
+                : '';
+
+            const showDeterrence = sev === 'caution' || sev === 'critical';
+            const greetActive = status === 'greet_shopper';
+            const chimeActive = status === 'play_chime';
+
+            const actionButtons = showDeterrence
+                ? `
+                    <button type="button" data-action="greet_shopper" class="px-2.5 py-1 rounded-md ${greetActive ? 'bg-emerald-600 text-white' : 'bg-blue-600 hover:bg-blue-500 text-white'} text-[11px] font-medium transition-colors">
+                        ${greetActive ? 'Greeted' : 'Greet Shopper'}
+                    </button>
+                    <button type="button" data-action="play_chime" class="px-2.5 py-1 rounded-md border ${chimeActive ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300' : 'border-amber-500/60 text-amber-400 hover:bg-amber-500/10'} text-[11px] font-medium transition-colors">
+                        ${chimeActive ? 'Chime Sent' : 'Play Chime'}
+                    </button>
+                    <button type="button" data-action="dismiss" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium transition-colors">
+                        Dismiss
+                    </button>
+                  `
+                : `
+                    <button type="button" data-action="dismiss" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium transition-colors">
+                        Dismiss
+                    </button>
+                  `;
+
+            card['innerHTML'] = DOMPurify.sanitize(`
+                <div class="flex items-start justify-between gap-2">
+                    <div class="text-xs font-bold ${meta.textClass}">
+                        ${pidLabel} · ${alertData.camera_id} · ${confPercent}% ${meta.label}
+                    </div>
+                    <span class="text-[10px] text-slate-400 whitespace-nowrap">${alertData.time_ago || 'Just now'}</span>
+                </div>
+                <p class="text-xs text-slate-300 mt-1 leading-snug">${alertData.description || ''}</p>
+                ${statusPill}
+                <div class="flex items-center flex-wrap gap-1.5 mt-3">
+                    ${actionButtons}
+                    ${clipBadge}
+                </div>
+            `);
+
+            card.querySelectorAll('button[data-action]').forEach((btn) => {
+                btn.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    const act = btn.getAttribute('data-action');
+                    if (act === 'review_clip') {
+                        const data = activeAlerts.get(alertData.id) || alertData;
+                        if (data.video_url) {
+                            navSwitch('view-incident');
+                            document.getElementById('incident-empty').classList.add('hidden');
+                            const vid = document.getElementById('incident-video');
+                            vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                            vid.play();
+                            document.getElementById('player-title').textContent = data.description || 'Alert Clip';
+                        }
+                        return;
+                    }
+                    triggerIntervention(alertData.id, act);
+                });
+            });
+
+            return card;
+        }
+
         function addLiveAlert(alertData, silent = false) {
+            const existing = document.getElementById(`alert-card-${alertData.id}`);
             activeAlerts.set(alertData.id, alertData);
             updateAlertCounter();
 
             const empty = document.getElementById('alerts-empty');
             if (empty) empty.remove();
 
-            const list = document.getElementById('alerts-list');
-            const confPercent = Math.round(alertData.confidence * 100);
-
-            // Build Tailwind Card
-            const card = document.createElement('div');
-            card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
-            card.id = `alert-card-${alertData.id}`;
-
-            let topMedia = '';
-            if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
-            } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
+            if (existing) {
+                renderAlertCard(alertData, existing);
+                return;
             }
 
-            card.onclick = () => {
-                navSwitch('view-incident');
-                // If this alert has a clip, auto-play it in the incident player
-                const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
-                }
-            };
-
-            card['innerHTML'] = DOMPurify.sanitize(`
-                <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
-                    <div class="flex flex-col gap-1">
-                        <div class="flex items-center gap-2">
-                            <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
-                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
-                        </div>
-                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
-                        <span class="material-symbols-outlined text-sm text-slate-400">chevron_right</span>
-                    </div>
-                </div>
-            `);
-
+            const list = document.getElementById('alerts-list');
+            const card = renderAlertCard(alertData);
             list.prepend(card);
 
             if (!silent) {
-                playPing();
-                // Show banner
+                const sev = (alertData.severity || 'critical').toLowerCase();
+                if (sev === 'critical') {
+                    playCriticalAlarm();
+                } else if (sev === 'caution') {
+                    playPing();
+                }
                 const banner = document.getElementById('hud-alert-banner');
-                banner.textContent = DOMPurify.sanitize(alertData.description);
-                banner.classList.remove('opacity-0');
-                setTimeout(() => { banner.classList.add('opacity-0'); }, 4000);
+                if (banner) {
+                    banner.textContent = DOMPurify.sanitize(`${sev.toUpperCase()}: ${alertData.description}`);
+                    banner.classList.remove('opacity-0');
+                    setTimeout(() => { banner.classList.add('opacity-0'); }, 4000);
+                }
+            }
+        }
+
+        async function triggerIntervention(alertId, action) {
+            const alertData = activeAlerts.get(alertId);
+            try {
+                const resp = await fetch(window.API_URL + '/api/interventions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        alert_id: alertId,
+                        action,
+                        camera_id: alertData ? alertData.camera_id : null,
+                        person_id: alertData ? alertData.person_id : null,
+                    }),
+                });
+                const res = resp.ok ? await resp.json() : null;
+                if (action === 'dismiss') {
+                    removeAlertCard(alertId);
+                } else if (alertData) {
+                    alertData.intervention_status = (res && res.intervention_status) || action;
+                    activeAlerts.set(alertId, alertData);
+                    renderAlertCard(alertData, document.getElementById(`alert-card-${alertId}`));
+                }
+            } catch (e) {
+                console.error('Intervention failed', e);
+                if (action === 'dismiss') {
+                    removeAlertCard(alertId);
+                }
             }
         }
 
         async function handleAlertDecision(id, decision) {
-            try {
-                // Instantly remove from view
-                const card = document.getElementById(`alert-card-${id}`);
-                if (card) card.remove();
-                activeAlerts.delete(id);
-                updateAlertCounter();
-
-                if (activeAlerts.size === 0) {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
-                }
-
-                // Ping backend to archive
-                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
-            } catch (e) { console.error('Archive failed', e); }
+            return triggerIntervention(id, 'dismiss');
         }
 
         async function clearAlerts() {
@@ -694,16 +919,16 @@
 
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
                     return;
                 }
                 const d = await r.json();
                 if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
                     return;
                 }
 
@@ -712,47 +937,83 @@
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
-
                     let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
                     if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
                         thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
                     } else if (a.frame_b64) {
                         thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
                     }
 
-                    const statusBadge = a.archived
-                        ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
-                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
+                    const sev = (a.severity || 'critical').toLowerCase();
+                    let severityBadge = `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-red-500/15 border border-red-500/40 text-red-400">CRITICAL</span>`;
+                    if (sev === 'caution') {
+                        severityBadge = `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-amber-500/15 border border-amber-500/40 text-amber-400">CAUTION</span>`;
+                    } else if (sev === 'watch') {
+                        severityBadge = `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-blue-500/15 border border-blue-500/40 text-blue-400">WATCH</span>`;
+                    }
 
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                    const intervention = (a.intervention_status || 'none').toLowerCase();
+                    const interventionLabel = INTERVENTION_LABELS[intervention] || intervention;
+                    let interventionBadge = `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-400">NONE</span>`;
+                    if (intervention === 'greet_shopper' || intervention === 'play_chime') {
+                        interventionBadge = `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-emerald-500/15 border border-emerald-500/40 text-emerald-400">${interventionLabel}</span>`;
+                    } else if (intervention === 'dismissed') {
+                        interventionBadge = `<span class="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-700/80 text-slate-300">DISMISSED</span>`;
+                    }
+
+                    const statusSub = a.archived ? 'Archived' : 'Active';
+                    const actionCell = a.video_url
+                        ? `<button type="button" data-review-clip="true" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
                                 <span class="material-symbols-outlined text-xl">play_circle</span>
                                 <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
-                    `);
+                           </button>`
+                        : `<span class="text-[11px] text-slate-500">No clip</span>`;
+
+                    const cells = [
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">${thumb}</div>`,
+                        },
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<span class="font-bold text-sm text-white">${a.description || 'Alert Event'}</span>
+                                   <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(Math.max(0, a.id.length - 8))} · ${Math.round((Number(a.confidence) || 0) * 100)}%</div>`,
+                        },
+                        { cls: 'px-6 py-4', html: severityBadge },
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span>`,
+                        },
+                        {
+                            cls: 'px-6 py-4',
+                            html: `<div class="flex flex-col gap-1 items-start">${interventionBadge}<span class="text-[10px] text-slate-500 uppercase">${statusSub}</span></div>`,
+                        },
+                        { cls: 'px-6 py-4 text-right', html: actionCell },
+                    ];
+
+                    cells.forEach(({ cls, html }) => {
+                        const td = document.createElement('td');
+                        td.className = cls;
+                        td['innerHTML'] = DOMPurify.sanitize(html);
+                        row.appendChild(td);
+                    });
+
+                    const reviewBtn = row.querySelector('button[data-review-clip]');
+                    if (reviewBtn && a.video_url) {
+                        reviewBtn.addEventListener('click', () => {
+                            navSwitch('view-incident');
+                            document.getElementById('incident-empty').classList.add('hidden');
+                            const v = document.getElementById('incident-video');
+                            v.src = a.video_url.startsWith('http') ? a.video_url : (window.API_URL + a.video_url);
+                            v.play();
+                            document.getElementById('player-title').textContent = a.description ? a.description.substring(0, 40) : 'Alert Clip';
+                        });
+                    }
                     tbody.appendChild(row);
                 });
 
             } catch (e) {
-                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
             }
         }
 
@@ -1134,6 +1395,7 @@
         }).catch(() => { });
 
         fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
+            updateStats(d);
             if (d.running) startStream(d.source || 'ACTIVE_STREAM');
         }).catch(() => { });
 

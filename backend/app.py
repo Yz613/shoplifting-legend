@@ -15,14 +15,22 @@ import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .detector import Detector
+    from .notifier import NotificationService
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from detector import Detector
+    from notifier import NotificationService
+    from runtime_config import load_runtime_config
 
 load_dotenv()
 
@@ -126,7 +134,9 @@ async def startup():
     print("[Server] Ready — waiting for video source.")
 
 alert_manager.register_callback(
-    lambda a: _schedule_broadcast({"type": "alert", "data": a})
+    lambda a: _schedule_broadcast(
+        a if isinstance(a, dict) and "type" in a else {"type": "alert", "data": a}
+    )
 )
 
 def _schedule_broadcast(msg: dict):
@@ -171,7 +181,7 @@ def _run_detector(source, use_demo: bool):
 def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id: str) -> Detector:
     runtime = load_runtime_config()
     print(f"[Server] Detector config: {runtime.summary_line()}")
-    return Detector(
+    det = Detector(
         alert_manager=alert_manager,
         camera_id=camera_id,
         model_size=runtime.requested_model,
@@ -187,8 +197,35 @@ def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id:
         benchmark_mode=runtime.benchmark_mode,
         scoring_mode=runtime.scoring_mode,
         kinematic_threshold=runtime.kinematic_threshold,
+        watch_threshold=runtime.watch_threshold,
+        caution_threshold=runtime.caution_threshold,
+        critical_threshold=runtime.critical_threshold,
         kinematic_score_every_frames=runtime.kinematic_score_every_frames,
     )
+    det.register_risk_callback(
+        lambda payload: _schedule_broadcast({"type": "risk_update", "data": payload})
+    )
+    return det
+
+
+def _get_current_risk_telemetry() -> dict:
+    d = detector
+    if d is not None:
+        return d.get_risk_telemetry()
+    runtime = load_runtime_config()
+    return {
+        "camera_id": "CAM-000",
+        "probability": 0.0,
+        "tier": "normal",
+        "risk_trend": "stable",
+        "person_id": 0,
+        "thresholds": {
+            "watch": runtime.watch_threshold,
+            "caution": runtime.caution_threshold,
+            "critical": runtime.critical_threshold,
+        },
+        "history": [],
+    }
 
 def start_detector(source=None, use_demo: bool = False, filename: str = ""):
     global detector, detector_thread, current_source_label
@@ -280,16 +317,76 @@ async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
         _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": success})
 
+class InterventionRequest(BaseModel):
+    alert_id: str
+    action: str  # "greet_shopper" | "play_chime" | "dismiss"
+    camera_id: Optional[str] = None
+    person_id: Optional[int] = None
+    notes: Optional[str] = None
+
+
+@app.post("/api/interventions")
+async def trigger_intervention(payload: InterventionRequest, user: dict = Depends(require_auth)):
+    action = payload.action.strip().lower()
+    if action not in {"greet_shopper", "play_chime", "dismiss"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid action. Must be one of: greet_shopper, play_chime, dismiss",
+        )
+
+    updated_alert = alert_manager.record_intervention(
+        alert_id=payload.alert_id,
+        action=action,
+        notes=payload.notes,
+        operator=user.get("email") if isinstance(user, dict) else None,
+    )
+
+    webhook_dispatched = False
+    if action == "dismiss":
+        if detector is not None:
+            detector.dismiss_warning(person_id=payload.person_id)
+    else:
+        hook_payload = {
+            "alert_id": payload.alert_id,
+            "camera_id": payload.camera_id or (updated_alert.get("camera_id") if updated_alert else None),
+            "person_id": payload.person_id if payload.person_id is not None else (updated_alert.get("person_id") if updated_alert else 0),
+            "operator": user.get("email") if isinstance(user, dict) else None,
+            "notes": payload.notes,
+        }
+        # Dispatch webhook asynchronously so video streaming and YOLO loops never block.
+        threading.Thread(
+            target=NotificationService.dispatch_deterrence_hook_sync,
+            args=(action, hook_payload),
+            daemon=True,
+        ).start()
+        webhook_dispatched = True
+
+    return JSONResponse({
+        "status": "ok",
+        "alert_id": payload.alert_id,
+        "action": action,
+        "intervention_status": updated_alert.get("intervention_status") if updated_alert else action,
+        "webhook_dispatched": webhook_dispatched,
+        "alert": updated_alert,
+    })
+
+
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):
     d = detector
+    risk = _get_current_risk_telemetry()
     return JSONResponse({
-        "fps":            d.fps_display if d else 0,
-        "active_persons": d.active_persons if d else 0,
-        "total_alerts":   alert_manager.total_count,
-        "frame_count":    d.frame_count if d else 0,
-        "source":         current_source_label,
-        "running":        bool(d and d._running),
+        "fps":              d.fps_display if d else 0,
+        "active_persons":   d.active_persons if d else 0,
+        "total_alerts":     alert_manager.total_count,
+        "frame_count":      d.frame_count if d else 0,
+        "source":           current_source_label,
+        "running":          bool(d and d._running),
+        "risk":             risk,
+        "risk_probability": risk["probability"],
+        "risk_tier":        risk["tier"],
+        "risk_trend":       risk["risk_trend"],
+        "risk_history":     risk["history"],
     })
 
 
@@ -417,15 +514,19 @@ async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     ws_clients.append(ws)
     d = detector
+    risk = _get_current_risk_telemetry()
     await ws.send_json({"type": "connected", "stats": {
         "fps": d.fps_display if d else 0,
         "active_persons": d.active_persons if d else 0,
         "total_alerts":   alert_manager.total_count,
+        "risk":           risk,
     }})
+    await ws.send_json({"type": "risk_update", "data": risk})
     try:
         while True:
             await asyncio.sleep(1.5)
             d = detector
+            risk = _get_current_risk_telemetry()
             await ws.send_json({
                 "type":           "stats",
                 "fps":            d.fps_display if d else 0,
@@ -434,6 +535,11 @@ async def ws_endpoint(ws: WebSocket):
                 "frame_count":    d.frame_count if d else 0,
                 "source":         current_source_label,
                 "running":        bool(d and d._running),
+                "risk":           risk,
+            })
+            await ws.send_json({
+                "type": "risk_update",
+                "data": risk,
             })
     except WebSocketDisconnect:
         pass

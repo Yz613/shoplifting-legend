@@ -31,6 +31,10 @@ except ImportError:
 
 
 
+VALID_SEVERITIES = ("watch", "caution", "critical")
+VALID_INTERVENTIONS = ("none", "greet_shopper", "play_chime", "dismissed")
+
+
 @dataclass
 class Alert:
     id: str
@@ -39,8 +43,11 @@ class Alert:
     confidence: float
     camera_id: str
     description: str
-    frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
-    video_url: Optional[str] = None  # URL to the 6-second MP4 clip
+    severity: str = "critical"             # "watch" | "caution" | "critical"
+    risk_trend: str = "stable"             # "rising" | "falling" | "stable"
+    intervention_status: str = "none"      # "none" | "greet_shopper" | "play_chime" | "dismissed"
+    frame_b64: Optional[str] = None        # base64-encoded JPEG snapshot
+    video_url: Optional[str] = None        # URL to the 6-second MP4 clip
     archived: bool = False
 
     def to_dict(self):
@@ -51,7 +58,9 @@ class Alert:
 
 
 def _time_ago(ts: float) -> str:
-    diff = int(time.time() - ts)
+    diff = max(0, int(time.time() - ts))
+    if diff < 5:
+        return "Just now"
     if diff < 60:
         return f"{diff}s ago"
     elif diff < 3600:
@@ -65,13 +74,23 @@ class AlertManager:
         self._alerts: deque[Alert] = deque(maxlen=max_alerts)
         self._total_count = 0
         self._callbacks = []  # async callbacks for WebSocket push
-        # Per-person cooldown: don't re-alert for same person within N seconds
-        self._last_alert_time: dict[int, float] = {}
-        self.cooldown_seconds = 60  # increased to prevent rapid repeat alerts
+        # Separate per-person cooldowns per severity tier so escalating
+        # Watch -> Caution -> Critical is never suppressed by a lower tier.
+        self._last_alert_time: dict[tuple[int, str], float] = {}
+        self.cooldown_seconds = 60  # default/critical cooldown
+        self.tier_cooldowns: dict[str, int] = {
+            "watch": 30,
+            "caution": 45,
+            "critical": 60,
+        }
         self.side_effects_enabled = side_effects_enabled
 
     def register_callback(self, cb):
         self._callbacks.append(cb)
+
+    def _normalize_severity(self, severity: Optional[str]) -> str:
+        sev = (severity or "critical").strip().lower()
+        return sev if sev in VALID_SEVERITIES else "critical"
 
     def try_add_alert(
         self,
@@ -80,13 +99,22 @@ class AlertManager:
         camera_id: str,
         description: str,
         frame: Optional[np.ndarray] = None,
+        severity: str = "critical",
+        risk_trend: str = "stable",
     ) -> Optional[Alert]:
-        now = time.time()
-        last = self._last_alert_time.get(person_id, 0)
-        if now - last < self.cooldown_seconds:
-            return None  # still in cooldown
+        sev = self._normalize_severity(severity)
+        trend = (risk_trend or "stable").strip().lower()
+        if trend not in {"rising", "falling", "stable"}:
+            trend = "stable"
 
-        self._last_alert_time[person_id] = now
+        now = time.time()
+        cooldown = self.tier_cooldowns.get(sev, self.cooldown_seconds)
+        cooldown_key = (person_id, sev)
+        last = self._last_alert_time.get(cooldown_key, 0.0)
+        if now - last < cooldown:
+            return None  # still in cooldown for this person & tier
+
+        self._last_alert_time[cooldown_key] = now
 
         frame_b64 = None
         if frame is not None:
@@ -103,6 +131,9 @@ class AlertManager:
             confidence=round(confidence, 2),
             camera_id=camera_id,
             description=description,
+            severity=sev,
+            risk_trend=trend,
+            intervention_status="none",
             frame_b64=frame_b64,
         )
         self._alerts.appendleft(alert)
@@ -110,20 +141,31 @@ class AlertManager:
 
         # Immediately save to Supabase DB (video_url will be updated later)
         if self.side_effects_enabled and supabase is not None:
+            timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+            base_row = {
+                "id": alert.id,
+                "camera_id": alert.camera_id,
+                "description": alert.description,
+                "confidence": alert.confidence,
+                "timestamp": timestamp_iso,
+                "video_url": None,
+                "status": "active",
+            }
+            tiered_row = {
+                **base_row,
+                "severity": alert.severity,
+                "risk_trend": alert.risk_trend,
+                "intervention_status": alert.intervention_status,
+            }
             try:
-                timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
-                supabase.table("alerts").insert({
-                    "id": alert.id,
-                    "camera_id": alert.camera_id,
-                    "description": alert.description,
-                    "confidence": alert.confidence,
-                    "timestamp": timestamp_iso,
-                    "video_url": None,
-                    "status": "active"
-                }).execute()
-                print(f"[Supabase] Inserted alert row {alert.id}")
+                supabase.table("alerts").insert(tiered_row).execute()
+                print(f"[Supabase] Inserted {alert.severity} alert row {alert.id}")
             except Exception as e:
-                print(f"[Supabase] DB Insert failed: {e}")
+                print(f"[Supabase] Tiered DB insert failed ({e}), retrying legacy schema...")
+                try:
+                    supabase.table("alerts").insert(base_row).execute()
+                except Exception as e2:
+                    print(f"[Supabase] DB Insert failed: {e2}")
 
         # Notify all WebSocket listeners
         for cb in self._callbacks:
@@ -132,8 +174,8 @@ class AlertManager:
             except Exception:
                 pass
 
-        # Send SMS & Email immediately (don't wait for video clip)
-        if self.side_effects_enabled:
+        # Route outbound notifications by tier (Watch stays UI-only)
+        if self.side_effects_enabled and sev in {"caution", "critical"}:
             import threading
             threading.Thread(
                 target=self._send_notification_sync,
@@ -144,15 +186,23 @@ class AlertManager:
         return alert
 
     def _send_notification_sync(self, alert: "Alert"):
-        """Fire-and-forget email+SMS on a background thread — fully synchronous."""
+        """Route outbound notifications by severity tier on a background thread."""
         try:
+            sev = self._normalize_severity(alert.severity)
+            if sev == "watch":
+                return
+
+            if sev == "caution":
+                NotificationService.send_caution_webhook_sync(alert.to_dict())
+                return
+
             camera = alert.camera_id
             confidence = alert.confidence
             desc = alert.description
 
-            subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
+            subject = f"🚨 CRITICAL ALERT: {camera} - SentryAI 🚨"
 
-            body = f"SENTRY-AI LOSS PREVENTION ALERT\n"
+            body = f"SENTRY-AI LOSS PREVENTION ALERT (CRITICAL)\n"
             body += f"Location: {camera}\n"
             body += f"Action: {desc}\n"
             body += f"Confidence: {int(confidence * 100)}%\n"
@@ -214,8 +264,8 @@ class AlertManager:
                     except Exception as e:
                         print(f"[AlertManager] Error dispatching ws broadcast: {e}")
                 
-                # 5. Dispatch follow-up Email with video link
-                if self.side_effects_enabled:
+                # 5. Dispatch follow-up Email/SMS only for Critical alerts
+                if self.side_effects_enabled and self._normalize_severity(a.severity) == "critical":
                     try:
                         subject = f"📹 Incident Video Ready: {a.camera_id} - SentryAI"
                         body = f"SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
@@ -235,6 +285,59 @@ class AlertManager:
                     except Exception as e:
                         print(f"[AlertManager] Error dispatching outbound hooks: {e}")
                 break
+
+    def record_intervention(
+        self,
+        alert_id: str,
+        action: str,
+        notes: Optional[str] = None,
+        operator: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Record an operator deterrence action or dismissal on an alert."""
+        normalized = "dismissed" if action == "dismiss" else action
+        if normalized not in VALID_INTERVENTIONS:
+            raise ValueError(f"Unsupported intervention action: {action}")
+
+        updated_dict: Optional[dict] = None
+        for a in self._alerts:
+            if a.id == alert_id:
+                a.intervention_status = normalized
+                if normalized == "dismissed":
+                    a.archived = True
+                updated_dict = a.to_dict()
+                break
+
+        if self.side_effects_enabled and supabase is not None:
+            update_payload = {"intervention_status": normalized}
+            if normalized == "dismissed":
+                update_payload["status"] = "archived"
+            try:
+                supabase.table("alerts").update(update_payload).eq("id", alert_id).execute()
+            except Exception as e:
+                print(f"[Supabase] Intervention update failed ({e})")
+                if normalized == "dismissed":
+                    try:
+                        supabase.table("alerts").update({"status": "archived"}).eq("id", alert_id).execute()
+                    except Exception as e2:
+                        print(f"[Supabase] Legacy archive fallback failed: {e2}")
+
+        if updated_dict is None:
+            updated_dict = {
+                "id": alert_id,
+                "intervention_status": normalized,
+                "archived": normalized == "dismissed",
+            }
+
+        for cb in self._callbacks:
+            try:
+                cb({
+                    "type": "alert_updated",
+                    "data": updated_dict,
+                })
+            except Exception:
+                pass
+
+        return updated_dict
 
     def archive_alert(self, alert_id: str) -> bool:
         """Marks a single alert as archived."""
@@ -267,6 +370,31 @@ class AlertManager:
                 count += 1
         return count
 
+    @staticmethod
+    def _format_supabase_row(row: dict, archived: bool) -> dict:
+        try:
+            ts_str = row["timestamp"].replace("Z", "+00:00")
+            ts_float = datetime.fromisoformat(ts_str).timestamp()
+        except Exception:
+            ts_float = 0.0
+
+        return {
+            "id": row["id"],
+            "person_id": row.get("person_id", 0),
+            "timestamp": ts_float,
+            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
+            "time_ago": _time_ago(ts_float),
+            "confidence": row.get("confidence", 0.0),
+            "camera_id": row.get("camera_id", "CAM-001"),
+            "description": row.get("description", ""),
+            "severity": row.get("severity") or "critical",
+            "risk_trend": row.get("risk_trend") or "stable",
+            "intervention_status": row.get("intervention_status") or "none",
+            "video_url": row.get("video_url"),
+            "archived": archived,
+            "frame_b64": None,
+        }
+
     def get_recent(self, limit: int = 50) -> List[dict]:
         # If Supabase is connected, treat it as the source of truth for history
         if supabase is not None:
@@ -274,29 +402,7 @@ class AlertManager:
                 # the javascript client sends limits, let's respect it
                 res = supabase.table("alerts").select("*").eq("status", "active").order("timestamp", desc=True).limit(limit).execute()
                 if res.data is not None:
-                    formatted = []
-                    for row in res.data:
-                        try:
-                            # Parse ISO 8601 string back to float timestamp
-                            ts_str = row["timestamp"].replace("Z", "+00:00")
-                            ts_float = datetime.fromisoformat(ts_str).timestamp()
-                        except:
-                            ts_float = 0.0
-
-                        formatted.append({
-                            "id": row["id"],
-                            "person_id": 0, # Placeholder
-                            "timestamp": ts_float,
-                            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
-                            "time_ago": _time_ago(ts_float),
-                            "confidence": row["confidence"],
-                            "camera_id": row["camera_id"],
-                            "description": row["description"],
-                            "video_url": row["video_url"],
-                            "archived": False,
-                            "frame_b64": None
-                        })
-                    return formatted
+                    return [self._format_supabase_row(row, archived=False) for row in res.data]
             except Exception as e:
                 print(f"[Supabase] DB Fetch failed: {e}")
 
@@ -310,29 +416,10 @@ class AlertManager:
             try:
                 res = supabase.table("alerts").select("*").order("timestamp", desc=True).limit(limit).execute()
                 if res.data is not None:
-                    formatted = []
-                    for row in res.data:
-                        try:
-                            # Parse ISO 8601 string back to float timestamp
-                            ts_str = row["timestamp"].replace("Z", "+00:00")
-                            ts_float = datetime.fromisoformat(ts_str).timestamp()
-                        except:
-                            ts_float = 0.0
-
-                        formatted.append({
-                            "id": row["id"],
-                            "person_id": 0,
-                            "timestamp": ts_float,
-                            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
-                            "time_ago": _time_ago(ts_float),
-                            "confidence": row["confidence"],
-                            "camera_id": row["camera_id"],
-                            "description": row["description"],
-                            "video_url": row["video_url"],
-                            "archived": row["status"] == "archived",
-                            "frame_b64": None
-                        })
-                    return formatted
+                    return [
+                        self._format_supabase_row(row, archived=(row.get("status") == "archived"))
+                        for row in res.data
+                    ]
             except Exception as e:
                 print(f"[Supabase] DB History Fetch failed: {e}")
         

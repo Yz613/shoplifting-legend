@@ -483,14 +483,14 @@ class Detector:
 
         self._draw_hud(annotated)
         if not self.benchmark_mode:
-            self._frame_buffer.append(annotated.copy())
+            self._frame_buffer.append(annotated)
 
         # Update pending 6s clips
         if not self.benchmark_mode:
             completed = []
             for clip in self._pending_clips:
                 if clip["frames_needed"] > 0:
-                    clip["frames_collected"].append(annotated.copy())
+                    clip["frames_collected"].append(annotated)
                     clip["frames_needed"] -= 1
                 if clip["frames_needed"] == 0:
                     completed.append(clip)
@@ -735,7 +735,7 @@ class Detector:
                 bags=bags,
                 hand_items=hand_items,
                 source_fixtures=source_fixtures,
-                snap=annotated.copy(),
+                snap=annotated,
             )
 
             x1, y1, x2, y2 = map(int, pbox)
@@ -1026,12 +1026,13 @@ class Detector:
         conceal_mode = "bag" if bag_conceal_evidence else ("pocket" if pocket_conceal_evidence else None)
         if chain_evidence and conceal_evidence:
             conf = min(0.96, 0.56 + (0.025 * self._conceal_hits[tid]))
+            alert_snap = snap.copy() if snap is not None else None
             alert = self.alert_manager.try_add_alert(
                 person_id=tid,
                 confidence=conf,
                 camera_id=self.camera_id,
                 description=f"Person #{tid}: empty-hand shelf reach -> item pickup -> conceal in {conceal_mode or 'bag/pocket'}",
-                frame=snap,
+                frame=alert_snap,
             )
             if alert:
                 if not self.benchmark_mode:
@@ -1161,7 +1162,7 @@ class Detector:
                     bags=bags,
                     hand_items=hand_items,
                     source_fixtures=source_fixtures,
-                    snap=annotated.copy(),
+                    snap=annotated,
                 )
 
             color  = self._color(pid)
@@ -1195,9 +1196,11 @@ class Detector:
 
     def _draw_hud(self, frame: np.ndarray):
         H, W = frame.shape[:2]
-        ov = frame.copy()
-        cv2.rectangle(ov, (0, 0), (W, 36), (16, 18, 24), -1)
-        cv2.addWeighted(ov, 0.72, frame, 0.28, 0, frame)
+        bar_h = min(H, 37)
+        if bar_h > 0 and W > 0:
+            roi = frame[0:bar_h, :]
+            ov = np.full_like(roi, (16, 18, 24))
+            cv2.addWeighted(ov, 0.72, roi, 0.28, 0, roi)
         mode = "DEMO" if self.use_demo_mode else "LIVE"
         cv2.putText(
             frame,

@@ -121,12 +121,12 @@
     class="bg-background-light dark:bg-background-dark text-slate-900 dark:text-slate-100 font-display flex h-screen w-full">
 
     <!-- Global Left Navigation Sidebar -->
-    <aside class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
+    <aside aria-label="Application sidebar" class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
         <div
             class="size-10 bg-primary rounded-lg flex items-center justify-center text-white shadow-lg shadow-primary/20">
             <span class="material-symbols-outlined">shield</span>
         </div>
-        <nav class="flex flex-col gap-6">
+        <nav aria-label="Primary" class="flex flex-col gap-6">
             <button onclick="navSwitch('view-live')" id="nav-live"
                 class="nav-btn text-primary p-2 bg-primary/10 rounded-lg transition-colors relative"
                 title="Live Monitor">
@@ -207,7 +207,7 @@
 
             <div class="flex-1 flex overflow-hidden">
                 <!-- Center Feed Section -->
-                <div class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto custom-scrollbar">
+                <main class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto custom-scrollbar">
 
                     <!-- Live Stats Bar -->
                     <div class="grid grid-cols-4 gap-4 shrink-0">
@@ -294,13 +294,13 @@
                         </div>
 
                     </div>
-                </div>
+                </main>
 
                 <!-- Right Sidebar: Alerts -->
-                <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
+                <aside aria-labelledby="alerts-feed-heading" class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
                     <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
                         <div class="flex items-center gap-2">
-                            <h2 class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
+                            <h2 id="alerts-feed-heading" class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
                             <span id="sidebar-alert-badge"
                                 class="bg-alert-red text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
                                 PENDING</span>
@@ -333,11 +333,11 @@
         <!-- ==========================================
              VIEW: INCIDENT / RECORDING REVIEW 
              ========================================== -->
-        <div id="view-incident" class="app-view flex-col w-full h-full bg-slate-900">
+        <div id="view-incident" class="app-view flex-col w-full h-full bg-slate-900" hidden>
             <header class="h-16 flex items-center px-6 border-b border-slate-800 bg-background-dark shrink-0">
                 <div class="flex items-center gap-4 text-primary w-80 shrink-0">
                     <span class="material-symbols-outlined text-2xl">shield_with_heart</span>
-                    <h2 class="text-white text-base font-bold tracking-tight uppercase">Incident Review</h2>
+                    <h1 class="text-white text-base font-bold tracking-tight uppercase">Incident Review</h1>
                 </div>
                 <div class="flex-1 flex px-6">
                     <button onclick="navSwitch('view-live')"
@@ -349,9 +349,9 @@
 
             <div class="flex flex-1 overflow-hidden">
                 <!-- Left Sidebar: Recording List -->
-                <aside class="w-80 border-r border-slate-800 bg-background-dark flex flex-col overflow-hidden shrink-0">
+                <aside aria-labelledby="saved-clips-heading" class="w-80 border-r border-slate-800 bg-background-dark flex flex-col overflow-hidden shrink-0">
                     <div class="p-4 border-b border-slate-800 flex items-center justify-between">
-                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h3>
+                        <h2 id="saved-clips-heading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h2>
                         <button onclick="fetchRecordings()" title="Refresh"
                             class="text-slate-500 hover:text-primary"><span
                                 class="material-symbols-outlined text-sm">refresh</span></button>
@@ -403,7 +403,7 @@
              VIEW: HISTORY LOGS 
              ========================================== -->
         <div id="view-history"
-            class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
+            class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar" hidden>
             <header
                 class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
                 <div class="flex flex-col gap-1">
@@ -418,16 +418,17 @@
                 </div>
             </header>
 
-            <div class="p-10 max-w-7xl mx-auto w-full">
+            <main class="p-10 max-w-7xl mx-auto w-full">
                 <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
                     <table class="w-full text-left border-collapse">
+                        <caption class="sr-only">Archived and active security alerts</caption>
                         <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
                             <tr>
-                                <th class="px-6 py-4">Thumbnail</th>
-                                <th class="px-6 py-4">Detection Event</th>
-                                <th class="px-6 py-4">Location</th>
-                                <th class="px-6 py-4">Decision</th>
-                                <th class="px-6 py-4 text-right">Actions</th>
+                                <th scope="col" class="px-6 py-4">Thumbnail</th>
+                                <th scope="col" class="px-6 py-4">Detection Event</th>
+                                <th scope="col" class="px-6 py-4">Location</th>
+                                <th scope="col" class="px-6 py-4">Decision</th>
+                                <th scope="col" class="px-6 py-4 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
@@ -438,7 +439,7 @@
                         </tbody>
                     </table>
                 </div>
-            </div>
+            </main>
         </div>
 
 
@@ -469,8 +470,13 @@
             // Hide all views, show selected
             document.querySelectorAll('.app-view').forEach(view => {
                 view.classList.remove('active');
+                view.hidden = true;
             });
-            document.getElementById(viewId).classList.add('active');
+            const activeView = document.getElementById(viewId);
+            if (activeView) {
+                activeView.classList.add('active');
+                activeView.hidden = false;
+            }
 
             // View-specific initialization
             if (viewId === 'view-history') loadHistory();

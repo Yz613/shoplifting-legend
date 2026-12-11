@@ -67,6 +67,38 @@ def run_evaluation():
         )
         detector = None
         print(f"Evaluation mode: kinematic ensemble (threshold={kinematic_thr:.2f})")
+    elif eval_mode == "live_kinematic":
+        live_pose_weights = (
+            os.environ.get("DETECTOR_POSE_WEIGHTS")
+            or os.environ.get("POSE_MODEL")
+            or os.environ.get("KINEMATIC_POSE_WEIGHTS")
+            or "yolo11n-pose.pt"
+        )
+        live_runtime = runtime.with_overrides(
+            pose_weights=live_pose_weights,
+            scoring_mode="kinematic",
+            kinematic_threshold=kinematic_thr,
+        )
+        detector = Detector(
+            alert_manager=AlertManager(side_effects_enabled=not live_runtime.benchmark_mode),
+            camera_id="EVAL",
+            model_size=live_runtime.requested_model,
+            confidence=live_runtime.confidence,
+            use_demo_mode=False,
+            detector_weights=live_runtime.detector_weights,
+            pose_weights=live_runtime.pose_weights,
+            tracker_config=live_runtime.tracker_config,
+            detector_imgsz=live_runtime.detector_imgsz,
+            pose_imgsz=live_runtime.pose_imgsz,
+            benchmark_mode=live_runtime.benchmark_mode,
+            scoring_mode="kinematic",
+            kinematic_threshold=live_runtime.kinematic_threshold,
+            kinematic_score_every_frames=live_runtime.kinematic_score_every_frames,
+            kinematic_window_seconds=live_runtime.kinematic_window_seconds,
+            kinematic_min_frames=live_runtime.kinematic_min_frames,
+        )
+        runtime = live_runtime
+        print(f"Evaluation mode: live_kinematic via Detector.process_source ({runtime.summary_line()})")
     else:
         # Explicitly heuristic: Detector's default scoring_mode is now
         # "kinematic", which would load the ensemble and suppress the FSM
@@ -87,60 +119,71 @@ def run_evaluation():
         )
         print(f"Evaluation runtime: {runtime.summary_line()}")
 
-    def _predict(vid: str) -> bool:
+    latencies: list[float] = []
+
+    def _predict(vid: str) -> tuple[bool, float]:
+        t_start = time.perf_counter()
         if kinematic_clf is not None:
-            return bool(kinematic_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
-        return evaluate_video(vid, detector=detector)
+            pred = bool(kinematic_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
+        else:
+            pred = evaluate_video(vid, detector=detector)
+        elapsed = time.perf_counter() - t_start
+        latencies.append(elapsed)
+        return pred, elapsed
 
     print(f"Evaluating {len(shoplifting_vids)} shoplifting videos...")
     for i, vid in enumerate(shoplifting_vids):
-        result = _predict(vid)
+        result, elapsed = _predict(vid)
         if result:
             TP += 1
-            print(f"  [+] {vid} -> ALERT (TP)")
+            print(f"  [+] {vid} -> ALERT (TP) [{elapsed:.2f}s]")
             details.append(
                 {
                     "video_path": vid,
                     "actual_label": "shoplifting",
                     "predicted_alert": True,
                     "outcome": "TP",
+                    "latency_seconds": round(elapsed, 4),
                 }
             )
         else:
             FN += 1
-            print(f"  [-] {vid} -> CLEAR (FN)")
+            print(f"  [-] {vid} -> CLEAR (FN) [{elapsed:.2f}s]")
             details.append(
                 {
                     "video_path": vid,
                     "actual_label": "shoplifting",
                     "predicted_alert": False,
                     "outcome": "FN",
+                    "latency_seconds": round(elapsed, 4),
                 }
             )
 
     print(f"\nEvaluating {len(normal_vids)} normal videos...")
     for i, vid in enumerate(normal_vids):
-        result = _predict(vid)
+        result, elapsed = _predict(vid)
         if result:
             FP += 1
-            print(f"  [+] {vid} -> ALERT (FP)")
+            print(f"  [+] {vid} -> ALERT (FP) [{elapsed:.2f}s]")
             details.append(
                 {
                     "video_path": vid,
                     "actual_label": "normal",
                     "predicted_alert": True,
                     "outcome": "FP",
+                    "latency_seconds": round(elapsed, 4),
                 }
             )
         else:
             TN += 1
-            print(f"  [-] {vid} -> CLEAR (TN)")
+            print(f"  [-] {vid} -> CLEAR (TN) [{elapsed:.2f}s]")
             details.append(
                 {
                     "video_path": vid,
                     "actual_label": "normal",
                     "predicted_alert": False,
                     "outcome": "TN",
+                    "latency_seconds": round(elapsed, 4),
                 }
             )
 
@@ -157,12 +200,34 @@ def run_evaluation():
     f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0.0
     total = TP + FN + FP + TN
     accuracy = (TP + TN) / total if total > 0 else 0.0
-    
+
+    sorted_lat = sorted(latencies)
+    mean_latency = sum(latencies) / len(latencies) if latencies else 0.0
+    p50_latency = sorted_lat[len(sorted_lat) // 2] if sorted_lat else 0.0
+    p95_latency = sorted_lat[min(len(sorted_lat) - 1, int(0.95 * len(sorted_lat)))] if sorted_lat else 0.0
+
+    offline_benchmark = None
+    benchmark_path = Path("models/kinematic_cv_metrics.json")
+    if benchmark_path.exists():
+        try:
+            offline_benchmark = json.loads(benchmark_path.read_text()).get("ensemble_50_50")
+        except Exception:
+            offline_benchmark = None
+
     print("\n--- Final Metrics ---")
-    print(f"Precision: {precision:.2f} (When it alerts, how often is it right?)")
-    print(f"Recall:    {recall:.2f} (How much of the total theft did it catch?)")
-    print(f"F1 Score:  {f1:.2f} (Harmonic Mean)")
-    print(f"Accuracy:  {accuracy:.2f} (Overall correctness)")
+    print(f"Precision: {precision:.4f} (When it alerts, how often is it right?)")
+    print(f"Recall:    {recall:.4f} (How much of the total theft did it catch?)")
+    print(f"F1 Score:  {f1:.4f} (Harmonic Mean)")
+    print(f"Accuracy:  {accuracy:.4f} (Overall correctness)")
+    print(f"Latency:   mean={mean_latency:.2f}s  p50={p50_latency:.2f}s  p95={p95_latency:.2f}s")
+    if offline_benchmark:
+        print(
+            "Offline CV Benchmark (ensemble_50_50): "
+            f"F1={offline_benchmark['f1']:.4f} "
+            f"Prec={offline_benchmark['precision']:.4f} "
+            f"Rec={offline_benchmark['recall']:.4f} "
+            f"Acc={offline_benchmark['accuracy']:.4f}"
+        )
 
     output_path = os.environ.get("EVAL_OUTPUT_JSON", "").strip()
     if output_path:
@@ -190,6 +255,10 @@ def run_evaluation():
             "recall": recall,
             "f1": f1,
             "accuracy": accuracy,
+            "mean_latency_seconds": mean_latency,
+            "p50_latency_seconds": p50_latency,
+            "p95_latency_seconds": p95_latency,
+            "offline_cv_benchmark": offline_benchmark,
         }
         Path(output_path).write_text(json.dumps(payload, indent=2))
 

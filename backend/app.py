@@ -26,6 +26,29 @@ from runtime_config import load_runtime_config
 
 load_dotenv()
 
+MIN_SECRET_KEY_LENGTH = 32
+
+
+def load_secret_key(env=None) -> str:
+    """Validate and return the session signing secret from the environment."""
+    source = os.environ if env is None else env
+    raw_key = source.get("SECRET_KEY")
+    secret_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    if not secret_key:
+        raise RuntimeError(
+            "SECRET_KEY environment variable must be set to a strong random secret "
+            f"(at least {MIN_SECRET_KEY_LENGTH} characters). "
+            "Generate one with: python3 -c 'import secrets; print(secrets.token_hex(32))'"
+        )
+    if len(secret_key) < MIN_SECRET_KEY_LENGTH:
+        raise RuntimeError(
+            f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters long "
+            f"(got {len(secret_key)}). "
+            "Generate one with: python3 -c 'import secrets; print(secrets.token_hex(32))'"
+        )
+    return secret_key
+
+
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ShopliftGuard API")
 
@@ -34,8 +57,8 @@ app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # Explicitly configure session. Use lax for OAuth top-level redirects.
 app.add_middleware(
-    SessionMiddleware, 
-    secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"),
+    SessionMiddleware,
+    secret_key=load_secret_key(),
     same_site="lax",
     https_only=False # Render terminates HTTPS, but ProxyHeaders fixes the scheme
 )

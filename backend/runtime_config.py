@@ -47,6 +47,74 @@ def _env_int_unclamped(value: str | None, default: int) -> int:
         return default
 
 
+def _env_positive_float(value: str | None, default: float) -> float:
+    if not value:
+        return default
+    try:
+        parsed = float(value)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _env_positive_int(value: str | None, default: int) -> int:
+    if not value:
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def format_expiry_label(expires_in_seconds: float) -> str:
+    """Format a remaining TTL duration into a compact human-readable label."""
+    if expires_in_seconds <= 0:
+        return "Expired"
+    if expires_in_seconds < 60:
+        return "<1m"
+    if expires_in_seconds < 3600:
+        return f"{int(expires_in_seconds // 60)}m"
+    if expires_in_seconds < 86400:
+        return f"{int(expires_in_seconds // 3600)}h"
+    return f"{int(expires_in_seconds // 86400)}d"
+
+
+@dataclass(frozen=True)
+class RetentionConfig:
+    record_full_session: bool = False
+    recordings_ttl_hours: float = 24.0
+    uploads_ttl_hours: float = 1.0
+    local_alerts_ttl_hours: float = 24.0
+    alerts_ttl_days: float = 30.0
+    local_storage_cap_mb: int = 2048
+    sweep_interval_seconds: int = 300
+
+    def as_dict(self) -> dict:
+        return {
+            "record_full_session": self.record_full_session,
+            "recordings_ttl_hours": self.recordings_ttl_hours,
+            "uploads_ttl_hours": self.uploads_ttl_hours,
+            "local_alerts_ttl_hours": self.local_alerts_ttl_hours,
+            "alerts_ttl_days": self.alerts_ttl_days,
+            "local_storage_cap_mb": self.local_storage_cap_mb,
+            "sweep_interval_seconds": self.sweep_interval_seconds,
+        }
+
+
+def load_retention_config(env: Mapping[str, str] | None = None) -> RetentionConfig:
+    source = os.environ if env is None else env
+    return RetentionConfig(
+        record_full_session=_env_bool(source.get("RECORD_FULL_SESSION"), False),
+        recordings_ttl_hours=_env_positive_float(source.get("RECORDINGS_TTL_HOURS"), 24.0),
+        uploads_ttl_hours=_env_positive_float(source.get("UPLOADS_TTL_HOURS"), 1.0),
+        local_alerts_ttl_hours=_env_positive_float(source.get("LOCAL_ALERTS_TTL_HOURS"), 24.0),
+        alerts_ttl_days=_env_positive_float(source.get("ALERTS_TTL_DAYS"), 30.0),
+        local_storage_cap_mb=_env_positive_int(source.get("LOCAL_STORAGE_CAP_MB"), 2048),
+        sweep_interval_seconds=_env_positive_int(source.get("RETENTION_SWEEP_INTERVAL_SECONDS"), 300),
+    )
+
+
 def normalize_weights_reference(value: str) -> str:
     ref = value.strip()
     if not ref:

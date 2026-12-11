@@ -334,15 +334,26 @@
              VIEW: INCIDENT / RECORDING REVIEW 
              ========================================== -->
         <div id="view-incident" class="app-view flex-col w-full h-full bg-slate-900">
-            <header class="h-16 flex items-center px-6 border-b border-slate-800 bg-background-dark shrink-0">
-                <div class="flex items-center gap-4 text-primary w-80 shrink-0">
-                    <span class="material-symbols-outlined text-2xl">shield_with_heart</span>
-                    <h2 class="text-white text-base font-bold tracking-tight uppercase">Incident Review</h2>
-                </div>
-                <div class="flex-1 flex px-6">
+            <header class="h-16 flex items-center justify-between px-6 border-b border-slate-800 bg-background-dark shrink-0 gap-4">
+                <div class="flex items-center gap-6 min-w-0">
+                    <div class="flex items-center gap-3 text-primary shrink-0">
+                        <span class="material-symbols-outlined text-2xl">shield_with_heart</span>
+                        <h2 class="text-white text-sm font-bold tracking-wider uppercase">Incident Review</h2>
+                    </div>
                     <button onclick="navSwitch('view-live')"
-                        class="text-sm font-medium text-slate-400 hover:text-white flex items-center gap-1 transition-colors">
+                        class="text-xs font-medium text-slate-400 hover:text-white flex items-center gap-1.5 transition-colors shrink-0">
                         <span class="material-symbols-outlined text-sm">arrow_back</span> Back to Live
+                    </button>
+                </div>
+                <div class="flex items-center gap-3 shrink-0" id="incident-retention-bar">
+                    <div class="flex items-center gap-2.5 text-xs">
+                        <span class="text-slate-300 font-medium">Storage: <span id="retention-storage-usage" class="text-white font-semibold">— / —</span></span>
+                        <span class="text-slate-600">|</span>
+                        <span id="retention-policy-summary" class="text-slate-400">24h recordings · 30d alerts</span>
+                    </div>
+                    <button id="btn-purge-expired" onclick="purgeExpiredMedia(this)"
+                        class="px-2.5 py-1 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors">
+                        Purge Expired
                     </button>
                 </div>
             </header>
@@ -352,22 +363,26 @@
                 <aside class="w-80 border-r border-slate-800 bg-background-dark flex flex-col overflow-hidden shrink-0">
                     <div class="p-4 border-b border-slate-800 flex items-center justify-between">
                         <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h3>
-                        <button onclick="fetchRecordings()" title="Refresh"
+                        <button onclick="fetchRecordings(); fetchRetentionStatus();" title="Refresh"
                             class="text-slate-500 hover:text-primary"><span
                                 class="material-symbols-outlined text-sm">refresh</span></button>
                     </div>
-                    <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
+                    <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1.5">
                         <!-- Populated by JS -->
                     </div>
                 </aside>
 
                 <!-- Main Player Area -->
                 <main class="flex-1 flex flex-col p-6 overflow-hidden">
-                    <div class="mb-4 flex items-center gap-2 text-sm">
-                        <span class="text-slate-500">Recordings</span>
-                        <span class="material-symbols-outlined text-sm text-slate-600">chevron_right</span>
-                        <span id="player-title" class="text-white font-medium">Select a recording from the
-                            left...</span>
+                    <div class="mb-4 flex items-center justify-between gap-2 text-sm">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="text-slate-500">Recordings</span>
+                            <span class="material-symbols-outlined text-sm text-slate-600">chevron_right</span>
+                            <span id="player-title" class="text-white font-medium truncate">Select a recording from the
+                                left...</span>
+                        </div>
+                        <span id="player-expiry-badge"
+                            class="hidden shrink-0 text-[11px] font-medium text-slate-300 bg-slate-800 border border-slate-700 px-2.5 py-0.5 rounded-full"></span>
                     </div>
 
                     <div
@@ -381,17 +396,22 @@
                     </div>
 
                     <div
-                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex justify-between items-center">
+                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex justify-between items-center gap-4">
                         <div>
-                            <p class="text-xs text-slate-400 uppercase font-bold">Actions</p>
+                            <p class="text-xs text-slate-400 uppercase font-bold tracking-wider">Actions</p>
                             <p class="text-sm text-slate-300">Share or download this incident clip for law enforcement.
                             </p>
                         </div>
-                        <div class="flex gap-3">
-                            <button
-                                onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
-                                <span class="material-symbols-outlined text-sm">download</span> Download Clip
+                        <div class="flex items-center gap-3 shrink-0">
+                            <button id="btn-delete-selected" onclick="deleteSelectedMedia()" disabled
+                                class="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-red-400 hover:text-red-300 bg-transparent hover:bg-red-950/30 border border-red-500/40 hover:border-red-500/70 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                                <span class="material-symbols-outlined text-base">delete</span>
+                                <span>Delete Permanently</span>
+                            </button>
+                            <button id="btn-download-selected" onclick="downloadSelectedMedia()" disabled
+                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                                <span class="material-symbols-outlined text-base">download</span>
+                                <span>Download Clip</span>
                             </button>
                         </div>
                     </div>
@@ -405,16 +425,27 @@
         <div id="view-history"
             class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
             <header
-                class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
+                class="flex flex-wrap items-center justify-between gap-4 px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
                 <div class="flex flex-col gap-1">
                     <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
                     <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
                 </div>
-                <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
-                    <input type="text" id="history-search-input" placeholder="Search archived alerts..."
-                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
-                        onkeyup="filterHistory(this.value)">
+                <div class="flex items-center gap-4">
+                    <div class="flex items-center gap-2.5 text-xs">
+                        <span class="text-slate-300 font-medium">Storage: <span id="history-storage-usage" class="text-white font-semibold">— / —</span></span>
+                        <span class="text-slate-600">|</span>
+                        <span id="history-policy-summary" class="text-slate-400">24h recordings · 30d alerts</span>
+                    </div>
+                    <button onclick="purgeExpiredMedia(this)"
+                        class="px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors">
+                        Purge Expired
+                    </button>
+                    <div class="relative w-64">
+                        <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
+                        <input type="text" id="history-search-input" placeholder="Search archived alerts..."
+                            class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
+                            onkeyup="filterHistory(this.value)">
+                    </div>
                 </div>
             </header>
 
@@ -427,13 +458,14 @@
                                 <th class="px-6 py-4">Detection Event</th>
                                 <th class="px-6 py-4">Location</th>
                                 <th class="px-6 py-4">Decision</th>
+                                <th class="px-6 py-4">Retention</th>
                                 <th class="px-6 py-4 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
                             <!-- Populated by JS -->
                             <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
+                                <td colspan="6" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -451,8 +483,9 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        window.API_URL = localStorage.getItem('API_URL') || (window.location.origin && window.location.origin !== 'null' ? window.location.origin : 'http://localhost:8000');
         let ws = null;
+        let selectedMedia = null; // { type: 'recording' | 'alert', id, filename?, title, url, expiresInLabel }
 
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
@@ -473,8 +506,14 @@
             document.getElementById(viewId).classList.add('active');
 
             // View-specific initialization
-            if (viewId === 'view-history') loadHistory();
-            if (viewId === 'view-incident') fetchRecordings();
+            if (viewId === 'view-history') {
+                loadHistory();
+                fetchRetentionStatus();
+            }
+            if (viewId === 'view-incident') {
+                fetchRecordings();
+                fetchRetentionStatus();
+            }
             if (viewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
         }
 
@@ -555,6 +594,28 @@
                         loadHistory();
                     }
                 }
+                else if (msg.type === 'alert_deleted') {
+                    const card = document.getElementById(`alert-card-${msg.alert_id}`);
+                    if (card) card.remove();
+                    activeAlerts.delete(msg.alert_id);
+                    updateAlertCounter();
+                    if (selectedMedia && selectedMedia.type === 'alert' && selectedMedia.id === msg.alert_id) {
+                        clearSelectedMedia();
+                    }
+                    if (document.getElementById('view-history').classList.contains('active')) {
+                        loadHistory();
+                    }
+                    fetchRetentionStatus();
+                }
+                else if (msg.type === 'retention_purged') {
+                    if (document.getElementById('view-incident').classList.contains('active')) {
+                        fetchRecordings();
+                    }
+                    if (document.getElementById('view-history').classList.contains('active')) {
+                        loadHistory();
+                    }
+                    fetchRetentionStatus();
+                }
                 else updateStats(msg);
             };
             // Also fetch current state to populate UI on load/reconnect
@@ -615,11 +676,14 @@
                 // If this alert has a clip, auto-play it in the incident player
                 const data = activeAlerts.get(alertData.id) || alertData;
                 if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
+                    const url = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                    setSelectedMedia({
+                        type: 'alert',
+                        id: data.id,
+                        title: data.description || 'Alert Clip',
+                        url,
+                        expiresInLabel: data.expires_in_label || '',
+                    });
                 }
             };
 
@@ -681,6 +745,216 @@
             } catch (e) { console.error(e); }
         }
 
+        // --- RETENTION STATUS & PURGE ---
+        function formatStorageBytes(bytes) {
+            if (bytes === undefined || bytes === null || isNaN(bytes)) return '—';
+            const gb = bytes / (1024 * 1024 * 1024);
+            if (gb >= 1.0) return `${gb.toFixed(1)} GB`;
+            const mb = bytes / (1024 * 1024);
+            if (mb >= 0.1) return `${mb.toFixed(1)} MB`;
+            const kb = bytes / 1024;
+            return `${Math.max(0, Math.round(kb))} KB`;
+        }
+
+        function formatCapMb(capMb) {
+            if (!capMb) return '—';
+            if (capMb >= 1024) return `${(capMb / 1024).toFixed(1)} GB`;
+            return `${capMb} MB`;
+        }
+
+        function formatExpiryText(label) {
+            if (!label) return '—';
+            if (label === 'Expired') return 'Expired';
+            return `Expires in ${label}`;
+        }
+
+        function renderRetentionStatus(data) {
+            if (!data || !data.storage || !data.policy) return;
+            const usageStr = `${formatStorageBytes(data.storage.total_bytes)} / ${formatCapMb(data.storage.cap_mb)}`;
+            const recHours = Number(data.policy.recordings_ttl_hours || 24);
+            const recLabel = recHours > 24 && recHours % 24 === 0 ? `${recHours / 24}d` : `${recHours}h`;
+            const alertLabel = data.supabase_configured
+                ? `${Number(data.policy.alerts_ttl_days || 30)}d alerts`
+                : `${Number(data.policy.local_alerts_ttl_hours || 24)}h local alerts`;
+            const policyStr = `${recLabel} recordings · ${alertLabel}`;
+
+            ['retention-storage-usage', 'history-storage-usage'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = usageStr;
+            });
+            ['retention-policy-summary', 'history-policy-summary'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = policyStr;
+            });
+        }
+
+        async function fetchRetentionStatus() {
+            try {
+                const r = await fetch(window.API_URL + '/api/retention/status');
+                if (!r.ok) return;
+                renderRetentionStatus(await r.json());
+            } catch (e) {
+                console.error('Failed to fetch retention status', e);
+            }
+        }
+
+        async function purgeExpiredMedia(btnEl) {
+            const origText = btnEl ? btnEl.textContent : 'Purge Expired';
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.textContent = 'Purging...';
+            }
+            try {
+                const r = await fetch(window.API_URL + '/api/retention/purge', { method: 'POST' });
+                if (!r.ok) {
+                    const errText = await r.text();
+                    alert('Failed to purge expired media: ' + errText);
+                    return;
+                }
+                const summary = await r.json();
+                if (summary.status) {
+                    renderRetentionStatus(summary.status);
+                } else {
+                    await fetchRetentionStatus();
+                }
+                await fetchRecordings();
+                if (document.getElementById('view-history').classList.contains('active')) {
+                    await loadHistory();
+                }
+                const total = (summary.deleted_recordings || 0)
+                    + (summary.deleted_uploads || 0)
+                    + (summary.deleted_local_alerts || 0)
+                    + (summary.deleted_cloud_alerts || 0)
+                    + (summary.evicted_for_cap || 0);
+                if (btnEl) {
+                    btnEl.textContent = total > 0 ? `Purged ${total}` : 'Up to date';
+                    setTimeout(() => {
+                        btnEl.textContent = origText;
+                        btnEl.disabled = false;
+                    }, 2000);
+                    return;
+                }
+            } catch (e) {
+                console.error('Purge failed', e);
+                alert('Failed to purge expired media.');
+            }
+            if (btnEl) {
+                btnEl.textContent = origText;
+                btnEl.disabled = false;
+            }
+        }
+
+        function setSelectedMedia(media) {
+            selectedMedia = media;
+            document.getElementById('incident-empty').classList.add('hidden');
+            const vid = document.getElementById('incident-video');
+            vid.src = media.url;
+            vid.play().catch(() => { });
+            document.getElementById('player-title').textContent = media.title || 'Incident Clip';
+
+            const badge = document.getElementById('player-expiry-badge');
+            if (media.expiresInLabel) {
+                badge.textContent = formatExpiryText(media.expiresInLabel);
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+
+            const delBtn = document.getElementById('btn-delete-selected');
+            const dlBtn = document.getElementById('btn-download-selected');
+            if (delBtn) delBtn.disabled = false;
+            if (dlBtn) dlBtn.disabled = false;
+        }
+
+        function clearSelectedMedia() {
+            selectedMedia = null;
+            const vid = document.getElementById('incident-video');
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+            document.getElementById('incident-empty').classList.remove('hidden');
+            document.getElementById('player-title').textContent = 'Select a recording from the left...';
+            const badge = document.getElementById('player-expiry-badge');
+            badge.classList.add('hidden');
+            badge.textContent = '';
+
+            const delBtn = document.getElementById('btn-delete-selected');
+            const dlBtn = document.getElementById('btn-download-selected');
+            if (delBtn) delBtn.disabled = true;
+            if (dlBtn) dlBtn.disabled = true;
+        }
+
+        function downloadSelectedMedia() {
+            if (!selectedMedia || !selectedMedia.url) return;
+            const a = document.createElement('a');
+            a.href = selectedMedia.url;
+            a.download = selectedMedia.filename || 'incident.mp4';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        async function deleteSelectedMedia() {
+            if (!selectedMedia) return;
+            if (selectedMedia.type === 'recording') {
+                await deleteRecording(selectedMedia.filename);
+            } else if (selectedMedia.type === 'alert') {
+                await deleteAlertRecord(selectedMedia.id);
+            }
+        }
+
+        async function deleteRecording(filename) {
+            if (!filename) return;
+            if (!confirm(`Permanently delete recording "${filename}"? This cannot be undone.`)) return;
+            try {
+                const r = await fetch(window.API_URL + `/api/recordings/${encodeURIComponent(filename)}`, {
+                    method: 'DELETE',
+                });
+                if (!r.ok) {
+                    const errText = await r.text();
+                    alert('Failed to delete recording: ' + errText);
+                    return;
+                }
+                if (selectedMedia && selectedMedia.type === 'recording' && selectedMedia.filename === filename) {
+                    clearSelectedMedia();
+                }
+                await fetchRecordings();
+                await fetchRetentionStatus();
+            } catch (e) {
+                console.error('Delete recording failed', e);
+                alert('Failed to delete recording.');
+            }
+        }
+
+        async function deleteAlertRecord(alertId) {
+            if (!alertId) return;
+            if (!confirm('Permanently delete this alert and its video clip from local disk and cloud storage? This cannot be undone.')) return;
+            try {
+                const r = await fetch(window.API_URL + `/api/alerts/${encodeURIComponent(alertId)}`, {
+                    method: 'DELETE',
+                });
+                if (!r.ok) {
+                    const errText = await r.text();
+                    alert('Failed to delete alert: ' + errText);
+                    return;
+                }
+                const card = document.getElementById(`alert-card-${alertId}`);
+                if (card) card.remove();
+                activeAlerts.delete(alertId);
+                updateAlertCounter();
+                if (selectedMedia && selectedMedia.type === 'alert' && selectedMedia.id === alertId) {
+                    clearSelectedMedia();
+                }
+                if (document.getElementById('view-history').classList.contains('active')) {
+                    await loadHistory();
+                }
+                await fetchRetentionStatus();
+            } catch (e) {
+                console.error('Delete alert failed', e);
+                alert('Failed to delete alert.');
+            }
+        }
+
         // --- HISTORY VIEW ---
         function filterHistory(query) {
             query = query.toLowerCase();
@@ -694,16 +968,16 @@
 
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
                     return;
                 }
                 const d = await r.json();
                 if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
                     return;
                 }
 
@@ -712,12 +986,8 @@
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
-
                     let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
                     if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
                         thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
                     } else if (a.frame_b64) {
                         thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
@@ -727,32 +997,75 @@
                         ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
                         : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
 
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
-                    `);
+                    const expiryText = formatExpiryText(a.expires_in_label);
+                    const isExpired = a.expires_in_label === 'Expired';
+                    const expiryBadgeClass = isExpired
+                        ? 'text-red-300 bg-red-950/60 border-red-800/50'
+                        : 'text-slate-300 bg-slate-800 border-slate-700';
+
+                    const makeCell = (cls, html) => {
+                        const td = document.createElement('td');
+                        td.className = cls;
+                        if (html !== undefined) td.innerHTML = DOMPurify.sanitize(html);
+                        return td;
+                    };
+
+                    row.appendChild(makeCell(
+                        'px-6 py-4',
+                        `<div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">${thumb}</div>`
+                    ));
+                    row.appendChild(makeCell(
+                        'px-6 py-4',
+                        `<span class="font-bold text-sm text-white uppercase">${(a.description || '').substring(0, 25)}</span><div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(Math.max(0, a.id.length - 8))}</div>`
+                    ));
+                    row.appendChild(makeCell(
+                        'px-6 py-4',
+                        `<span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span>`
+                    ));
+                    row.appendChild(makeCell('px-6 py-4', statusBadge));
+                    row.appendChild(makeCell(
+                        'px-6 py-4',
+                        `<span class="inline-block text-[11px] font-medium px-2 py-0.5 rounded border ${expiryBadgeClass}">${expiryText}</span>`
+                    ));
+
+                    const actionsCell = makeCell('px-6 py-4 text-right');
+                    const actionsWrap = document.createElement('div');
+                    actionsWrap.className = 'inline-flex items-center justify-end gap-4';
+
+                    if (a.video_url) {
+                        const reviewBtn = document.createElement('button');
+                        reviewBtn.type = 'button';
+                        reviewBtn.className = 'inline-flex flex-col items-center justify-center gap-0.5 text-primary hover:text-white transition-colors';
+                        reviewBtn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-xl">play_circle</span><span class="text-[9px] uppercase font-bold tracking-widest">Review</span>');
+                        reviewBtn.addEventListener('click', () => {
+                            navSwitch('view-incident');
+                            const url = a.video_url.startsWith('http') ? a.video_url : (window.API_URL + a.video_url);
+                            setSelectedMedia({
+                                type: 'alert',
+                                id: a.id,
+                                title: a.description ? a.description.substring(0, 30) : 'Alert Clip',
+                                url,
+                                expiresInLabel: a.expires_in_label || '',
+                            });
+                        });
+                        actionsWrap.appendChild(reviewBtn);
+                    }
+
+                    const deleteBtn = document.createElement('button');
+                    deleteBtn.type = 'button';
+                    deleteBtn.title = 'Delete permanently';
+                    deleteBtn.className = 'inline-flex flex-col items-center justify-center gap-0.5 text-red-400 hover:text-red-300 transition-colors';
+                    deleteBtn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-xl">delete</span><span class="text-[9px] uppercase font-bold tracking-widest">Delete</span>');
+                    deleteBtn.addEventListener('click', () => deleteAlertRecord(a.id));
+                    actionsWrap.appendChild(deleteBtn);
+
+                    actionsCell.appendChild(actionsWrap);
+                    row.appendChild(actionsCell);
                     tbody.appendChild(row);
                 });
 
             } catch (e) {
-                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
             }
         }
 
@@ -760,34 +1073,69 @@
         async function fetchRecordings() {
             try {
                 const r = await fetch(window.API_URL + '/api/recordings');
+                if (!r.ok) return;
                 const d = await r.json();
                 const list = document.getElementById('recordings-list');
-                if (d.recordings.length === 0) {
+                if (!d.recordings || d.recordings.length === 0) {
                     list['innerHTML'] = DOMPurify.sanitize(`<div class="p-6 text-center text-slate-500 text-sm">No mp4 recordings found</div>`);
                     return;
                 }
                 list['innerHTML'] = '';
                 d.recordings.forEach(rec => {
+                    const isSelected = selectedMedia && selectedMedia.type === 'recording' && selectedMedia.filename === rec.filename;
                     const block = document.createElement('div');
-                    block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
-                    block.onclick = () => {
-                        document.getElementById('incident-empty').classList.add('hidden');
-                        document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
-                        document.getElementById('incident-video').play();
-                        document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
-                        // highlight active
-                        document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
-                        block.classList.add('bg-primary/10', 'border-primary/50');
-                    };
+                    block.className = `recording-item group relative p-3 rounded-lg border transition-all ${
+                        isSelected
+                            ? 'bg-primary/15 border-primary/50'
+                            : 'border-slate-800 hover:border-primary/40'
+                    }`;
+
+                    const expiryText = formatExpiryText(rec.expires_in_label);
+                    const isExpired = rec.expires_in_label === 'Expired';
+                    const badgeClasses = isExpired
+                        ? 'text-red-300 bg-red-950/60 border-red-800/50'
+                        : isSelected
+                            ? 'text-blue-300 bg-blue-950/60 border-blue-800/40'
+                            : 'text-slate-400 bg-slate-800/80 border-slate-700';
+
                     block['innerHTML'] = DOMPurify.sanitize(`
-                        <div class="h-10 w-10 shrink-0 bg-slate-800 rounded flex items-center justify-center text-primary border border-slate-700">
-                            <span class="material-symbols-outlined">movie</span>
-                        </div>
-                        <div class="min-w-0">
-                            <p class="text-xs font-bold text-slate-200 truncate" title="${rec.filename}">${rec.filename}</p>
-                            <p class="text-[10px] text-slate-500 font-mono mt-1">${rec.created} • ${(rec.size_mb).toFixed(1)}MB</p>
+                        <div class="flex items-start justify-between gap-2">
+                            <div class="min-w-0 flex-1">
+                                <p class="text-xs font-semibold text-white truncate" title="${rec.filename}">${rec.filename}</p>
+                                <p class="text-[11px] text-slate-400 mt-1">${rec.created} · ${(rec.size_mb).toFixed(1)} MB</p>
+                                <span class="inline-block mt-1.5 text-[10px] font-medium px-1.5 py-0.5 rounded border ${badgeClasses}">${expiryText}</span>
+                            </div>
+                            <button type="button" class="rec-delete-btn text-slate-500 opacity-75 group-hover:opacity-100 hover:text-red-400 p-1 rounded hover:bg-red-950/30 transition-colors shrink-0" title="Delete clip">
+                                <span class="material-symbols-outlined text-base">delete</span>
+                            </button>
                         </div>
                     `);
+
+                    block.addEventListener('click', () => {
+                        setSelectedMedia({
+                            type: 'recording',
+                            id: rec.filename,
+                            filename: rec.filename,
+                            title: rec.filename,
+                            url: window.API_URL + '/recordings/' + encodeURIComponent(rec.filename),
+                            expiresInLabel: rec.expires_in_label || '',
+                        });
+                        document.querySelectorAll('.recording-item').forEach(el => {
+                            el.classList.remove('bg-primary/15', 'border-primary/50');
+                            el.classList.add('border-slate-800');
+                        });
+                        block.classList.remove('border-slate-800');
+                        block.classList.add('bg-primary/15', 'border-primary/50');
+                    });
+
+                    const delBtn = block.querySelector('.rec-delete-btn');
+                    if (delBtn) {
+                        delBtn.addEventListener('click', (evt) => {
+                            evt.stopPropagation();
+                            deleteRecording(rec.filename);
+                        });
+                    }
+
                     list.appendChild(block);
                 });
             } catch (e) { }

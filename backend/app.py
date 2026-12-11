@@ -6,6 +6,7 @@ import asyncio
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -22,7 +23,8 @@ from dotenv import load_dotenv
 
 from alert_manager import AlertManager
 from detector import Detector
-from runtime_config import load_runtime_config
+from retention import RetentionManager, resolve_safe_child
+from runtime_config import format_expiry_label, load_retention_config, load_runtime_config
 
 load_dotenv()
 
@@ -66,6 +68,30 @@ ALERTS_DIR     = Path(__file__).parent / "alerts"
 UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
+
+_active_uploads: set[Path] = set()
+_active_uploads_lock = threading.Lock()
+
+
+def _get_active_media_files() -> set[Path]:
+    active: set[Path] = set()
+    d = detector
+    if d is not None:
+        active.update(d.get_active_files())
+    with _active_uploads_lock:
+        active.update(_active_uploads)
+    return active
+
+
+retention_manager = RetentionManager(
+    recordings_dir=RECORDINGS_DIR,
+    uploads_dir=UPLOADS_DIR,
+    alerts_dir=ALERTS_DIR,
+    alert_manager=alert_manager,
+    config_provider=load_retention_config,
+    active_files_provider=_get_active_media_files,
+)
+_retention_task: Optional[asyncio.Task] = None
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):
@@ -119,11 +145,52 @@ async def broadcast(msg: dict):
 
 MAIN_LOOP = None
 
+
+async def _retention_sweeper_loop():
+    """Periodically enforce TTL expiration and local storage cap in the background."""
+    while True:
+        try:
+            summary = await asyncio.to_thread(retention_manager.sweep)
+            total_deleted = (
+                summary["deleted_recordings"]
+                + summary["deleted_uploads"]
+                + summary["deleted_local_alerts"]
+                + summary["deleted_cloud_alerts"]
+                + summary["evicted_for_cap"]
+            )
+            if total_deleted > 0:
+                print(
+                    f"[Retention] Sweep removed {total_deleted} item(s) "
+                    f"(freed {summary['freed_bytes'] / (1024 * 1024):.2f} MB)"
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[Retention] Background sweep error: {e}")
+
+        interval = load_retention_config().sweep_interval_seconds
+        await asyncio.sleep(interval)
+
+
 @app.on_event("startup")
 async def startup():
-    global MAIN_LOOP
+    global MAIN_LOOP, _retention_task
     MAIN_LOOP = asyncio.get_running_loop()
+    if _retention_task is None or _retention_task.done():
+        _retention_task = asyncio.create_task(_retention_sweeper_loop())
     print("[Server] Ready — waiting for video source.")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    global _retention_task
+    if _retention_task is not None and not _retention_task.done():
+        _retention_task.cancel()
+        try:
+            await _retention_task
+        except asyncio.CancelledError:
+            pass
+    _retention_task = None
 
 alert_manager.register_callback(
     lambda a: _schedule_broadcast({"type": "alert", "data": a})
@@ -198,9 +265,10 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
     if detector_thread and detector_thread.is_alive():
         detector_thread.join(timeout=4)
 
-    # Build recording path for real video sources
+    # Build recording path only when full-session recording is explicitly enabled
+    retention_cfg = load_retention_config()
     rec_path = None
-    if not use_demo and source is not None:
+    if not use_demo and source is not None and retention_cfg.record_full_session:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         base = Path(filename).stem if filename else "recording"
         rec_path = str(RECORDINGS_DIR / f"{base}_{ts}.mp4")
@@ -280,6 +348,46 @@ async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
         _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": success})
 
+
+@app.delete("/api/alerts/{alert_id}")
+async def delete_alert(alert_id: str, user: dict = Depends(require_auth)):
+    result = alert_manager.delete_alert(alert_id, alerts_dir=ALERTS_DIR)
+    if not result["found"]:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    if not result["deleted"]:
+        raise HTTPException(
+            status_code=502,
+            detail="; ".join(result["errors"]) or "Failed to delete alert",
+        )
+    _schedule_broadcast({"type": "alert_deleted", "alert_id": alert_id})
+    return JSONResponse({
+        "deleted": True,
+        "alert_id": alert_id,
+        "deleted_local_file": result["deleted_local_file"],
+        "deleted_cloud_video": result["deleted_cloud_video"],
+        "deleted_cloud_row": result["deleted_cloud_row"],
+    })
+
+
+@app.get("/api/retention/status")
+async def get_retention_status(user: dict = Depends(require_auth)):
+    return JSONResponse(retention_manager.get_status())
+
+
+@app.post("/api/retention/purge")
+async def purge_expired_retention(user: dict = Depends(require_auth)):
+    summary = await asyncio.to_thread(retention_manager.sweep)
+    total_deleted = (
+        summary["deleted_recordings"]
+        + summary["deleted_uploads"]
+        + summary["deleted_local_alerts"]
+        + summary["deleted_cloud_alerts"]
+        + summary["evicted_for_cap"]
+    )
+    if total_deleted > 0:
+        _schedule_broadcast({"type": "retention_purged"})
+    return JSONResponse(summary)
+
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):
     d = detector
@@ -318,25 +426,41 @@ async def use_demo(user: dict = Depends(require_auth)):
 async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth)):
     global current_source_label
     import shutil
+    save_path: Optional[Path] = None
     try:
         # Sanitize filename
-        safe_name = "".join(c for c in file.filename if c.isalnum() or c in "._- ")
-        if not safe_name: safe_name = "upload.mp4"
-        
-        save_path = UPLOADS_DIR / safe_name
-        
+        raw_name = Path(file.filename or "upload.mp4").name
+        safe_name = "".join(c for c in raw_name if c.isalnum() or c in "._- ")
+        if not safe_name:
+            safe_name = "upload.mp4"
+
+        unique_name = f"{int(time.time())}_{uuid.uuid4().hex[:6]}_{safe_name}"
+        save_path = (UPLOADS_DIR / unique_name).resolve()
+
+        with _active_uploads_lock:
+            _active_uploads.add(save_path)
+
         # Stream the upload instead of `await file.read()` which causes OOM on small instances
         with open(save_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-            
+
         current_source_label = safe_name
         start_detector(source=str(save_path), use_demo=False, filename=safe_name)
         return {"status": "ok", "filename": safe_name}
-        
+
     except Exception as e:
+        if save_path is not None:
+            try:
+                save_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+    finally:
+        if save_path is not None:
+            with _active_uploads_lock:
+                _active_uploads.discard(save_path)
 
 # ── Custom Zones ──────────────────────────────────────────────────────────────
 @app.post("/api/zones")
@@ -362,6 +486,8 @@ async def clear_custom_zone(user: dict = Depends(require_auth)):
 @app.get("/api/recordings")
 async def list_recordings(user: dict = Depends(require_auth)):
     recs = []
+    now = time.time()
+    ttl_seconds = load_retention_config().recordings_ttl_hours * 3600.0
     for f in sorted(RECORDINGS_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True):
         stat = f.stat()
         # Try to get duration via OpenCV
@@ -375,33 +501,59 @@ async def list_recordings(user: dict = Depends(require_auth)):
         except Exception:
             pass
 
+        expires_at = stat.st_mtime + ttl_seconds
+        remaining = expires_at - now
         recs.append({
-            "filename":   f.name,
-            "size_mb":    round(stat.st_size / 1_048_576, 1),
-            "created":    datetime.fromtimestamp(stat.st_mtime).strftime("%b %d, %H:%M"),
-            "duration_s": duration,
+            "filename":           f.name,
+            "size_mb":            round(stat.st_size / 1_048_576, 1),
+            "created":            datetime.fromtimestamp(stat.st_mtime).strftime("%b %d, %H:%M"),
+            "duration_s":         duration,
+            "expires_at":         expires_at,
+            "expires_in_seconds": max(0, int(remaining)),
+            "expires_in_label":   format_expiry_label(remaining),
         })
     return JSONResponse({"recordings": recs})
 
+
+@app.delete("/api/recordings/{filename}")
+async def delete_recording(filename: str, user: dict = Depends(require_auth)):
+    path = resolve_safe_child(RECORDINGS_DIR, filename)
+    if path is None:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if path in _get_active_media_files():
+        raise HTTPException(status_code=409, detail="Cannot delete an active recording")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Recording not found")
+    try:
+        path.unlink()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete recording: {e}")
+    return JSONResponse({"deleted": True, "filename": filename})
+
+
 @app.get("/recordings/{filename}")
 async def serve_recording(filename: str, user: dict = Depends(require_auth)):
-    path = RECORDINGS_DIR / filename
-    if not path.exists():
+    path = resolve_safe_child(RECORDINGS_DIR, filename)
+    if path is None:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if not path.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "private, no-store",
     })
 
 # ── Alert Video Clips ─────────────────────────────────────────────────────────
 @app.get("/alerts/{filename}")
 async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
-    path = ALERTS_DIR / filename
-    if not path.exists():
+    path = resolve_safe_child(ALERTS_DIR, filename)
+    if path is None:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if not path.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=31536000",
+        "Cache-Control": "private, no-store",
     })
 
 # ── WebSocket ──────────────────────────────────────────────────────────────────

@@ -216,6 +216,7 @@ class Detector:
         self._demo_alerts_sent: set[int] = set()
         self._annotated_frame: Optional[np.ndarray] = None
         self._video_writer:   Optional[cv2.VideoWriter] = None
+        self._active_source_path: Optional[Path] = None
 
         # Load model
         if YOLO_AVAILABLE and not use_demo_mode:
@@ -337,28 +338,66 @@ class Detector:
         with self._lock:
             return dict(self.active_hand_boxes)
 
+    def get_active_files(self) -> set[Path]:
+        """Return resolved paths of currently active recording/upload files."""
+        active: set[Path] = set()
+        if self._running or self._video_writer is not None:
+            if self.recording_path:
+                try:
+                    active.add(Path(self.recording_path).resolve())
+                except OSError:
+                    pass
+        if self._active_source_path is not None:
+            try:
+                active.add(self._active_source_path.resolve())
+            except OSError:
+                pass
+        return active
+
+    @staticmethod
+    def _resolve_upload_cleanup_path(source) -> Optional[Path]:
+        """Return resolved Path if `source` is a file inside backend/uploads/, else None."""
+        if not isinstance(source, (str, Path)):
+            return None
+        try:
+            uploads_dir = (Path(__file__).resolve().parent / "uploads").resolve()
+            candidate = Path(source).resolve()
+            if candidate.parent == uploads_dir:
+                return candidate
+        except OSError:
+            return None
+        return None
+
     def process_source(self, source) -> Generator[np.ndarray, None, None]:
         if self.use_demo_mode:
             yield from self._demo_loop()
             return
 
-        cap = cv2.VideoCapture(source)
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open source: {source}")
+        upload_cleanup_path = self._resolve_upload_cleanup_path(source)
+        if isinstance(source, (str, Path)):
+            try:
+                self._active_source_path = Path(source).resolve()
+            except OSError:
+                self._active_source_path = None
 
-        if self.recording_path:
-            fps_src = cap.get(cv2.CAP_PROP_FPS) or 25.0
-            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            fourcc = cv2.VideoWriter_fourcc(*"avc1")
-            self._video_writer = cv2.VideoWriter(
-                self.recording_path, fourcc, fps_src, (w, h)
-            )
-            print(f"[Detector] Recording → {self.recording_path} ({w}×{h} @ {fps_src:.1f}fps)")
-
-        self._running = True
+        cap = None
         exhausted = False
         try:
+            cap = cv2.VideoCapture(source)
+            if not cap.isOpened():
+                raise RuntimeError(f"Cannot open source: {source}")
+
+            if self.recording_path:
+                fps_src = cap.get(cv2.CAP_PROP_FPS) or 25.0
+                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                fourcc = cv2.VideoWriter_fourcc(*"avc1")
+                self._video_writer = cv2.VideoWriter(
+                    self.recording_path, fourcc, fps_src, (w, h)
+                )
+                print(f"[Detector] Recording → {self.recording_path} ({w}×{h} @ {fps_src:.1f}fps)")
+
+            self._running = True
             while self._running:
                 ret, frame = cap.read()
                 if not ret:
@@ -379,12 +418,20 @@ class Detector:
             if exhausted:
                 self._final_kinematic_score()
         finally:
-            cap.release()
+            if cap is not None:
+                cap.release()
             if self._video_writer:
                 self._video_writer.release()
                 self._video_writer = None
                 print("[Detector] Recording saved.")
             self._running = False
+            self._active_source_path = None
+            if upload_cleanup_path is not None:
+                try:
+                    upload_cleanup_path.unlink(missing_ok=True)
+                    print(f"[Retention] Deleted processed upload: {upload_cleanup_path.name}")
+                except OSError as e:
+                    print(f"[Retention] Failed to delete processed upload {upload_cleanup_path}: {e}")
 
     def stop(self):
         self._running = False

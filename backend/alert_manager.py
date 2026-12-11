@@ -25,9 +25,46 @@ except ImportError:
 
 try:
     from .notifier import NotificationService
+    from .runtime_config import format_expiry_label, load_retention_config
 except ImportError:
     # Fallback for direct script execution from backend/ cwd.
     from notifier import NotificationService
+    from runtime_config import format_expiry_label, load_retention_config
+
+
+def _extract_storage_object_name(video_url: Optional[str]) -> Optional[str]:
+    """Extract the Supabase alert-videos object name from a public/signed URL."""
+    if not video_url:
+        return None
+    clean_url = video_url.split("?", 1)[0]
+    marker = "/alert-videos/"
+    if marker in clean_url:
+        obj_name = clean_url.split(marker, 1)[1].lstrip("/")
+        return obj_name or None
+    return None
+
+
+def _extract_local_alert_filename(video_url: Optional[str], alert_id: str) -> str:
+    """Resolve the expected local clip filename in backend/alerts/."""
+    if video_url and video_url.startswith("/alerts/"):
+        candidate = video_url.split("?", 1)[0][len("/alerts/"):]
+        if candidate and "/" not in candidate and "\\" not in candidate and candidate not in {".", ".."}:
+            return candidate
+    safe_id = "".join(c for c in alert_id if c.isalnum() or c in "-_")
+    return f"alert_{safe_id}.mp4"
+
+
+def _compute_alert_expiry(ts: float, is_cloud: bool, now: Optional[float] = None) -> dict:
+    cur = time.time() if now is None else now
+    cfg = load_retention_config()
+    ttl_seconds = (cfg.alerts_ttl_days * 86400.0) if is_cloud else (cfg.local_alerts_ttl_hours * 3600.0)
+    expires_at = ts + ttl_seconds
+    remaining = expires_at - cur
+    return {
+        "expires_at": expires_at,
+        "expires_in_seconds": max(0, int(remaining)),
+        "expires_in_label": format_expiry_label(remaining),
+    }
 
 
 
@@ -43,10 +80,11 @@ class Alert:
     video_url: Optional[str] = None  # URL to the 6-second MP4 clip
     archived: bool = False
 
-    def to_dict(self):
+    def to_dict(self, is_cloud: bool = False):
         d = asdict(self)
         d["timestamp_str"] = time.strftime("%H:%M:%S", time.localtime(self.timestamp))
         d["time_ago"] = _time_ago(self.timestamp)
+        d.update(_compute_alert_expiry(self.timestamp, is_cloud=is_cloud))
         return d
 
 
@@ -69,6 +107,9 @@ class AlertManager:
         self._last_alert_time: dict[int, float] = {}
         self.cooldown_seconds = 60  # increased to prevent rapid repeat alerts
         self.side_effects_enabled = side_effects_enabled
+
+    def is_supabase_configured(self) -> bool:
+        return supabase is not None
 
     def register_callback(self, cb):
         self._callbacks.append(cb)
@@ -185,6 +226,12 @@ class AlertManager:
                 # Get the absolute public URL from Supabase
                 cloud_url = supabase.storage.from_("alert-videos").get_public_url(video_filename)
                 print(f"[Supabase] Uploaded video: {cloud_url}")
+                # Remove duplicate local clip once cloud upload is confirmed
+                try:
+                    video_path.unlink(missing_ok=True)
+                    print(f"[Retention] Deleted local alert clip after cloud upload: {video_filename}")
+                except OSError as cleanup_err:
+                    print(f"[Retention] Failed to delete local alert clip {video_filename}: {cleanup_err}")
             except Exception as e:
                 print(f"[Supabase] Video upload failed: {e}")
 
@@ -267,6 +314,169 @@ class AlertManager:
                 count += 1
         return count
 
+    def delete_alert(self, alert_id: str, alerts_dir: Optional[Path] = None) -> dict:
+        """Permanently delete an alert from local disk, Supabase Storage, Supabase DB, and memory."""
+        base_alerts_dir = Path(alerts_dir) if alerts_dir is not None else (Path(__file__).parent / "alerts")
+        found_in_memory = False
+        found_in_cloud = False
+        video_url: Optional[str] = None
+        errors: list[str] = []
+        deleted_local_file = False
+        deleted_cloud_video = False
+        deleted_cloud_row = False
+
+        # 1. Check in-memory alerts
+        for a in list(self._alerts):
+            if a.id == alert_id:
+                found_in_memory = True
+                video_url = a.video_url
+                break
+
+        # 2. Look up in Supabase if configured
+        if supabase is not None:
+            try:
+                res = supabase.table("alerts").select("id, video_url").eq("id", alert_id).execute()
+                if res.data:
+                    found_in_cloud = True
+                    if not video_url:
+                        video_url = res.data[0].get("video_url")
+            except Exception as e:
+                msg = f"Supabase lookup failed for alert {alert_id}: {e}"
+                print(f"[Supabase] {msg}")
+                errors.append(msg)
+
+        # 3. Check local clip file
+        local_filename = _extract_local_alert_filename(video_url, alert_id)
+        local_path = (base_alerts_dir / local_filename).resolve()
+        local_exists = local_path.parent == base_alerts_dir.resolve() and local_path.is_file()
+
+        if not found_in_memory and not found_in_cloud and not local_exists and not errors:
+            return {
+                "found": False,
+                "deleted": False,
+                "deleted_local_file": False,
+                "deleted_cloud_video": False,
+                "deleted_cloud_row": False,
+                "errors": [],
+            }
+
+        # 4. Delete local clip if present
+        if local_exists:
+            try:
+                local_path.unlink(missing_ok=True)
+                deleted_local_file = True
+            except OSError as e:
+                msg = f"Failed to delete local alert clip {local_filename}: {e}"
+                print(f"[Retention] {msg}")
+                errors.append(msg)
+
+        # 5. Delete Supabase storage object and DB row
+        if supabase is not None:
+            obj_name = _extract_storage_object_name(video_url)
+            if obj_name:
+                try:
+                    supabase.storage.from_("alert-videos").remove([obj_name])
+                    deleted_cloud_video = True
+                except Exception as e:
+                    msg = f"Supabase storage delete failed for {obj_name}: {e}"
+                    print(f"[Supabase] {msg}")
+                    errors.append(msg)
+
+            if found_in_cloud or not errors:
+                try:
+                    supabase.table("alerts").delete().eq("id", alert_id).execute()
+                    deleted_cloud_row = True
+                except Exception as e:
+                    msg = f"Supabase DB delete failed for alert {alert_id}: {e}"
+                    print(f"[Supabase] {msg}")
+                    errors.append(msg)
+
+        # 6. Remove from in-memory deque
+        if found_in_memory:
+            self._alerts = deque(
+                (a for a in self._alerts if a.id != alert_id),
+                maxlen=self._alerts.maxlen,
+            )
+
+        return {
+            "found": True,
+            "deleted": len(errors) == 0,
+            "deleted_local_file": deleted_local_file,
+            "deleted_cloud_video": deleted_cloud_video,
+            "deleted_cloud_row": deleted_cloud_row,
+            "errors": errors,
+        }
+
+    def purge_expired_alerts(
+        self,
+        ttl_days: float = 30.0,
+        local_ttl_hours: float = 24.0,
+        now: Optional[float] = None,
+    ) -> dict:
+        """Delete expired alerts from memory and (if configured) Supabase DB & alert-videos bucket."""
+        ts = time.time() if now is None else now
+        deleted_memory_alerts = 0
+        deleted_cloud_alerts = 0
+        deleted_cloud_videos = 0
+        errors: list[str] = []
+
+        # 1. Purge expired in-memory alerts
+        mem_ttl_seconds = (ttl_days * 86400.0) if supabase is not None else (local_ttl_hours * 3600.0)
+        mem_cutoff = ts - mem_ttl_seconds
+        kept = []
+        for a in self._alerts:
+            if a.timestamp < mem_cutoff:
+                deleted_memory_alerts += 1
+            else:
+                kept.append(a)
+        if deleted_memory_alerts:
+            self._alerts = deque(kept, maxlen=self._alerts.maxlen)
+
+        # 2. Purge expired Supabase rows and storage objects
+        if supabase is not None:
+            cutoff_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts - ttl_days * 86400.0))
+            try:
+                res = (
+                    supabase.table("alerts")
+                    .select("id, video_url, timestamp")
+                    .lt("timestamp", cutoff_iso)
+                    .execute()
+                )
+                expired_rows = res.data or []
+            except Exception as e:
+                msg = f"Supabase expired alerts query failed: {e}"
+                print(f"[Supabase] {msg}")
+                errors.append(msg)
+                expired_rows = []
+
+            for row in expired_rows:
+                row_id = row.get("id")
+                obj_name = _extract_storage_object_name(row.get("video_url"))
+                if obj_name:
+                    try:
+                        supabase.storage.from_("alert-videos").remove([obj_name])
+                        deleted_cloud_videos += 1
+                    except Exception as e:
+                        msg = f"Supabase storage delete failed for {obj_name}: {e}"
+                        print(f"[Supabase] {msg}")
+                        errors.append(msg)
+                        # Keep DB row so the next sweep retries storage deletion
+                        continue
+                try:
+                    supabase.table("alerts").delete().eq("id", row_id).execute()
+                    deleted_cloud_alerts += 1
+                except Exception as e:
+                    msg = f"Supabase DB delete failed for expired alert {row_id}: {e}"
+                    print(f"[Supabase] {msg}")
+                    errors.append(msg)
+
+        return {
+            "deleted_memory_alerts": deleted_memory_alerts,
+            "deleted_cloud_alerts": deleted_cloud_alerts,
+            "deleted_cloud_videos": deleted_cloud_videos,
+            "errors": errors,
+        }
+
     def get_recent(self, limit: int = 50) -> List[dict]:
         # If Supabase is connected, treat it as the source of truth for history
         if supabase is not None:
@@ -294,7 +504,8 @@ class AlertManager:
                             "description": row["description"],
                             "video_url": row["video_url"],
                             "archived": False,
-                            "frame_b64": None
+                            "frame_b64": None,
+                            **_compute_alert_expiry(ts_float, is_cloud=True),
                         })
                     return formatted
             except Exception as e:
@@ -302,7 +513,7 @@ class AlertManager:
 
         # Fallback to local memory
         active = [a for a in self._alerts if not a.archived]
-        return [a.to_dict() for a in active[:limit]]
+        return [a.to_dict(is_cloud=supabase is not None) for a in active[:limit]]
 
     def get_history(self, limit: int = 500) -> List[dict]:
         """Fetch all alerts including archived ones for the history tab."""
@@ -330,14 +541,15 @@ class AlertManager:
                             "description": row["description"],
                             "video_url": row["video_url"],
                             "archived": row["status"] == "archived",
-                            "frame_b64": None
+                            "frame_b64": None,
+                            **_compute_alert_expiry(ts_float, is_cloud=True),
                         })
                     return formatted
             except Exception as e:
                 print(f"[Supabase] DB History Fetch failed: {e}")
         
         # Fallback
-        return [a.to_dict() for a in self._alerts][:limit]
+        return [a.to_dict(is_cloud=supabase is not None) for a in self._alerts][:limit]
 
     @property
     def total_count(self) -> int:

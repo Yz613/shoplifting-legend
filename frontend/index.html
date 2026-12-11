@@ -453,6 +453,8 @@
         // --- GLOBALS ---
         window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
         let ws = null;
+        let statsPollTimer = null;
+        let wsReconnectTimer = null;
 
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
@@ -495,8 +497,48 @@
             osc.start(); osc.stop(audioCtx.currentTime + 0.3);
         }
 
+        function stopStatsPolling() {
+            if (statsPollTimer !== null) {
+                clearInterval(statsPollTimer);
+                statsPollTimer = null;
+            }
+        }
+
+        async function pollStatsOnce() {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                stopStatsPolling();
+                return;
+            }
+            try {
+                const r = await fetch(window.API_URL + '/api/stats');
+                if (!r.ok) {
+                    throw new Error(`HTTP ${r.status} ${r.statusText || ''}`.trim());
+                }
+                const data = await r.json();
+                updateStats(data);
+            } catch (err) {
+                console.error('Failed to poll /api/stats:', err);
+            }
+        }
+
+        function startStatsPolling() {
+            stopStatsPolling();
+            if (ws && ws.readyState === WebSocket.OPEN) return;
+            statsPollTimer = setInterval(pollStatsOnce, 2000);
+        }
+
         function connectWS() {
-            if (ws) ws.close();
+            if (wsReconnectTimer !== null) {
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = null;
+            }
+            if (ws) {
+                ws.onopen = null;
+                ws.onclose = null;
+                ws.onerror = null;
+                ws.onmessage = null;
+                ws.close();
+            }
 
             let wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
             let wsHost = window.location.host;
@@ -507,55 +549,86 @@
             }
 
             ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
+            startStatsPolling();
+
             ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
-                document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                stopStatsPolling();
+                const dot = document.getElementById('system-status-dot');
+                if (dot) {
+                    dot.classList.replace('bg-alert-red', 'bg-emerald-500');
+                    dot.style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
+                }
+                const statusText = document.getElementById('system-status-text');
+                if (statusText) {
+                    statusText.textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                }
+            };
+            ws.onerror = (err) => {
+                console.error('WebSocket error:', err);
+                startStatsPolling();
             };
             ws.onclose = () => {
-                document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(239,68,68,0.8)';
-                document.getElementById('system-status-text').textContent = 'System Status: Disconnecting reconnecting...';
-                setTimeout(connectWS, 3000);
+                const dot = document.getElementById('system-status-dot');
+                if (dot) {
+                    dot.style.backgroundColor = '#ef4444';
+                    dot.style.boxShadow = '0 0 8px rgba(239,68,68,0.8)';
+                }
+                const statusText = document.getElementById('system-status-text');
+                if (statusText) {
+                    statusText.textContent = 'System Status: Disconnecting reconnecting...';
+                }
+                startStatsPolling();
+                if (wsReconnectTimer !== null) clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(connectWS, 3000);
             };
             ws.onmessage = (e) => {
-                const msg = JSON.parse(e.data);
-                if (msg.type === 'alert') {
-                    if (!activeAlerts.has(msg.data.id)) {
-                        addLiveAlert(msg.data, false);
+                try {
+                    const msg = JSON.parse(e.data);
+                    if (!msg || typeof msg !== 'object') return;
+                    if (msg.type === 'alert') {
+                        if (!activeAlerts.has(msg.data.id)) {
+                            addLiveAlert(msg.data, false);
+                        }
                     }
-                }
-                else if (msg.type === 'alert_video_ready') {
-                    // Update stored alert data with video URL
-                    if (activeAlerts.has(msg.alert_id)) {
-                        activeAlerts.get(msg.alert_id).video_url = msg.video_url;
+                    else if (msg.type === 'alert_video_ready') {
+                        // Update stored alert data with video URL
+                        if (activeAlerts.has(msg.alert_id)) {
+                            activeAlerts.get(msg.alert_id).video_url = msg.video_url;
+                        }
+                        // Add a small video badge to the compact sidebar card
+                        const card = document.getElementById(`alert-card-${msg.alert_id}`);
+                        if (card) {
+                            const badge = document.createElement('span');
+                            badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
+                            badge.textContent = '▶ Clip';
+                            const descEl = card.querySelector('p');
+                            if (descEl) descEl.appendChild(badge);
+                        }
                     }
-                    // Add a small video badge to the compact sidebar card
-                    const card = document.getElementById(`alert-card-${msg.alert_id}`);
-                    if (card) {
-                        const badge = document.createElement('span');
-                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
-                        badge.textContent = '▶ Clip';
-                        const descEl = card.querySelector('p');
-                        if (descEl) descEl.appendChild(badge);
-                    }
-                }
-                else if (msg.type === 'alerts_cleared') {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
-                    activeAlerts.clear();
-                    updateAlertCounter();
+                    else if (msg.type === 'alerts_cleared') {
+                        document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
+                            <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                                <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
+                                <p class="text-sm">All clear. Monitoring active.</p>
+                            </div>
+                        `);
+                        activeAlerts.clear();
+                        updateAlertCounter();
 
-                    // Note: If user is on history tab, maybe refresh it?
-                    if (document.getElementById('view-history').classList.contains('active')) {
-                        loadHistory();
+                        // Note: If user is on history tab, maybe refresh it?
+                        if (document.getElementById('view-history').classList.contains('active')) {
+                            loadHistory();
+                        }
                     }
+                    else if (msg.type === 'connected') {
+                        updateStats(msg.stats);
+                    }
+                    else if (msg.type === 'stats') {
+                        updateStats(msg);
+                    }
+                } catch (err) {
+                    console.error('Failed to handle WebSocket message:', err);
                 }
-                else updateStats(msg);
             };
             // Also fetch current state to populate UI on load/reconnect
             fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
@@ -566,17 +639,24 @@
         }
 
         function updateStats(data) {
-            if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
-            if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
-            if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+            if (!data || typeof data !== 'object') return;
+            if (data.fps !== undefined) {
+                const el = document.getElementById('stat-fps');
+                if (el) el.textContent = data.fps;
             }
-            if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
+            if (data.active_persons !== undefined) {
+                const el = document.getElementById('stat-persons');
+                if (el) el.textContent = data.active_persons;
+            }
+            if (data.total_alerts !== undefined) {
+                const el = document.getElementById('stat-alerts');
+                if (el) el.textContent = data.total_alerts;
+            }
+            if (data.frame_count !== undefined) {
+                const el = document.getElementById('stat-frames');
+                if (el) el.textContent = data.frame_count;
+            }
         }
-
-        setInterval(async () => {
-            try { const r = await fetch(window.API_URL + '/api/stats'); updateStats(await r.json()); } catch { }
-        }, 2000);
 
         // --- ALERTS SIDEBAR LOGIC ---
         function updateAlertCounter() {
@@ -1133,9 +1213,18 @@
             if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
         }).catch(() => { });
 
-        fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
-            if (d.running) startStream(d.source || 'ACTIVE_STREAM');
-        }).catch(() => { });
+        fetch(window.API_URL + '/api/stats')
+            .then(r => {
+                if (!r.ok) {
+                    throw new Error(`HTTP ${r.status} ${r.statusText || ''}`.trim());
+                }
+                return r.json();
+            })
+            .then(d => {
+                updateStats(d);
+                if (d.running) startStream(d.source || 'ACTIVE_STREAM');
+            })
+            .catch(err => console.error('Failed to fetch initial /api/stats:', err));
 
     </script>
 </body>

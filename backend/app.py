@@ -3,6 +3,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -15,6 +16,7 @@ import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
@@ -26,19 +28,63 @@ from runtime_config import load_runtime_config
 
 load_dotenv()
 
+CONTENT_SECURITY_POLICY = "; ".join([
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https://lh3.googleusercontent.com",
+    "connect-src 'self' ws: wss: http://localhost:8000 https://*.loca.lt wss://*.loca.lt",
+    "media-src 'self' blob: https://*.supabase.co",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "object-src 'none'",
+])
+
+
+class SecurityHeadersMiddleware:
+    """ASGI middleware that attaches strict HTTP security headers to all HTTP responses."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+                headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+                if scope.get("scheme") == "https":
+                    headers.setdefault(
+                        "Strict-Transport-Security",
+                        "max-age=31536000; includeSubDomains",
+                    )
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ShopliftGuard API")
 
-# Add ProxyHeadersMiddleware to trust the X-Forwarded-Proto from Render
-app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
-
+# Middleware executes outermost-first (last registered runs first on incoming requests):
+# ProxyHeadersMiddleware -> SecurityHeadersMiddleware -> SessionMiddleware -> router.
 # Explicitly configure session. Use lax for OAuth top-level redirects.
 app.add_middleware(
-    SessionMiddleware, 
+    SessionMiddleware,
     secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"),
     same_site="lax",
     https_only=False # Render terminates HTTPS, but ProxyHeaders fixes the scheme
 )
+app.add_middleware(SecurityHeadersMiddleware)
+# Add ProxyHeadersMiddleware outermost to trust X-Forwarded-Proto from Render
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 oauth = OAuth()
 oauth.register(
@@ -59,13 +105,17 @@ current_custom_zone: Optional[list] = None
 
 ws_clients: list[WebSocket] = []
 
-FRONTEND_DIR   = Path(__file__).parent.parent / "frontend"
-UPLOADS_DIR    = Path(__file__).parent / "uploads"
-RECORDINGS_DIR = Path(__file__).parent / "recordings"
-ALERTS_DIR     = Path(__file__).parent / "alerts"
+FRONTEND_DIR        = Path(__file__).parent.parent / "frontend"
+FRONTEND_STATIC_DIR = FRONTEND_DIR / "static"
+UPLOADS_DIR         = Path(__file__).parent / "uploads"
+RECORDINGS_DIR      = Path(__file__).parent / "recordings"
+ALERTS_DIR          = Path(__file__).parent / "alerts"
+FRONTEND_STATIC_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
+
+app.mount("/static", StaticFiles(directory=str(FRONTEND_STATIC_DIR)), name="static")
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):
@@ -229,7 +279,11 @@ async def index(request: Request):
     
     p = FRONTEND_DIR / "index.html"
     if p.exists():
-        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>")
+        user_context_json = json.dumps({"email": user.get("email")}).replace("</", "<\\/")
+        html_content = p.read_text(encoding="utf-8").replace(
+            "</head>",
+            f'<script id="user-context" type="application/json">{user_context_json}</script></head>',
+        )
         return HTMLResponse(html_content)
     return HTMLResponse("<h1>Not found</h1>", 404)
 

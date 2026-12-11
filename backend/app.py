@@ -60,12 +60,31 @@ current_custom_zone: Optional[list] = None
 ws_clients: list[WebSocket] = []
 
 FRONTEND_DIR   = Path(__file__).parent.parent / "frontend"
+STATIC_DIR     = FRONTEND_DIR / "static"
 UPLOADS_DIR    = Path(__file__).parent / "uploads"
 RECORDINGS_DIR = Path(__file__).parent / "recordings"
 ALERTS_DIR     = Path(__file__).parent / "alerts"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
+
+
+class CachedStaticFiles(StaticFiles):
+    """StaticFiles mount that emits long-lived Cache-Control headers."""
+
+    def __init__(self, *args, cache_control: str = "public, max-age=86400", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cache_control = cache_control
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers.setdefault("Cache-Control", self.cache_control)
+        return response
+
+
+app.mount("/static", CachedStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):

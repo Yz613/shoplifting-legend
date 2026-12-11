@@ -37,6 +37,36 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(config.detector_weights, "yolo26s.pt")
         self.assertEqual(config.pose_weights, "yolo26s-pose.pt")
 
+    def test_kinematic_calibration_and_confirmation_defaults(self):
+        config = load_runtime_config({})
+        self.assertEqual(config.kinematic_min_frames, 16)
+        self.assertEqual(config.kinematic_confirm_windows, 2)
+        self.assertEqual(config.kinematic_confirm_history, 3)
+        self.assertEqual(config.kinematic_calibration_scale, 1.0)
+        self.assertEqual(config.kinematic_calibration_bias, 0.0)
+        d = config.as_dict()
+        self.assertEqual(d["kinematic_confirm_windows"], 2)
+        self.assertEqual(d["kinematic_confirm_history"], 3)
+        self.assertIn("kin_confirm=2/3", config.summary_line())
+
+    def test_kinematic_env_overrides_and_clamping(self):
+        config = load_runtime_config(
+            {
+                "KINEMATIC_THRESHOLD": "0.62",
+                "KINEMATIC_MIN_FRAMES": "12",
+                "KINEMATIC_CONFIRM_WINDOWS": "3",
+                "KINEMATIC_CONFIRM_HISTORY": "2",  # clamped up to confirm_windows
+                "KINEMATIC_CALIBRATION_SCALE": "1.25",
+                "KINEMATIC_CALIBRATION_BIAS": "-0.35",
+            }
+        )
+        self.assertAlmostEqual(config.kinematic_threshold, 0.62)
+        self.assertEqual(config.kinematic_min_frames, 12)
+        self.assertEqual(config.kinematic_confirm_windows, 3)
+        self.assertEqual(config.kinematic_confirm_history, 3)
+        self.assertAlmostEqual(config.kinematic_calibration_scale, 1.25)
+        self.assertAlmostEqual(config.kinematic_calibration_bias, -0.35)
+
 
 if __name__ == "__main__":
     unittest.main()

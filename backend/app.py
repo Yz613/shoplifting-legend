@@ -280,17 +280,33 @@ async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
         _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": success})
 
+def _build_stats_payload() -> dict:
+    d = detector
+    if d is not None:
+        telemetry = d.get_risk_telemetry()
+    else:
+        cfg = load_runtime_config()
+        telemetry = {
+            "scoring_mode": cfg.scoring_mode,
+            "kinematic_threshold": cfg.kinematic_threshold,
+            "kinematic_last_probability": None,
+        }
+    return {
+        "fps":                        d.fps_display if d else 0,
+        "active_persons":             d.active_persons if d else 0,
+        "total_alerts":               alert_manager.total_count,
+        "frame_count":                d.frame_count if d else 0,
+        "source":                     current_source_label,
+        "running":                    bool(d and d._running),
+        "scoring_mode":               telemetry["scoring_mode"],
+        "kinematic_threshold":        telemetry["kinematic_threshold"],
+        "kinematic_last_probability": telemetry["kinematic_last_probability"],
+    }
+
+
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):
-    d = detector
-    return JSONResponse({
-        "fps":            d.fps_display if d else 0,
-        "active_persons": d.active_persons if d else 0,
-        "total_alerts":   alert_manager.total_count,
-        "frame_count":    d.frame_count if d else 0,
-        "source":         current_source_label,
-        "running":        bool(d and d._running),
-    })
+    return JSONResponse(_build_stats_payload())
 
 
 @app.get("/api/detector/config")
@@ -416,25 +432,11 @@ async def ws_endpoint(ws: WebSocket):
         
     await ws.accept()
     ws_clients.append(ws)
-    d = detector
-    await ws.send_json({"type": "connected", "stats": {
-        "fps": d.fps_display if d else 0,
-        "active_persons": d.active_persons if d else 0,
-        "total_alerts":   alert_manager.total_count,
-    }})
+    await ws.send_json({"type": "connected", "stats": _build_stats_payload()})
     try:
         while True:
             await asyncio.sleep(1.5)
-            d = detector
-            await ws.send_json({
-                "type":           "stats",
-                "fps":            d.fps_display if d else 0,
-                "active_persons": d.active_persons if d else 0,
-                "total_alerts":   alert_manager.total_count,
-                "frame_count":    d.frame_count if d else 0,
-                "source":         current_source_label,
-                "running":        bool(d and d._running),
-            })
+            await ws.send_json({"type": "stats", **_build_stats_payload()})
     except WebSocketDisconnect:
         pass
     finally:

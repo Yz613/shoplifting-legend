@@ -541,6 +541,16 @@ class Detector:
             daemon=True,
         ).start()
 
+    def get_risk_telemetry(self) -> dict:
+        """Return thread-safe live scoring telemetry for API/WebSocket consumers."""
+        with self._kinematic_lock:
+            last_probability = self._kinematic_last_probability
+        return {
+            "scoring_mode": self.scoring_mode,
+            "kinematic_threshold": self.kinematic_threshold,
+            "kinematic_last_probability": last_probability,
+        }
+
     def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
         try:
             self._score_kinematic_once(frames, snap, person_id)

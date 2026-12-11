@@ -6,7 +6,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' ws: wss: localhost:8000; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' ws: wss: http://localhost:8000 https://*.loca.lt wss://*.loca.lt; media-src 'self' blob: https://*.supabase.co;">
+        content="default-src 'self' ws: wss:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss:; media-src 'self' blob: https://*.supabase.co;">
     <meta http-equiv="X-Frame-Options" content="DENY">
     <title>SentryAI Command Center</title>
     <script src="https&#x3A;//cdn.tailwindcss.com?plugins=forms,container-queries"></script>
@@ -148,10 +148,10 @@
 
         </nav>
         <div class="mt-auto">
-            <div
-                class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center overflow-hidden">
-                <img class="w-full h-full object-cover"
-                    src="https://lh3.googleusercontent.com/aida-public/AB6AXuAGLQ9gWhBHZZevNo4JmKagMlEARB7KWJFp5AHqHl8Y1m8Z2_66xFUb5NMp9uToShBxs5F-hq13z0FFmxT6GMMlAvLkykoVRi9htGp1oYbOjfOHnA1WU6PwL7_vWw8doFteHZXiwgLnXy5COTBPdBaAO0UlpX4zE2knnqT1KUehdX6HjCWulW6PdtU1Myv-7FaSqZyh6L5E2ARtsca9TCGXOMhRaKahwzJww0kI3-krHXPWzxnDxuctStbnpruRCjiaG8mdx8tt4Agq" />
+            <div id="operator-avatar"
+                class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center text-primary/90 overflow-hidden"
+                title="Operator Profile">
+                <span id="operator-avatar-content" class="material-symbols-outlined text-xl">person</span>
             </div>
         </div>
     </aside>
@@ -193,14 +193,10 @@
                             class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
                             Demo
                         </button>
-                        <button onclick="connectColab()"
-                            class="bg-blue-900/40 hover:bg-blue-800 border border-blue-500 text-blue-300 px-3 py-1 rounded text-xs font-bold transition-colors ml-2">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">cloud</span>Colab GPU
-                        </button>
                     </div>
                     <div class="text-right ml-4">
-                        <p class="text-xs text-slate-400">Terminal ID</p>
-                        <p class="text-xs font-mono font-bold">ALPHA-SEC-09</p>
+                        <p id="operator-context-label" class="text-xs text-slate-400">Store Host</p>
+                        <p id="operator-context-value" class="text-xs font-mono font-bold">Local Session</p>
                     </div>
                 </div>
             </header>
@@ -451,8 +447,43 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        window.API_URL = '';
         let ws = null;
+
+        function initOperatorContext() {
+            const rawEmail = typeof window.USER_EMAIL === 'string' ? window.USER_EMAIL.trim() : '';
+            const hasEmail = Boolean(rawEmail && rawEmail !== 'None' && rawEmail !== 'null' && rawEmail !== 'undefined');
+            const labelEl = document.getElementById('operator-context-label');
+            const valueEl = document.getElementById('operator-context-value');
+            const avatarEl = document.getElementById('operator-avatar');
+            const avatarContentEl = document.getElementById('operator-avatar-content');
+
+            if (hasEmail) {
+                if (labelEl) labelEl.textContent = 'Operator';
+                if (valueEl) valueEl.textContent = rawEmail;
+                if (avatarEl) avatarEl.title = rawEmail;
+                if (avatarContentEl) {
+                    const localPart = rawEmail.split('@')[0] || rawEmail;
+                    const parts = localPart.split(/[._-]+/).filter(Boolean);
+                    const initials = parts.length >= 2
+                        ? (parts[0][0] + parts[1][0]).toUpperCase()
+                        : localPart.slice(0, 2).toUpperCase();
+                    if (initials) {
+                        avatarContentEl.className = 'text-xs font-bold tracking-wider uppercase';
+                        avatarContentEl.textContent = initials;
+                    }
+                }
+            } else {
+                const host = window.location.host || 'Local Session';
+                if (labelEl) labelEl.textContent = 'Store Host';
+                if (valueEl) valueEl.textContent = host;
+                if (avatarEl) avatarEl.title = 'Operator Profile';
+                if (avatarContentEl) {
+                    avatarContentEl.className = 'material-symbols-outlined text-xl';
+                    avatarContentEl.textContent = 'person';
+                }
+            }
+        }
 
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
@@ -508,9 +539,17 @@
 
             ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
             ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
-                document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                const statusDot = document.getElementById('system-status-dot');
+                const statusText = document.getElementById('system-status-text');
+                if (statusDot) {
+                    statusDot.style.backgroundColor = '';
+                    statusDot.classList.remove('bg-alert-red');
+                    statusDot.classList.add('bg-emerald-500');
+                    statusDot.style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
+                }
+                if (statusText) {
+                    statusText.textContent = 'System Status: Optimal';
+                }
             };
             ws.onclose = () => {
                 document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
@@ -566,12 +605,17 @@
         }
 
         function updateStats(data) {
-            if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
-            if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
-            if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
-            }
-            if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
+            if (!data || typeof data !== 'object') return;
+            const stats = data.stats && typeof data.stats === 'object' ? data.stats : data;
+            const fpsEl = document.getElementById('stat-fps');
+            const personsEl = document.getElementById('stat-persons');
+            const alertsEl = document.getElementById('stat-alerts');
+            const framesEl = document.getElementById('stat-frames');
+
+            if (stats.fps !== undefined && fpsEl) fpsEl.textContent = stats.fps;
+            if (stats.active_persons !== undefined && personsEl) personsEl.textContent = stats.active_persons;
+            if (stats.total_alerts !== undefined && alertsEl) alertsEl.textContent = stats.total_alerts;
+            if (stats.frame_count !== undefined && framesEl) framesEl.textContent = stats.frame_count;
         }
 
         setInterval(async () => {
@@ -712,7 +756,7 @@
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    // Format the thumbnail URL explicitly using the Colab path if needed
+                    // Format the thumbnail URL explicitly using the API base path if needed
                     const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
 
                     let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
@@ -1004,10 +1048,35 @@
         let _webcamWs = null;
         let _webcamStream = null;
 
+        function stopWebcam() {
+            const wsToClose = _webcamWs;
+            _webcamWs = null;
+            if (wsToClose) {
+                wsToClose.onopen = null;
+                wsToClose.onmessage = null;
+                wsToClose.onclose = null;
+                try {
+                    wsToClose.close();
+                } catch (e) { }
+            }
+            if (_webcamStream) {
+                _webcamStream.getTracks().forEach(t => t.stop());
+                _webcamStream = null;
+            }
+            const hiddenVideo = document.getElementById('_webcam-hidden');
+            if (hiddenVideo) {
+                if (typeof hiddenVideo.pause === 'function') hiddenVideo.pause();
+                hiddenVideo.srcObject = null;
+            }
+            const canvas = document.getElementById('webcam-canvas');
+            if (canvas) {
+                canvas.classList.add('hidden');
+            }
+        }
+
         async function switchToWebcam() {
             // Stop any existing webcam session
-            if (_webcamWs) { _webcamWs.close(); _webcamWs = null; }
-            if (_webcamStream) { _webcamStream.getTracks().forEach(t => t.stop()); _webcamStream = null; }
+            stopWebcam();
 
             // Request browser camera access
             let stream;
@@ -1089,10 +1158,15 @@
 
             // Draw annotated frames returned from server onto canvas
             ws.onmessage = (evt) => {
+                if (_webcamWs !== ws) return;
                 const blob = new Blob([evt.data], { type: 'image/jpeg' });
                 const url = URL.createObjectURL(blob);
                 const img = new Image();
                 img.onload = () => {
+                    if (_webcamWs !== ws) {
+                        URL.revokeObjectURL(url);
+                        return;
+                    }
                     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
                     URL.revokeObjectURL(url);
                     // Send next frame only after current one is rendered (ping-pong perfectly prevents lag)
@@ -1102,13 +1176,14 @@
             };
 
             ws.onclose = () => {
-                if (_webcamStream) { _webcamStream.getTracks().forEach(t => t.stop()); _webcamStream = null; }
-                canvas.classList.add('hidden');
+                if (_webcamWs !== ws) return;
+                stopWebcam();
                 imgEl.classList.remove('hidden');
             };
         }
 
         function startStream(nameLabel) {
+            stopWebcam();
             document.getElementById('video-empty').classList.add('hidden');
             document.getElementById('hud-elements').classList.remove('hidden');
             const img = document.getElementById('video-stream');
@@ -1117,23 +1192,16 @@
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
         }
 
-        function connectColab() {
-            const url = prompt("Enter Google Colab URL (e.g. https://xyz.loca.lt):", window.API_URL || "");
-            if (url !== null) {
-                // Strip trailing slash if present
-                window.API_URL = url.replace(/\/$/, "");
-                localStorage.setItem('API_URL', window.API_URL);
-                window.location.reload();
-            }
-        }
-
         // --- INIT ---
+        initOperatorContext();
+        window.addEventListener('beforeunload', stopWebcam);
         connectWS();
         fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
             if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
         }).catch(() => { });
 
         fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
+            updateStats(d);
             if (d.running) startStream(d.source || 'ACTIVE_STREAM');
         }).catch(() => { });
 

@@ -91,6 +91,10 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    context_gating_enabled: bool = True
+    context_no_object_threshold_offset: float = 0.15
+    context_checkout_min_ratio: float = 0.50
+    context_require_merchandise_contact: bool = True
 
     def as_dict(self) -> dict:
         return {
@@ -105,6 +109,10 @@ class DetectorRuntimeConfig:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "context_gating_enabled": self.context_gating_enabled,
+            "context_no_object_threshold_offset": self.context_no_object_threshold_offset,
+            "context_checkout_min_ratio": self.context_checkout_min_ratio,
+            "context_require_merchandise_contact": self.context_require_merchandise_contact,
         }
 
     def summary_line(self) -> str:
@@ -118,7 +126,9 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
-            f"kin_every={self.kinematic_score_every_frames}"
+            f"kin_every={self.kinematic_score_every_frames} "
+            f"ctx_gate={self.context_gating_enabled} "
+            f"ctx_no_obj_off={self.context_no_object_threshold_offset:.2f}"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -159,5 +169,15 @@ def load_runtime_config(
         kinematic_threshold=_env_float(source.get("KINEMATIC_THRESHOLD"), 0.50),
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
+        ),
+        context_gating_enabled=_env_bool(source.get("CONTEXT_GATING_ENABLED"), True),
+        context_no_object_threshold_offset=_env_float(
+            source.get("CONTEXT_NO_OBJECT_THRESHOLD_OFFSET"), 0.15
+        ),
+        context_checkout_min_ratio=_env_float(
+            source.get("CONTEXT_CHECKOUT_MIN_RATIO"), 0.50
+        ),
+        context_require_merchandise_contact=_env_bool(
+            source.get("CONTEXT_REQUIRE_MERCHANDISE_CONTACT"), True
         ),
     )

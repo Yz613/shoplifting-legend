@@ -174,27 +174,44 @@
                             class="size-2 bg-emerald-500 rounded-full shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
                         <span id="system-status-text">System Status: Optimal</span>
                     </div>
+                    <div class="h-4 w-px bg-slate-700"></div>
+                    <div id="zone-gating-badge"
+                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 whitespace-nowrap shrink-0"
+                        title="Kinematic post-scoring zone & object gating status">
+                        <span id="zone-gating-dot" class="size-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                        <span id="zone-gating-text">Gate: Loading…</span>
+                    </div>
                 </div>
-                <div class="flex items-center gap-4">
-                    <div class="flex gap-2">
+                <div class="flex items-center gap-3 shrink-0">
+                    <div class="flex items-center gap-1.5">
+                        <select id="zone-type-select" aria-label="Zone Type"
+                            class="bg-slate-900 border border-slate-600 text-slate-200 px-2 py-1 rounded text-xs font-semibold focus:border-fuchsia-500 focus:ring-0 whitespace-nowrap">
+                            <option value="merchandise">Merchandise</option>
+                            <option value="checkout">Checkout</option>
+                        </select>
                         <button id="btn-draw-zone" onclick="toggleZoneDrawMode()"
-                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors">
+                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-2.5 py-1 rounded text-xs font-bold transition-colors whitespace-nowrap">
                             <span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone
                         </button>
+                        <button id="btn-clear-zones" onclick="clearAllZones()"
+                            class="bg-slate-800 hover:bg-red-900/50 border border-slate-600 hover:border-red-500/60 text-slate-300 hover:text-red-200 px-2.5 py-1 rounded text-xs font-bold transition-colors whitespace-nowrap"
+                            title="Clear all drawn zones">
+                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">delete</span>Clear
+                        </button>
                         <button onclick="triggerUpload()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
+                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-2.5 py-1 rounded text-xs font-bold transition-colors whitespace-nowrap">
                             <span class="material-symbols-outlined text-[14px] align-middle mr-1">upload</span>Upload
                         </button>
                         <button onclick="switchToWebcam()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
+                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-2.5 py-1 rounded text-xs font-bold transition-colors whitespace-nowrap">
                             Webcam
                         </button>
                         <button onclick="switchToDemo()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
+                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-2.5 py-1 rounded text-xs font-bold transition-colors whitespace-nowrap">
                             Demo
                         </button>
                         <button onclick="connectColab()"
-                            class="bg-blue-900/40 hover:bg-blue-800 border border-blue-500 text-blue-300 px-3 py-1 rounded text-xs font-bold transition-colors ml-2">
+                            class="bg-blue-900/40 hover:bg-blue-800 border border-blue-500 text-blue-300 px-2.5 py-1 rounded text-xs font-bold transition-colors ml-1 whitespace-nowrap">
                             <span class="material-symbols-outlined text-[14px] align-middle mr-1">cloud</span>Colab GPU
                         </button>
                     </div>
@@ -254,7 +271,7 @@
 
                         <!-- Zone Drawing Canvas -->
                         <canvas id="zone-canvas"
-                            class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
+                            class="absolute inset-0 w-full h-full object-contain z-20 pointer-events-none hidden cursor-crosshair"></canvas>
 
                         <!-- Alert video player (takes over main feed) -->
                         <video id="main-alert-video" src=""
@@ -285,6 +302,10 @@
                                 <span
                                     class="size-2 bg-emerald-500 rounded-full mr-2 shadow-[0_0_5px_currentColor]"></span>
                                 <span id="hud-source">LIVE // WAITING</span>
+                            </div>
+                            <div id="hud-zone-gating"
+                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-fuchsia-500 text-fuchsia-300 inline-flex items-center w-max">
+                                <span id="hud-zone-gating-text">ZONE GATE: ACTIVE (0M / 0C)</span>
                             </div>
                             <!-- Flash Banner Banner -->
                             <div id="hud-alert-banner"
@@ -852,9 +873,101 @@
             }).catch(() => { });
         }
 
-        // --- ZONE DRAWING LOGIC ---
+        // --- ZONE DRAWING & GATING STATUS LOGIC ---
         let isDrawingZone = false;
         let zonePoints = [];
+        let savedZones = [];
+        let detectorConfig = null;
+
+        function getSelectedZoneType() {
+            const select = document.getElementById('zone-type-select');
+            return (select && select.value === 'checkout') ? 'checkout' : 'merchandise';
+        }
+
+        function refreshZoneGatingStatus() {
+            const badge = document.getElementById('zone-gating-badge');
+            const dot = document.getElementById('zone-gating-dot');
+            const text = document.getElementById('zone-gating-text');
+            const hudText = document.getElementById('hud-zone-gating-text');
+            const hudBox = document.getElementById('hud-zone-gating');
+
+            const merchCount = savedZones.filter(z => z.type === 'merchandise').length;
+            const checkoutCount = savedZones.filter(z => z.type === 'checkout').length;
+            const scoringMode = detectorConfig?.scoring_mode || 'kinematic';
+            const gateEnabled = detectorConfig ? Boolean(detectorConfig.context_gating_enabled) : true;
+
+            if (scoringMode !== 'kinematic') {
+                if (text) text.textContent = `Mode: ${scoringMode} • ${merchCount}M/${checkoutCount}C`;
+                if (hudText) hudText.textContent = `SCORING: ${scoringMode.toUpperCase()} (${merchCount}M / ${checkoutCount}C)`;
+                if (dot) dot.className = 'size-1.5 rounded-full bg-amber-400';
+                if (badge) badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-amber-500/10 border border-amber-500/30 text-amber-300';
+                return;
+            }
+
+            if (!gateEnabled) {
+                if (text) text.textContent = `Gate: Disabled • ${merchCount}M/${checkoutCount}C`;
+                if (hudText) hudText.textContent = `ZONE GATE: OFF (${merchCount}M / ${checkoutCount}C)`;
+                if (dot) dot.className = 'size-1.5 rounded-full bg-slate-400';
+                if (badge) badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-slate-700/40 border border-slate-600 text-slate-300';
+                if (hudBox) hudBox.className = 'bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-slate-500 text-slate-300 inline-flex items-center w-max';
+                return;
+            }
+
+            const hasZones = (merchCount + checkoutCount) > 0;
+            const label = hasZones
+                ? `Gate: Active (${merchCount}M / ${checkoutCount}C)`
+                : 'Gate: Active (Object Fallback)';
+            if (text) text.textContent = label;
+            if (hudText) {
+                hudText.textContent = hasZones
+                    ? `ZONE GATE: ACTIVE (${merchCount}M / ${checkoutCount}C)`
+                    : 'ZONE GATE: ACTIVE (OBJECT FALLBACK)';
+            }
+            if (dot) dot.className = 'size-1.5 rounded-full bg-emerald-400 shrink-0';
+            if (badge) badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 whitespace-nowrap shrink-0';
+            if (hudBox) hudBox.className = 'bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-fuchsia-500 text-fuchsia-300 inline-flex items-center w-max';
+        }
+
+        async function fetchZoneAndConfigState() {
+            try {
+                const [zonesRes, cfgRes] = await Promise.all([
+                    fetch(window.API_URL + '/api/zones').then(r => r.ok ? r.json() : null).catch(() => null),
+                    fetch(window.API_URL + '/api/detector/config').then(r => r.ok ? r.json() : null).catch(() => null),
+                ]);
+                if (zonesRes && Array.isArray(zonesRes.zones)) {
+                    savedZones = zonesRes.zones;
+                }
+                if (cfgRes) {
+                    detectorConfig = cfgRes;
+                }
+            } catch (e) { }
+            refreshZoneGatingStatus();
+        }
+
+        async function clearAllZones() {
+            try {
+                const r = await fetch(window.API_URL + '/api/zones', { method: 'DELETE' });
+                if (r.ok) {
+                    savedZones = [];
+                    zonePoints = [];
+                    const canvas = document.getElementById('zone-canvas');
+                    if (canvas) {
+                        const ctx = canvas.getContext('2d');
+                        ctx.clearRect(0, 0, canvas.width, canvas.height);
+                        if (!isDrawingZone) canvas.classList.add('hidden');
+                    }
+                    refreshZoneGatingStatus();
+                    const hudSource = document.getElementById('hud-source');
+                    if (hudSource) {
+                        const origText = hudSource.textContent;
+                        hudSource.textContent = 'ZONES CLEARED';
+                        setTimeout(() => { hudSource.textContent = origText; }, 1800);
+                    }
+                }
+            } catch (e) {
+                console.error('Failed to clear zones', e);
+            }
+        }
 
         function toggleZoneDrawMode() {
             const btn = document.getElementById('btn-draw-zone');
@@ -895,22 +1008,37 @@
 
                 // Send points to backend if there's an actual polygon (>2 points)
                 if (zonePoints.length > 2) {
+                    const zoneType = getSelectedZoneType();
                     // Send normalized coordinates (0.0 to 1.0) so they scale independent of video resolution
                     const normalizedPoints = zonePoints.map(p => ({
                         x: p.x / canvas.width,
                         y: p.y / canvas.height
                     }));
+                    const nextZones = [
+                        ...savedZones,
+                        {
+                            type: zoneType,
+                            name: `${zoneType === 'checkout' ? 'Checkout' : 'Merchandise'} ${savedZones.length + 1}`,
+                            points: normalizedPoints,
+                        }
+                    ];
 
                     fetch(window.API_URL + '/api/zones', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ zone: normalizedPoints })
+                        body: JSON.stringify({ zones: nextZones })
                     }).then(r => r.json()).then(data => {
                         console.log("Zone saved successfully", data);
+                        if (Array.isArray(data.zones)) {
+                            savedZones = data.zones;
+                        } else {
+                            savedZones = nextZones;
+                        }
+                        refreshZoneGatingStatus();
                         // Briefly show a success indicator on the HUD
                         const hudSource = document.getElementById('hud-source');
                         const origText = hudSource.textContent;
-                        hudSource.textContent = "ZONE SAVED ✅";
+                        hudSource.textContent = `${zoneType.toUpperCase()} ZONE SAVED ✅`;
                         setTimeout(() => { hudSource.textContent = origText; }, 2000);
                         canvas.classList.add('hidden'); // Clear the overlay after saving
                     }).catch(e => {
@@ -918,8 +1046,7 @@
                         console.error(e);
                     });
                 } else {
-                    // Cleared/Cancelled
-                    fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
+                    // Cancelled without completing a polygon — keep existing saved zones intact
                     canvas.classList.add('hidden');
                 }
             }
@@ -945,6 +1072,11 @@
 
             if (zonePoints.length === 0) return;
 
+            const isCheckout = getSelectedZoneType() === 'checkout';
+            const fillColor = isCheckout ? 'rgba(6, 182, 212, 0.22)' : 'rgba(217, 70, 239, 0.2)';
+            const strokeColor = isCheckout ? '#06b6d4' : '#d946ef';
+            const dotColor = isCheckout ? '#67e8f9' : '#f0abfc';
+
             // Draw points & lines
             ctx.beginPath();
             ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
@@ -955,11 +1087,11 @@
             // Close the polygon physically while drawing so it's clear
             if (zonePoints.length > 2) {
                 ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
-                ctx.fillStyle = 'rgba(217, 70, 239, 0.2)'; // Fuchsia tint
+                ctx.fillStyle = fillColor;
                 ctx.fill();
             }
 
-            ctx.strokeStyle = '#d946ef'; // Fuchsia line
+            ctx.strokeStyle = strokeColor;
             ctx.lineWidth = 2;
             ctx.setLineDash([5, 5]);
             ctx.stroke();
@@ -969,7 +1101,7 @@
             zonePoints.forEach(p => {
                 ctx.beginPath();
                 ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-                ctx.fillStyle = '#f0abfc';
+                ctx.fillStyle = dotColor;
                 ctx.fill();
                 ctx.stroke();
             });
@@ -1129,6 +1261,7 @@
 
         // --- INIT ---
         connectWS();
+        fetchZoneAndConfigState();
         fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
             if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
         }).catch(() => { });

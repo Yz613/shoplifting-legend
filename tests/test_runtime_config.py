@@ -37,6 +37,28 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(config.detector_weights, "yolo26s.pt")
         self.assertEqual(config.pose_weights, "yolo26s-pose.pt")
 
+    def test_context_gating_defaults_and_env_overrides(self):
+        default_cfg = load_runtime_config({})
+        self.assertTrue(default_cfg.context_gating_enabled)
+        self.assertAlmostEqual(default_cfg.context_no_object_threshold_offset, 0.15)
+        self.assertAlmostEqual(default_cfg.context_checkout_min_ratio, 0.50)
+        self.assertTrue(default_cfg.context_require_merchandise_contact)
+        self.assertIn("context_gating_enabled", default_cfg.as_dict())
+        self.assertIn("ctx_gate=True", default_cfg.summary_line())
+
+        override_cfg = load_runtime_config(
+            {
+                "CONTEXT_GATING_ENABLED": "false",
+                "CONTEXT_NO_OBJECT_THRESHOLD_OFFSET": "0.22",
+                "CONTEXT_CHECKOUT_MIN_RATIO": "0.75",
+                "CONTEXT_REQUIRE_MERCHANDISE_CONTACT": "false",
+            }
+        )
+        self.assertFalse(override_cfg.context_gating_enabled)
+        self.assertAlmostEqual(override_cfg.context_no_object_threshold_offset, 0.22)
+        self.assertAlmostEqual(override_cfg.context_checkout_min_ratio, 0.75)
+        self.assertFalse(override_cfg.context_require_merchandise_contact)
+
 
 if __name__ == "__main__":
     unittest.main()

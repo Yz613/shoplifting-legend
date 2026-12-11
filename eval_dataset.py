@@ -67,6 +67,28 @@ def run_evaluation():
         )
         detector = None
         print(f"Evaluation mode: kinematic ensemble (threshold={kinematic_thr:.2f})")
+    elif eval_mode in {"hybrid", "kinematic_gated"}:
+        detector = Detector(
+            alert_manager=AlertManager(side_effects_enabled=not runtime.benchmark_mode),
+            camera_id="EVAL",
+            model_size=runtime.requested_model,
+            confidence=runtime.confidence,
+            use_demo_mode=False,
+            detector_weights=runtime.detector_weights,
+            pose_weights=runtime.pose_weights,
+            tracker_config=runtime.tracker_config,
+            detector_imgsz=runtime.detector_imgsz,
+            pose_imgsz=runtime.pose_imgsz,
+            benchmark_mode=runtime.benchmark_mode,
+            scoring_mode="kinematic",
+            kinematic_threshold=runtime.kinematic_threshold,
+            kinematic_score_every_frames=runtime.kinematic_score_every_frames,
+            context_gating_enabled=runtime.context_gating_enabled,
+            context_no_object_threshold_offset=runtime.context_no_object_threshold_offset,
+            context_checkout_min_ratio=runtime.context_checkout_min_ratio,
+            context_require_merchandise_contact=runtime.context_require_merchandise_contact,
+        )
+        print(f"Evaluation mode: hybrid kinematic + context gate ({runtime.summary_line()})")
     else:
         # Explicitly heuristic: Detector's default scoring_mode is now
         # "kinematic", which would load the ensemble and suppress the FSM
@@ -164,6 +186,27 @@ def run_evaluation():
     print(f"F1 Score:  {f1:.2f} (Harmonic Mean)")
     print(f"Accuracy:  {accuracy:.2f} (Overall correctness)")
 
+    baseline_comparison = None
+    cv_metrics_path = Path("models/kinematic_cv_metrics.json")
+    if cv_metrics_path.exists():
+        try:
+            cv_data = json.loads(cv_metrics_path.read_text())
+            base = cv_data.get("ensemble_50_50")
+            if isinstance(base, dict):
+                baseline_comparison = {
+                    "baseline_source": "models/kinematic_cv_metrics.json#ensemble_50_50",
+                    "baseline_fp": base.get("fp"),
+                    "baseline_fn": base.get("fn"),
+                    "fp_delta": FP - int(base.get("fp", 0)),
+                    "fn_delta": FN - int(base.get("fn", 0)),
+                }
+                print(
+                    f"Baseline CV (ensemble_50_50): FP={base.get('fp')} (delta={baseline_comparison['fp_delta']:+d}), "
+                    f"FN={base.get('fn')} (delta={baseline_comparison['fn_delta']:+d})"
+                )
+        except Exception:
+            pass
+
     output_path = os.environ.get("EVAL_OUTPUT_JSON", "").strip()
     if output_path:
         payload = {
@@ -176,6 +219,8 @@ def run_evaluation():
             "pose_imgsz": runtime.pose_imgsz,
             "confidence": runtime.confidence,
             "benchmark_mode": runtime.benchmark_mode,
+            "context_gating_enabled": runtime.context_gating_enabled,
+            "context_no_object_threshold_offset": runtime.context_no_object_threshold_offset,
             "pos_start": pos_start,
             "pos_end": pos_end if pos_end >= 0 else len(shoplifting_all),
             "neg_start": neg_start,
@@ -190,6 +235,7 @@ def run_evaluation():
             "recall": recall,
             "f1": f1,
             "accuracy": accuracy,
+            "baseline_comparison": baseline_comparison,
         }
         Path(output_path).write_text(json.dumps(payload, indent=2))
 

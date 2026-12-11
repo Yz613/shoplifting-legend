@@ -13,7 +13,10 @@ from typing import Optional, Generator
 import os
 import cv2
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     from ultralytics import YOLO
@@ -86,6 +89,68 @@ def _iou(a, b) -> float:
 def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
 
+
+VALID_ZONE_TYPES = ("merchandise", "checkout")
+
+
+def _normalize_zone_points(points) -> list[dict]:
+    if not isinstance(points, list):
+        return []
+    normalized = []
+    for pt in points:
+        if not isinstance(pt, dict):
+            continue
+        if "x" not in pt or "y" not in pt:
+            continue
+        try:
+            x = max(0.0, min(1.0, float(pt["x"])))
+            y = max(0.0, min(1.0, float(pt["y"])))
+        except (TypeError, ValueError):
+            continue
+        normalized.append({"x": x, "y": y})
+    return normalized
+
+
+def normalize_zones(zones_payload) -> list[dict]:
+    """Normalize either a typed zone list or a legacy single polygon into typed zone dicts."""
+    if not zones_payload or not isinstance(zones_payload, list):
+        return []
+
+    # Legacy single-polygon format: [{"x": ..., "y": ...}, ...]
+    if all(isinstance(item, dict) and "x" in item and "y" in item and "points" not in item for item in zones_payload):
+        pts = _normalize_zone_points(zones_payload)
+        if len(pts) < 3:
+            return []
+        return [{"id": "zone-1", "type": "merchandise", "name": "Merchandise 1", "points": pts}]
+
+    normalized = []
+    for idx, item in enumerate(zones_payload, start=1):
+        if not isinstance(item, dict):
+            continue
+        ztype = str(item.get("type") or "merchandise").strip().lower()
+        if ztype not in VALID_ZONE_TYPES:
+            continue
+        pts = _normalize_zone_points(item.get("points") or item.get("zone") or [])
+        if len(pts) < 3:
+            continue
+        zid = str(item.get("id") or f"zone-{idx}")
+        default_name = f"{ztype.capitalize()} {idx}"
+        zname = str(item.get("name") or default_name)
+        normalized.append({
+            "id": zid,
+            "type": ztype,
+            "name": zname,
+            "points": pts,
+        })
+    return normalized
+
+
+def _point_in_normalized_polygon(x_norm: float, y_norm: float, points: list[dict]) -> bool:
+    if len(points) < 3:
+        return False
+    poly = np.array([[p["x"] * 1000.0, p["y"] * 1000.0] for p in points], dtype=np.float32)
+    return cv2.pointPolygonTest(poly, (float(x_norm) * 1000.0, float(y_norm) * 1000.0), False) >= 0
+
 class Detector:
     def __init__(
         self,
@@ -96,6 +161,7 @@ class Detector:
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
         custom_zone: Optional[list] = None,
+        zones: Optional[list] = None,
         detector_weights: Optional[str] = None,
         pose_weights: Optional[str] = None,
         tracker_config: str = "botsort.yaml",
@@ -105,13 +171,19 @@ class Detector:
         scoring_mode: str = "kinematic",
         kinematic_threshold: float = 0.50,
         kinematic_score_every_frames: int = 30,
+        context_gating_enabled: bool = True,
+        context_no_object_threshold_offset: float = 0.15,
+        context_checkout_min_ratio: float = 0.50,
+        context_require_merchandise_contact: bool = True,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
         self.confidence     = confidence
         self.use_demo_mode  = use_demo_mode
         self.recording_path = recording_path
-        self.custom_zone = custom_zone
+        initial_zones = zones if zones is not None else custom_zone
+        self.zones: list[dict] = normalize_zones(initial_zones)
+        self.custom_zone = self._first_merchandise_points(self.zones)
         self.tracker_config = tracker_config
         self.detector_imgsz = detector_imgsz
         self.pose_imgsz = pose_imgsz
@@ -146,6 +218,16 @@ class Detector:
             self.kinematic_score_every_frames = max(1, int(kinematic_score_every_frames))
         except (TypeError, ValueError):
             self.kinematic_score_every_frames = max(1, _env_int("KINEMATIC_SCORE_EVERY_FRAMES", 30))
+        self.context_gating_enabled = bool(context_gating_enabled)
+        try:
+            self.context_no_object_threshold_offset = max(0.0, min(1.0, float(context_no_object_threshold_offset)))
+        except (TypeError, ValueError):
+            self.context_no_object_threshold_offset = max(0.0, min(1.0, _env_float("CONTEXT_NO_OBJECT_THRESHOLD_OFFSET", 0.15)))
+        try:
+            self.context_checkout_min_ratio = max(0.0, min(1.0, float(context_checkout_min_ratio)))
+        except (TypeError, ValueError):
+            self.context_checkout_min_ratio = max(0.0, min(1.0, _env_float("CONTEXT_CHECKOUT_MIN_RATIO", 0.50)))
+        self.context_require_merchandise_contact = bool(context_require_merchandise_contact)
         self.detector_weights = self._normalize_weights_reference(detector_weights or model_size)
         self.pose_weights = self._normalize_weights_reference(
             pose_weights or self._default_pose_weights(self.detector_weights)
@@ -162,6 +244,10 @@ class Detector:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "context_gating_enabled": self.context_gating_enabled,
+            "context_no_object_threshold_offset": self.context_no_object_threshold_offset,
+            "context_checkout_min_ratio": self.context_checkout_min_ratio,
+            "context_require_merchandise_contact": self.context_require_merchandise_contact,
             "reach_empty_frames": self.reach_empty_frames,
             "hold_confirm_frames": self.hold_confirm_frames,
             "return_confirm_frames": self.return_confirm_frames,
@@ -198,9 +284,13 @@ class Detector:
         # 3rd frame (32 frames ≈ 3.8s at 25fps). Scored in a background thread
         # every kinematic_score_every_frames frames, only when full.
         self._kinematic_frames: deque = deque(maxlen=32)
+        self._kinematic_contexts: deque = deque(maxlen=32)
+        self._latest_frame_context: Optional[dict] = None
         self._kinematic_last_probability: Optional[float] = None
         self._kinematic_last_scores: Optional[dict] = None
+        self._kinematic_last_gate: Optional[dict] = None
         self._kinematic_scoring: bool = False
+        self._kinematic_thread: Optional[threading.Thread] = None
         self._kinematic_lock = threading.Lock()
         self._kinematic_classifier = None
         self._last_active_person_id: Optional[int] = None
@@ -218,7 +308,7 @@ class Detector:
         self._video_writer:   Optional[cv2.VideoWriter] = None
 
         # Load model
-        if YOLO_AVAILABLE and not use_demo_mode:
+        if YOLO_AVAILABLE and torch is not None and not use_demo_mode:
             print(
                 "[Detector] Loading "
                 f"detector={self.detector_weights} pose={self.pose_weights} "
@@ -313,19 +403,48 @@ class Detector:
 
     # ── Public ────────────────────────────────────────────────────────────────
 
-    def set_custom_zone(self, zone: Optional[list]):
+    @staticmethod
+    def _first_merchandise_points(zones: list[dict]) -> Optional[list]:
+        for z in zones:
+            if z.get("type") == "merchandise" and len(z.get("points", [])) > 2:
+                return z["points"]
+        return None
+
+    def set_zones(self, zones: Optional[list]):
+        normalized = normalize_zones(zones)
         with self._lock:
-            self.custom_zone = zone
+            self.zones = normalized
+            self.custom_zone = self._first_merchandise_points(normalized)
+
+    def get_zones(self) -> list[dict]:
+        with self._lock:
+            return list(self.zones)
+
+    def set_custom_zone(self, zone: Optional[list]):
+        self.set_zones(zone)
 
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
             frame = self._annotated_frame
-            # Draw the custom zone onto the stream so the user can verify it's active
-            if frame is not None and self.custom_zone and len(self.custom_zone) > 2:
+            zones_snapshot = list(self.zones)
+            # Draw all configured zones onto the stream so the user can verify they are active
+            if frame is not None and zones_snapshot:
                 frame = frame.copy()
                 H, W = frame.shape[:2]
-                pts = np.array([[(p['x']*W), (p['y']*H)] for p in self.custom_zone], np.int32)
-                cv2.polylines(frame, [pts], isClosed=True, color=(217, 70, 239), thickness=2)
+                for z in zones_snapshot:
+                    pts_list = z.get("points") or []
+                    if len(pts_list) <= 2:
+                        continue
+                    pts = np.array([[(p["x"] * W), (p["y"] * H)] for p in pts_list], np.int32)
+                    ztype = z.get("type", "merchandise")
+                    color = (235, 206, 0) if ztype == "checkout" else (217, 70, 239)
+                    overlay = frame.copy()
+                    cv2.fillPoly(overlay, [pts], color)
+                    cv2.addWeighted(overlay, 0.14, frame, 0.86, 0, frame)
+                    cv2.polylines(frame, [pts], isClosed=True, color=color, thickness=2)
+                    label = z.get("name") or ztype.upper()
+                    lx, ly = int(pts[0][0]), max(18, int(pts[0][1]) - 6)
+                    cv2.putText(frame, label, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 2)
                 
         if frame is None:
             return None
@@ -413,9 +532,13 @@ class Detector:
         self._frame_buffer.clear()
         self._pending_clips.clear()
         self._kinematic_frames.clear()
+        self._kinematic_contexts.clear()
+        self._latest_frame_context = None
         self._kinematic_last_probability = None
         self._kinematic_last_scores = None
+        self._kinematic_last_gate = None
         self._kinematic_scoring = False
+        self._kinematic_thread = None
         self._last_active_person_id = None
         self._fps_times.clear()
         self._demo_alerts_sent.clear()
@@ -473,6 +596,7 @@ class Detector:
         if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
             if self.frame_count % 3 == 0:
                 self._kinematic_frames.append(frame.copy())
+                self._kinematic_contexts.append(self._latest_frame_context or {})
             self._maybe_trigger_kinematic_score(annotated)
 
         self._fps_times.append(time.time() - t0)
@@ -515,6 +639,252 @@ class Detector:
 
     # ── Kinematic live scoring ────────────────────────────────────────────────
 
+    @staticmethod
+    def _build_frame_context(
+        frame_shape: tuple,
+        persons: list,
+        bags: list,
+        hand_items: list,
+        source_fixtures: list,
+    ) -> dict:
+        """Build a lightweight per-frame context summary from existing YOLO outputs."""
+        H, W = frame_shape[:2]
+        inv_w = 1.0 / max(1, W)
+        inv_h = 1.0 / max(1, H)
+
+        def _wrist_in_box(wx: float, wy: float, box, pad: float = 0.0) -> bool:
+            x1, y1, x2, y2 = box
+            return (x1 - pad) <= wx <= (x2 + pad) and (y1 - pad) <= wy <= (y2 + pad)
+
+        wrists_norm: list[tuple[float, float]] = []
+        centroids_norm: dict[int, tuple[float, float]] = {}
+        untracked_centroids_norm: list[tuple[float, float]] = []
+        carried_bag_proximity = False
+        handheld_item_present = False
+        source_fixture_present = False
+
+        for tid, pbox, _conf, wrists, _hips, _arms, _head in persons:
+            cx_norm = ((pbox[0] + pbox[2]) * 0.5) * inv_w
+            cy_norm = ((pbox[1] + pbox[3]) * 0.5) * inv_h
+            if tid is not None:
+                centroids_norm[int(tid)] = (cx_norm, cy_norm)
+            else:
+                untracked_centroids_norm.append((cx_norm, cy_norm))
+
+            if not carried_bag_proximity:
+                for _bid, bbox in bags:
+                    if _iou(pbox, bbox) > 0.0:
+                        carried_bag_proximity = True
+                        break
+
+            for wx, wy in wrists:
+                wrists_norm.append((float(wx) * inv_w, float(wy) * inv_h))
+                if not carried_bag_proximity:
+                    for _bid, bbox in bags:
+                        if _wrist_in_box(wx, wy, bbox, pad=16.0):
+                            carried_bag_proximity = True
+                            break
+                if not handheld_item_present:
+                    for _iid, _cls, ibox in hand_items:
+                        if _wrist_in_box(wx, wy, ibox, pad=18.0) and _iou(ibox, pbox) > 0.02:
+                            handheld_item_present = True
+                            break
+                if not source_fixture_present:
+                    for _fid, _cls, fbox in source_fixtures:
+                        if _wrist_in_box(wx, wy, fbox, pad=20.0):
+                            source_fixture_present = True
+                            break
+
+            if not handheld_item_present:
+                for _iid, _cls, ibox in hand_items:
+                    if _iou(ibox, pbox) > 0.04:
+                        handheld_item_present = True
+                        break
+
+        return {
+            "person_count": len(persons),
+            "wrists_norm": wrists_norm,
+            "centroids_norm": centroids_norm,
+            "untracked_centroids_norm": untracked_centroids_norm,
+            "carried_bag_proximity": carried_bag_proximity,
+            "handheld_item_present": handheld_item_present,
+            "source_fixture_present": source_fixture_present,
+        }
+
+    def _summarize_window_context(
+        self,
+        contexts: list[dict],
+        person_id: int,
+        zones: list[dict],
+    ) -> dict:
+        """Aggregate per-frame context summaries across the 32-frame kinematic window."""
+        merchandise_zones = [z for z in zones if z.get("type") == "merchandise" and len(z.get("points", [])) > 2]
+        checkout_zones = [z for z in zones if z.get("type") == "checkout" and len(z.get("points", [])) > 2]
+
+        merchandise_contact_frames = 0
+        checkout_inside_frames = 0
+        person_frames = 0
+        carried_bag_proximity = False
+        handheld_item_present = False
+        source_fixture_present = False
+
+        for ctx in contexts:
+            if not ctx:
+                continue
+            if ctx.get("carried_bag_proximity"):
+                carried_bag_proximity = True
+            if ctx.get("handheld_item_present"):
+                handheld_item_present = True
+            if ctx.get("source_fixture_present"):
+                source_fixture_present = True
+
+            if merchandise_zones:
+                if ctx.get("merchandise_wrist_contact"):
+                    merchandise_contact_frames += 1
+                else:
+                    hit = False
+                    for wx, wy in ctx.get("wrists_norm", ()):
+                        for z in merchandise_zones:
+                            if _point_in_normalized_polygon(wx, wy, z["points"]):
+                                hit = True
+                                break
+                        if hit:
+                            break
+                    if hit:
+                        merchandise_contact_frames += 1
+
+            if checkout_zones:
+                centroids_map = ctx.get("centroids_norm") or {}
+                untracked = ctx.get("untracked_centroids_norm") or []
+                target_centroids = []
+                if person_id in centroids_map:
+                    target_centroids = [centroids_map[person_id]]
+                elif centroids_map:
+                    target_centroids = list(centroids_map.values())
+                elif untracked:
+                    target_centroids = list(untracked)
+
+                if target_centroids:
+                    person_frames += 1
+                    inside = False
+                    for cx, cy in target_centroids:
+                        for z in checkout_zones:
+                            if _point_in_normalized_polygon(cx, cy, z["points"]):
+                                inside = True
+                                break
+                        if inside:
+                            break
+                    if inside:
+                        checkout_inside_frames += 1
+
+        checkout_containment_ratio = (
+            (checkout_inside_frames / float(person_frames)) if person_frames > 0 else 0.0
+        )
+        checkout_person_contained = (
+            bool(checkout_zones)
+            and person_frames > 0
+            and checkout_containment_ratio >= self.context_checkout_min_ratio
+        )
+        merchandise_wrist_contact = merchandise_contact_frames > 0
+        has_object_context = (
+            carried_bag_proximity or handheld_item_present or source_fixture_present
+        )
+
+        return {
+            "window_frames": len(contexts),
+            "has_merchandise_zones": bool(merchandise_zones),
+            "merchandise_zone_count": len(merchandise_zones),
+            "merchandise_wrist_contact": merchandise_wrist_contact,
+            "merchandise_contact_frames": merchandise_contact_frames,
+            "has_checkout_zones": bool(checkout_zones),
+            "checkout_zone_count": len(checkout_zones),
+            "checkout_person_contained": checkout_person_contained,
+            "checkout_inside_frames": checkout_inside_frames,
+            "checkout_person_frames": person_frames,
+            "checkout_containment_ratio": round(checkout_containment_ratio, 3),
+            "carried_bag_proximity": carried_bag_proximity,
+            "handheld_item_present": handheld_item_present,
+            "source_fixture_present": source_fixture_present,
+            "has_object_context": has_object_context,
+        }
+
+    def _evaluate_context_gate(self, probability: float, window_context: dict) -> dict:
+        """Deterministic post-scoring gate combining zones and object detections."""
+        base_thr = self.kinematic_threshold
+        if not self.context_gating_enabled:
+            allow = probability >= base_thr
+            return {
+                "enabled": False,
+                "allow_alert": allow,
+                "reason": "gate_disabled_pass" if allow else "gate_disabled_below_threshold",
+                "effective_threshold": base_thr,
+                "threshold_offset": 0.0,
+                "probability": probability,
+                "window_context": window_context,
+            }
+
+        has_obj = bool(window_context.get("has_object_context"))
+        offset = 0.0 if has_obj else self.context_no_object_threshold_offset
+        effective_thr = min(1.0, max(0.0, base_thr + offset))
+
+        if window_context.get("checkout_person_contained"):
+            return {
+                "enabled": True,
+                "allow_alert": False,
+                "reason": "suppressed_checkout_zone",
+                "effective_threshold": effective_thr,
+                "threshold_offset": offset,
+                "probability": probability,
+                "window_context": window_context,
+            }
+
+        if (
+            window_context.get("has_merchandise_zones")
+            and self.context_require_merchandise_contact
+            and not window_context.get("merchandise_wrist_contact")
+        ):
+            return {
+                "enabled": True,
+                "allow_alert": False,
+                "reason": "suppressed_no_merchandise_contact",
+                "effective_threshold": effective_thr,
+                "threshold_offset": offset,
+                "probability": probability,
+                "window_context": window_context,
+            }
+
+        if probability < base_thr:
+            return {
+                "enabled": True,
+                "allow_alert": False,
+                "reason": "below_threshold",
+                "effective_threshold": effective_thr,
+                "threshold_offset": offset,
+                "probability": probability,
+                "window_context": window_context,
+            }
+
+        if probability < effective_thr:
+            return {
+                "enabled": True,
+                "allow_alert": False,
+                "reason": "suppressed_no_object_context",
+                "effective_threshold": effective_thr,
+                "threshold_offset": offset,
+                "probability": probability,
+                "window_context": window_context,
+            }
+
+        return {
+            "enabled": True,
+            "allow_alert": True,
+            "reason": "pass",
+            "effective_threshold": effective_thr,
+            "threshold_offset": offset,
+            "probability": probability,
+            "window_context": window_context,
+        }
+
     def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
         """Start a background kinematic score when the window is full and due.
 
@@ -533,25 +903,40 @@ class Detector:
                 return
             self._kinematic_scoring = True
         frames = list(self._kinematic_frames)
+        contexts = list(self._kinematic_contexts)
         snap = annotated.copy()
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
-        threading.Thread(
+        t = threading.Thread(
             target=self._run_kinematic_score,
-            args=(frames, snap, person_id),
+            args=(frames, snap, person_id, contexts),
             daemon=True,
-        ).start()
+        )
+        self._kinematic_thread = t
+        t.start()
 
-    def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
+    def _run_kinematic_score(
+        self,
+        frames: list,
+        snap: np.ndarray,
+        person_id: int,
+        contexts: Optional[list] = None,
+    ):
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(frames, snap, person_id, contexts=contexts)
         except Exception as e:
             print(f"[Detector] Kinematic scoring failed: {e}")
         finally:
             with self._kinematic_lock:
                 self._kinematic_scoring = False
 
-    def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
-        """Score one 32-frame window; fire one alert if it clears threshold.
+    def _score_kinematic_once(
+        self,
+        frames: list,
+        snap: np.ndarray,
+        person_id: int,
+        contexts: Optional[list] = None,
+    ):
+        """Score one 32-frame window; apply post-scoring context gate before alerting.
 
         Attribution compromise: the ensemble scores the whole window, not a
         single person, so the alert is attributed to the most recently active
@@ -563,18 +948,45 @@ class Detector:
         scores = self._kinematic_classifier.predict_frames(
             frames, threshold=self.kinematic_threshold
         )
+        prob = float(scores["probability"])
+        window_contexts = list(self._kinematic_contexts) if contexts is None else list(contexts)
+        zones_snapshot = self.get_zones()
+        window_context = self._summarize_window_context(window_contexts, person_id, zones_snapshot)
+        gate = self._evaluate_context_gate(prob, window_context)
+
         with self._kinematic_lock:
-            self._kinematic_last_probability = float(scores["probability"])
+            self._kinematic_last_probability = prob
             self._kinematic_last_scores = scores
-        if not scores["is_shoplifting"]:
+            self._kinematic_last_gate = gate
+
+        if not gate["allow_alert"]:
+            if prob >= self.kinematic_threshold and gate["reason"].startswith("suppressed_"):
+                print(
+                    f"[Detector] Kinematic alert suppressed ({gate['reason']}): "
+                    f"p={prob:.2f} eff_thr={gate['effective_threshold']:.2f} "
+                    f"person={person_id}"
+                )
             return
+
+        ctx_tags = []
+        if window_context["merchandise_wrist_contact"]:
+            ctx_tags.append("merch_zone")
+        if window_context["carried_bag_proximity"]:
+            ctx_tags.append("bag")
+        if window_context["handheld_item_present"]:
+            ctx_tags.append("item")
+        if window_context["source_fixture_present"]:
+            ctx_tags.append("fixture")
+        ctx_str = ",".join(ctx_tags) if ctx_tags else "none"
+        gate_str = f"gate={gate['reason']} eff_thr={gate['effective_threshold']:.2f} ctx=[{ctx_str}]"
+
         alert = self.alert_manager.try_add_alert(
             person_id=person_id,
-            confidence=float(scores["probability"]),
+            confidence=prob,
             camera_id=self.camera_id,
             description=(
-                f"Kinematic ensemble: shoplifting p={scores['probability']:.2f} "
-                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
+                f"Kinematic ensemble: shoplifting p={prob:.2f} "
+                f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f}; {gate_str})"
             ),
             frame=snap,
         )
@@ -596,18 +1008,21 @@ class Detector:
         """
         if self.scoring_mode != "kinematic" or self._kinematic_classifier is None:
             return
+        if self._kinematic_thread is not None and self._kinematic_thread.is_alive():
+            self._kinematic_thread.join(timeout=15.0)
         if len(self._kinematic_frames) < 32:
             return
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
         frames = list(self._kinematic_frames)
+        contexts = list(self._kinematic_contexts)
         snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
         if snap is None:
             return
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(frames, snap, person_id, contexts=contexts)
         except Exception as e:
             print(f"[Detector] Final kinematic scoring failed: {e}")
 
@@ -723,6 +1138,16 @@ class Detector:
 
         active_tids = {p[0] for p in persons if p[0] is not None}
         self._cleanup_track_state(active_tids)
+
+        # Record lightweight per-frame object/pose context for kinematic post-scoring gating
+        # without adding any extra model inference.
+        self._latest_frame_context = self._build_frame_context(
+            frame.shape[:2],
+            persons,
+            bags,
+            hand_items,
+            source_fixtures,
+        )
 
         for tid, pbox, conf, wrists, hips, arms, head in persons:
             color = self._color(tid or 0)
@@ -1207,12 +1632,33 @@ class Detector:
         )
         cv2.putText(frame, self.camera_id, (W-88, 24),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, (175, 175, 175), 1)
-        # Live scoring mode + last kinematic probability (if any).
+        # Live scoring mode + last kinematic probability + context gate status.
         if getattr(self, "scoring_mode", None) == "kinematic":
             prob = getattr(self, "_kinematic_last_probability", None)
             prob_txt = f"{prob:.2f}" if prob is not None else "--"
-            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}"
+            gate_enabled = getattr(self, "context_gating_enabled", True)
+            zones_list = getattr(self, "zones", [])
+            merch_cnt = sum(1 for z in zones_list if z.get("type") == "merchandise")
+            chk_cnt = sum(1 for z in zones_list if z.get("type") == "checkout")
+            gate_mode_txt = f"ON(M:{merch_cnt} C:{chk_cnt})" if gate_enabled else "OFF"
+            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}  Gate: {gate_mode_txt}"
+            cv2.putText(frame, scoring_txt, (8, 56),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)
+            last_gate = getattr(self, "_kinematic_last_gate", None)
+            if last_gate:
+                reason = last_gate.get("reason", "--")
+                eff_thr = last_gate.get("effective_threshold", getattr(self, "kinematic_threshold", 0.50))
+                gate_color = (0, 180, 255) if str(reason).startswith("suppressed_") else (0, 218, 115)
+                cv2.putText(
+                    frame,
+                    f"Gate outcome: {reason} (eff_thr={eff_thr:.2f})",
+                    (8, 76),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42,
+                    gate_color,
+                    1,
+                )
         else:
             scoring_txt = f"Scoring: {getattr(self, 'scoring_mode', 'heuristic')}"
-        cv2.putText(frame, scoring_txt, (8, 56),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)
+            cv2.putText(frame, scoring_txt, (8, 56),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)

@@ -13,7 +13,10 @@ from typing import Optional, Generator
 import os
 import cv2
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     from ultralytics import YOLO
@@ -617,8 +620,9 @@ class Detector:
         fps = clip["fps"]
         w, h = clip["w"], clip["h"]
 
-        alerts_dir = Path(__file__).parent / "alerts"
-        alerts_dir.mkdir(exist_ok=True)
+        alerts_dir = getattr(self.alert_manager, "alerts_dir", None) or (Path(__file__).parent / "alerts")
+        alerts_dir = Path(alerts_dir)
+        alerts_dir.mkdir(parents=True, exist_ok=True)
         filename = f"alert_{alert_id}.mp4"
         out_path = str(alerts_dir / filename)
 

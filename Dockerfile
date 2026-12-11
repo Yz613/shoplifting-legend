@@ -21,6 +21,6 @@ COPY frontend/ ./frontend/
 WORKDIR /app/backend
 EXPOSE 8000
 
-ENV DEMO_MODE=true
+ENV DEMO_MODE=false
 
 CMD ["python", "app.py"]

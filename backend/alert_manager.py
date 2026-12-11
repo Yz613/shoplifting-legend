@@ -39,6 +39,7 @@ class Alert:
     confidence: float
     camera_id: str
     description: str
+    store_id: str = "default"
     frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
     video_url: Optional[str] = None  # URL to the 6-second MP4 clip
     archived: bool = False
@@ -61,7 +62,19 @@ def _time_ago(ts: float) -> str:
 
 
 class AlertManager:
-    def __init__(self, max_alerts: int = 200, side_effects_enabled: bool = True):
+    def __init__(
+        self,
+        max_alerts: int = 200,
+        side_effects_enabled: bool = True,
+        store_id: str = "default",
+        alerts_dir: Optional[Path] = None,
+    ):
+        self.store_id = store_id
+        self.alerts_dir = (
+            Path(alerts_dir)
+            if alerts_dir is not None
+            else (Path(__file__).parent / "alerts" / self.store_id)
+        )
         self._alerts: deque[Alert] = deque(maxlen=max_alerts)
         self._total_count = 0
         self._callbacks = []  # async callbacks for WebSocket push
@@ -103,6 +116,7 @@ class AlertManager:
             confidence=round(confidence, 2),
             camera_id=camera_id,
             description=description,
+            store_id=self.store_id,
             frame_b64=frame_b64,
         )
         self._alerts.appendleft(alert)
@@ -114,6 +128,7 @@ class AlertManager:
                 timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
                 supabase.table("alerts").insert({
                     "id": alert.id,
+                    "store_id": self.store_id,
                     "camera_id": alert.camera_id,
                     "description": alert.description,
                     "confidence": alert.confidence,
@@ -121,7 +136,7 @@ class AlertManager:
                     "video_url": None,
                     "status": "active"
                 }).execute()
-                print(f"[Supabase] Inserted alert row {alert.id}")
+                print(f"[Supabase] Inserted alert row {alert.id} for store {self.store_id}")
             except Exception as e:
                 print(f"[Supabase] DB Insert failed: {e}")
 
@@ -163,8 +178,8 @@ class AlertManager:
             body += "\nPlease review immediately."
 
             # Call the synchronous methods directly — no asyncio needed
-            NotificationService._send_email_sync(subject, body)
-            NotificationService._send_sms_sync(body)
+            NotificationService._send_email_sync(subject, body, store_id=self.store_id)
+            NotificationService._send_sms_sync(body, store_id=self.store_id)
         except Exception as e:
             import traceback
             print(f"[AlertManager] Notification error: {e}")
@@ -172,18 +187,23 @@ class AlertManager:
 
     def notify_video_ready(self, alert_id: str, video_filename: str):
         """Called by Detector when the asynchronous 6s MP4 finishes building."""
-        video_path = Path(__file__).parent / "alerts" / video_filename
+        video_path = self.alerts_dir / video_filename
+        storage_key = f"{self.store_id}/{video_filename}"
         
         # 1. Upload to Supabase Storage if configured
         cloud_url = None
         if self.side_effects_enabled and supabase is not None and video_path.exists():
             try:
                 with open(video_path, "rb") as f:
-                    # Upload using the alert_id for consistency, keeping the .mp4 extension
-                    supabase.storage.from_("alert-videos").upload(video_filename, f.read(), file_options={"content-type": "video/mp4"})
+                    # Namespace object keys under <store_id>/<filename>
+                    supabase.storage.from_("alert-videos").upload(
+                        storage_key,
+                        f.read(),
+                        file_options={"content-type": "video/mp4"},
+                    )
                 
                 # Get the absolute public URL from Supabase
-                cloud_url = supabase.storage.from_("alert-videos").get_public_url(video_filename)
+                cloud_url = supabase.storage.from_("alert-videos").get_public_url(storage_key)
                 print(f"[Supabase] Uploaded video: {cloud_url}")
             except Exception as e:
                 print(f"[Supabase] Video upload failed: {e}")
@@ -198,7 +218,7 @@ class AlertManager:
                     try:
                         supabase.table("alerts").update({
                             "video_url": a.video_url,
-                        }).eq("id", a.id).execute()
+                        }).eq("id", a.id).eq("store_id", self.store_id).execute()
                         print(f"[Supabase] Updated alert {a.id} with video URL")
                     except Exception as e:
                         print(f"[Supabase] DB Update video_url failed: {e}")
@@ -227,8 +247,8 @@ class AlertManager:
                         import threading
                         threading.Thread(
                             target=lambda: (
-                                NotificationService._send_email_sync(subject, body),
-                                NotificationService._send_sms_sync(body),
+                                NotificationService._send_email_sync(subject, body, store_id=self.store_id),
+                                NotificationService._send_sms_sync(body, store_id=self.store_id),
                             ),
                             daemon=True,
                         ).start()
@@ -237,10 +257,18 @@ class AlertManager:
                 break
 
     def archive_alert(self, alert_id: str) -> bool:
-        """Marks a single alert as archived."""
+        """Marks a single alert as archived for this store."""
+        cloud_updated = False
         if self.side_effects_enabled and supabase is not None:
             try:
-                supabase.table("alerts").update({"status": "archived"}).eq("id", alert_id).execute()
+                res = (
+                    supabase.table("alerts")
+                    .update({"status": "archived"})
+                    .eq("id", alert_id)
+                    .eq("store_id", self.store_id)
+                    .execute()
+                )
+                cloud_updated = bool(getattr(res, "data", None))
             except Exception as e:
                 print(f"[Supabase] DB Update failed: {e}")
 
@@ -250,13 +278,19 @@ class AlertManager:
                     a.archived = True
                     return True
                 return False
-        return True # Return true even if not in local memory, since we updated cloud
+        return cloud_updated
 
     def archive_all(self):
-        """Marks all current alerts as archived."""
+        """Marks all current alerts as archived for this store."""
         if self.side_effects_enabled and supabase is not None:
             try:
-                supabase.table("alerts").update({"status": "archived"}).eq("status", "active").execute()
+                (
+                    supabase.table("alerts")
+                    .update({"status": "archived"})
+                    .eq("store_id", self.store_id)
+                    .eq("status", "active")
+                    .execute()
+                )
             except Exception as e:
                 print(f"[Supabase] DB Update failed: {e}")
 
@@ -272,7 +306,15 @@ class AlertManager:
         if supabase is not None:
             try:
                 # the javascript client sends limits, let's respect it
-                res = supabase.table("alerts").select("*").eq("status", "active").order("timestamp", desc=True).limit(limit).execute()
+                res = (
+                    supabase.table("alerts")
+                    .select("*")
+                    .eq("store_id", self.store_id)
+                    .eq("status", "active")
+                    .order("timestamp", desc=True)
+                    .limit(limit)
+                    .execute()
+                )
                 if res.data is not None:
                     formatted = []
                     for row in res.data:
@@ -285,6 +327,7 @@ class AlertManager:
 
                         formatted.append({
                             "id": row["id"],
+                            "store_id": row.get("store_id", self.store_id),
                             "person_id": 0, # Placeholder
                             "timestamp": ts_float,
                             "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
@@ -308,7 +351,14 @@ class AlertManager:
         """Fetch all alerts including archived ones for the history tab."""
         if supabase is not None:
             try:
-                res = supabase.table("alerts").select("*").order("timestamp", desc=True).limit(limit).execute()
+                res = (
+                    supabase.table("alerts")
+                    .select("*")
+                    .eq("store_id", self.store_id)
+                    .order("timestamp", desc=True)
+                    .limit(limit)
+                    .execute()
+                )
                 if res.data is not None:
                     formatted = []
                     for row in res.data:
@@ -321,6 +371,7 @@ class AlertManager:
 
                         formatted.append({
                             "id": row["id"],
+                            "store_id": row.get("store_id", self.store_id),
                             "person_id": 0,
                             "timestamp": ts_float,
                             "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),

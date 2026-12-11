@@ -1012,7 +1012,7 @@
             // Request browser camera access
             let stream;
             try {
-                stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: false });
+                stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
             } catch (err) {
                 alert('Camera access denied: ' + err.message);
                 return;
@@ -1032,7 +1032,7 @@
                 imgEl.parentNode.insertBefore(canvas, imgEl);
             }
             canvas.classList.remove('hidden');
-            canvas.width = 320; canvas.height = 240;
+            canvas.width = 640; canvas.height = 480;
             const ctx = canvas.getContext('2d');
 
             document.getElementById('video-empty').classList.add('hidden');
@@ -1052,6 +1052,11 @@
             hiddenVideo.srcObject = stream;
             await hiddenVideo.play();
 
+            const frameWidth = hiddenVideo.videoWidth || 640;
+            const frameHeight = hiddenVideo.videoHeight || 480;
+            canvas.width = frameWidth;
+            canvas.height = frameHeight;
+
             // Connect WebSocket for frame streaming
             let wsUrl;
             if (window.API_URL) {
@@ -1068,19 +1073,28 @@
 
             // Off-screen canvas to compress camera frames before sending
             const offscreen = document.createElement('canvas');
-            offscreen.width = 320; offscreen.height = 240;
+            offscreen.width = frameWidth;
+            offscreen.height = frameHeight;
             const offCtx = offscreen.getContext('2d');
 
             function sendNextFrame() {
                 if (ws.readyState !== WebSocket.OPEN) return;
-                offCtx.drawImage(hiddenVideo, 0, 0, 320, 240);
+                const w = hiddenVideo.videoWidth || frameWidth;
+                const h = hiddenVideo.videoHeight || frameHeight;
+                if (offscreen.width !== w || offscreen.height !== h) {
+                    offscreen.width = w;
+                    offscreen.height = h;
+                    canvas.width = w;
+                    canvas.height = h;
+                }
+                offCtx.drawImage(hiddenVideo, 0, 0, offscreen.width, offscreen.height);
                 offscreen.toBlob(blob => {
                     if (blob && ws.readyState === WebSocket.OPEN) {
                         blob.arrayBuffer().then(buf => {
                             ws.send(buf);
                         });
                     }
-                }, 'image/jpeg', 0.6);
+                }, 'image/jpeg', 0.8);
             }
 
             ws.onopen = () => {
@@ -1096,6 +1110,10 @@
                     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
                     URL.revokeObjectURL(url);
                     // Send next frame only after current one is rendered (ping-pong perfectly prevents lag)
+                    requestAnimationFrame(sendNextFrame);
+                };
+                img.onerror = () => {
+                    URL.revokeObjectURL(url);
                     requestAnimationFrame(sendNextFrame);
                 };
                 img.src = url;

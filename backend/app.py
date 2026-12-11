@@ -3,6 +3,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import functools
 import os
 import threading
 import time
@@ -137,6 +138,7 @@ def _schedule_broadcast(msg: dict):
             pass
 
 # ── Waiting frame ─────────────────────────────────────────────────────────────
+@functools.lru_cache(maxsize=8)
 def _waiting_jpeg(text="Upload a video to begin", sub="") -> bytes:
     frame = np.zeros((480, 854, 3), dtype=np.uint8)
     frame[:] = (18, 20, 28)

@@ -212,9 +212,14 @@ class Detector:
         self._fps_times: deque = deque(maxlen=30)
 
         self._lock           = threading.Lock()
+        self._encode_lock    = threading.Lock()
         self._running        = False
         self._demo_alerts_sent: set[int] = set()
         self._annotated_frame: Optional[np.ndarray] = None
+        self._frame_version: int = 0
+        self._zone_version:  int = 0
+        self._cached_jpeg: Optional[bytes] = None
+        self._cached_jpeg_version: Optional[tuple[int, int]] = None
         self._video_writer:   Optional[cv2.VideoWriter] = None
 
         # Load model
@@ -315,22 +320,55 @@ class Detector:
 
     def set_custom_zone(self, zone: Optional[list]):
         with self._lock:
-            self.custom_zone = zone
+            self.custom_zone = (
+                [dict(p) if isinstance(p, dict) else p for p in zone]
+                if zone is not None
+                else None
+            )
+            self._zone_version += 1
+            self._cached_jpeg = None
+            self._cached_jpeg_version = None
 
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
-            frame = self._annotated_frame
-            # Draw the custom zone onto the stream so the user can verify it's active
-            if frame is not None and self.custom_zone and len(self.custom_zone) > 2:
+            version = (self._frame_version, self._zone_version)
+            if self._cached_jpeg is not None and self._cached_jpeg_version == version:
+                return self._cached_jpeg
+            if self._annotated_frame is None:
+                return None
+
+        with self._encode_lock:
+            with self._lock:
+                version = (self._frame_version, self._zone_version)
+                if self._cached_jpeg is not None and self._cached_jpeg_version == version:
+                    return self._cached_jpeg
+                frame = self._annotated_frame
+                if frame is None:
+                    return None
+                zone_snapshot = (
+                    [dict(p) if isinstance(p, dict) else p for p in self.custom_zone]
+                    if self.custom_zone
+                    else None
+                )
+
+            # Draw the custom zone onto a copy outside _lock so _annotated_frame is never mutated
+            if zone_snapshot and len(zone_snapshot) > 2:
                 frame = frame.copy()
                 H, W = frame.shape[:2]
-                pts = np.array([[(p['x']*W), (p['y']*H)] for p in self.custom_zone], np.int32)
+                pts = np.array([[(p['x']*W), (p['y']*H)] for p in zone_snapshot], np.int32)
                 cv2.polylines(frame, [pts], isClosed=True, color=(217, 70, 239), thickness=2)
-                
-        if frame is None:
-            return None
-        _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
-        return bytes(buf)
+
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            if not ok:
+                return None
+            jpeg = bytes(buf)
+
+            with self._lock:
+                if (self._frame_version, self._zone_version) == version:
+                    self._cached_jpeg = jpeg
+                    self._cached_jpeg_version = version
+
+            return jpeg
 
     def get_suspicious_hand_boxes(self) -> dict:
         """Return current suspicious hand regions {pid: [x1,y1,x2,y2]}."""
@@ -372,6 +410,9 @@ class Detector:
 
                 with self._lock:
                     self._annotated_frame = annotated
+                    self._frame_version += 1
+                    self._cached_jpeg = None
+                    self._cached_jpeg_version = None
                 yield annotated
             # Video file exhausted (not stopped early): one final synchronous
             # kinematic score on the buffered window, so the tail of an
@@ -422,7 +463,11 @@ class Detector:
         self.frame_count = 0
         self.active_persons = 0
         self.fps_display = 0.0
-        self._annotated_frame = None
+        with self._lock:
+            self._annotated_frame = None
+            self._frame_version += 1
+            self._cached_jpeg = None
+            self._cached_jpeg_version = None
         self._running = False
 
         # BoTSORT state persists on the predictor; reset it so clips remain independent.
@@ -1090,6 +1135,9 @@ class Detector:
                 annotated = self._process_frame(frame)
                 with self._lock:
                     self._annotated_frame = annotated
+                    self._frame_version += 1
+                    self._cached_jpeg = None
+                    self._cached_jpeg_version = None
                 yield annotated
                 time.sleep(1 / 25)
         finally:

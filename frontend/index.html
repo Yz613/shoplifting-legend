@@ -150,7 +150,7 @@
         <div class="mt-auto">
             <div
                 class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center overflow-hidden">
-                <img class="w-full h-full object-cover"
+                <img class="w-full h-full object-cover" alt=""
                     src="https://lh3.googleusercontent.com/aida-public/AB6AXuAGLQ9gWhBHZZevNo4JmKagMlEARB7KWJFp5AHqHl8Y1m8Z2_66xFUb5NMp9uToShBxs5F-hq13z0FFmxT6GMMlAvLkykoVRi9htGp1oYbOjfOHnA1WU6PwL7_vWw8doFteHZXiwgLnXy5COTBPdBaAO0UlpX4zE2knnqT1KUehdX6HjCWulW6PdtU1Myv-7FaSqZyh6L5E2ARtsca9TCGXOMhRaKahwzJww0kI3-krHXPWzxnDxuctStbnpruRCjiaG8mdx8tt4Agq" />
             </div>
         </div>
@@ -249,7 +249,7 @@
                         class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary/20 shadow-2xl group min-h-[400px]">
 
                         <!-- The actual image feed from the backend -->
-                        <img id="video-stream" src=""
+                        <img id="video-stream" src="" alt="Live surveillance video feed"
                             class="absolute inset-0 w-full h-full object-contain hidden z-10" />
 
                         <!-- Zone Drawing Canvas -->
@@ -454,6 +454,79 @@
         window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
         let ws = null;
 
+        // --- ACCESSIBLE IMAGE HELPER (WCAG 2.2 SC 1.1.1: H37, H67, G94, G68) ---
+        const DEFAULT_LIVE_STREAM_ALT = 'Live surveillance video feed';
+
+        function escapeHtmlAttr(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function buildAccessibleImageAlt({ decorative = false, alt = '', fallback = 'Surveillance image' } = {}) {
+            if (decorative) {
+                return '';
+            }
+            const normalized = String(alt ?? '').replace(/\s+/g, ' ').trim();
+            if (normalized) {
+                return normalized;
+            }
+            return String(fallback ?? 'Surveillance image').replace(/\s+/g, ' ').trim() || 'Surveillance image';
+        }
+
+        function formatAlertImageAlt(alertData, contextLabel = 'Alert snapshot') {
+            const label = String(contextLabel ?? 'Alert snapshot').replace(/\s+/g, ' ').trim() || 'Alert snapshot';
+            const camera = alertData && alertData.camera_id != null
+                ? String(alertData.camera_id).replace(/\s+/g, ' ').trim()
+                : '';
+            const rawDesc = alertData && alertData.description != null
+                ? String(alertData.description).replace(/\s+/g, ' ').trim()
+                : '';
+            const desc = rawDesc.length > 80 ? `${rawDesc.slice(0, 77)}...` : rawDesc;
+
+            if (camera && desc) {
+                return `${label} from ${camera}: ${desc}`;
+            }
+            if (camera) {
+                return `${label} from ${camera}`;
+            }
+            if (desc) {
+                return `${label}: ${desc}`;
+            }
+            return label;
+        }
+
+        function renderAccessibleImage({
+            src = '',
+            className = '',
+            decorative = false,
+            alt = '',
+            fallback = 'Surveillance image',
+            id = '',
+        } = {}) {
+            const resolvedAlt = buildAccessibleImageAlt({ decorative, alt, fallback });
+            const idAttr = id ? ` id="${escapeHtmlAttr(id)}"` : '';
+            const classAttr = className ? ` class="${escapeHtmlAttr(className)}"` : '';
+            return `<img${idAttr} src="${escapeHtmlAttr(src)}" alt="${escapeHtmlAttr(resolvedAlt)}"${classAttr} />`;
+        }
+
+        function setAccessibleImageAlt(imgEl, {
+            decorative = false,
+            alt = '',
+            fallback = DEFAULT_LIVE_STREAM_ALT,
+        } = {}) {
+            if (!imgEl) return '';
+            const resolvedAlt = buildAccessibleImageAlt({ decorative, alt, fallback });
+            imgEl.setAttribute('alt', resolvedAlt);
+            if (decorative) {
+                imgEl.removeAttribute('title');
+            }
+            return resolvedAlt;
+        }
+
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
             // Update buttons visually
@@ -607,7 +680,13 @@
             if (alertData.video_url) {
                 topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
             } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
+                topMedia = renderAccessibleImage({
+                    src: `data:image/jpeg;base64,${alertData.frame_b64}`,
+                    className: 'w-full h-full object-cover origin-center opacity-80',
+                    decorative: false,
+                    alt: formatAlertImageAlt(alertData, 'Live alert snapshot'),
+                    fallback: 'Live alert snapshot',
+                });
             }
 
             card.onclick = () => {
@@ -720,12 +799,22 @@
                         // We use the video as a thumbnail if there's no b64
                         thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
                     } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
+                        thumb = renderAccessibleImage({
+                            src: `data:image/jpeg;base64,${a.frame_b64}`,
+                            className: 'w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity',
+                            decorative: false,
+                            alt: formatAlertImageAlt(a, 'Alert history thumbnail'),
+                            fallback: 'Alert history thumbnail',
+                        });
                     }
 
                     const statusBadge = a.archived
                         ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
                         : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
+
+                    const safeDesc = a.description ? String(a.description) : 'Alert';
+                    const safeId = a.id ? String(a.id) : '';
+                    const safeCamera = a.camera_id ? String(a.camera_id) : 'Unknown';
 
                     row['innerHTML'] = DOMPurify.sanitize(`
                         <td class="px-6 py-4">
@@ -734,10 +823,10 @@
                             </div>
                         </td>
                         <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
+                            <span class="font-bold text-sm text-white uppercase">${safeDesc.substring(0, 25)}</span>
+                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${safeId.substring(Math.max(0, safeId.length - 8))}</div>
                         </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
+                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${safeCamera}</span></td>
                         <td class="px-6 py-4">
                             ${statusBadge}
                         </td>
@@ -843,9 +932,21 @@
                 hudSource.parentElement.classList.add('border-emerald-500', 'text-emerald-500');
 
                 if (d.running) {
-                    document.getElementById('video-stream').classList.remove('hidden');
-                    hudSource.textContent = "LIVE // " + (d.source || 'ACTIVE_STREAM');
+                    const streamImg = document.getElementById('video-stream');
+                    const activeSource = d.source || 'ACTIVE_STREAM';
+                    streamImg.classList.remove('hidden');
+                    setAccessibleImageAlt(streamImg, {
+                        decorative: false,
+                        alt: `${DEFAULT_LIVE_STREAM_ALT}: ${activeSource}`,
+                        fallback: DEFAULT_LIVE_STREAM_ALT,
+                    });
+                    hudSource.textContent = "LIVE // " + activeSource;
                 } else {
+                    setAccessibleImageAlt(document.getElementById('video-stream'), {
+                        decorative: false,
+                        alt: '',
+                        fallback: DEFAULT_LIVE_STREAM_ALT,
+                    });
                     document.getElementById('video-empty').classList.remove('hidden');
                     document.getElementById('hud-elements').classList.add('hidden');
                 }
@@ -1112,6 +1213,12 @@
             document.getElementById('video-empty').classList.add('hidden');
             document.getElementById('hud-elements').classList.remove('hidden');
             const img = document.getElementById('video-stream');
+            const sourceLabel = (nameLabel != null && String(nameLabel).trim()) ? String(nameLabel).trim() : '';
+            setAccessibleImageAlt(img, {
+                decorative: false,
+                alt: sourceLabel ? `${DEFAULT_LIVE_STREAM_ALT}: ${sourceLabel}` : '',
+                fallback: DEFAULT_LIVE_STREAM_ALT,
+            });
             img.src = window.API_URL + '/video_feed?t=' + Date.now();
             img.classList.remove('hidden');
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;

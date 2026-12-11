@@ -56,15 +56,6 @@
             border-radius: 10px;
         }
 
-        .snap-container {
-            scroll-snap-type: y mandatory;
-        }
-
-        .snap-card {
-            scroll-snap-align: start;
-            height: calc(100vh - 128px);
-        }
-
         /* Tab hiding logic */
         .app-view {
             display: none;
@@ -310,7 +301,7 @@
                                 class="material-symbols-outlined text-base">delete_sweep</span></button>
                     </div>
 
-                    <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
+                    <div id="alerts-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 flex flex-col gap-2.5">
                         <!-- Dynamic Alert Cards go here -->
                         <div id="alerts-empty"
                             class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
@@ -373,6 +364,16 @@
                     <div
                         class="flex-1 rounded-2xl bg-black overflow-hidden shadow-2xl relative border border-slate-800 flex flex-col">
                         <video id="incident-video" controls class="w-full h-full object-contain"></video>
+                        <div id="incident-snapshot-fallback"
+                            class="absolute inset-0 hidden flex-col items-center justify-center bg-black z-10">
+                            <img id="incident-snapshot-img" src="" alt="Alert snapshot preview"
+                                class="w-full h-full object-contain" />
+                            <div id="incident-encoding-badge"
+                                class="absolute top-4 left-4 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950/85 border border-amber-500/50 text-amber-300 text-xs font-semibold shadow-lg backdrop-blur-sm">
+                                <span class="size-2 rounded-full bg-amber-400 animate-pulse"></span>
+                                <span>Clip encoding... Showing live snapshot</span>
+                            </div>
+                        </div>
                         <div id="incident-empty"
                             class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-10">
                             <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">video_library</span>
@@ -480,6 +481,7 @@
 
         // --- BACKEND INTEGRATION ---
         let activeAlerts = new Map(); // Store active alerts to avoid duplicates
+        let currentIncidentAlertId = null; // Currently inspected alert in Incident Review
 
         // Audio notification
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -530,14 +532,18 @@
                     if (activeAlerts.has(msg.alert_id)) {
                         activeAlerts.get(msg.alert_id).video_url = msg.video_url;
                     }
-                    // Add a small video badge to the compact sidebar card
-                    const card = document.getElementById(`alert-card-${msg.alert_id}`);
-                    if (card) {
-                        const badge = document.createElement('span');
-                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
-                        badge.textContent = '▶ Clip';
-                        const descEl = card.querySelector('p');
-                        if (descEl) descEl.appendChild(badge);
+                    // Update clip readiness badge on the compact sidebar card
+                    updateAlertCardClipStatus(msg.alert_id, msg.video_url);
+                    // Upgrade Incident Review from snapshot fallback to MP4 playback if viewing this alert
+                    if (currentIncidentAlertId === msg.alert_id && msg.video_url) {
+                        const viewed = activeAlerts.get(msg.alert_id);
+                        showIncidentVideo(msg.video_url, (viewed && viewed.description) || 'Alert Clip');
+                    }
+                }
+                else if (msg.type === 'alert_archived') {
+                    removeActiveAlert(msg.alert_id);
+                    if (document.getElementById('view-history').classList.contains('active')) {
+                        loadHistory();
                     }
                 }
                 else if (msg.type === 'alerts_cleared') {
@@ -559,7 +565,7 @@
             };
             // Also fetch current state to populate UI on load/reconnect
             fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-                if (d.alerts) d.alerts.forEach(a => {
+                if (d.alerts) d.alerts.slice().reverse().forEach(a => {
                     if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
                 });
             }).catch(console.error);
@@ -569,7 +575,8 @@
             if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
             if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
             if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+                const analyticsTotal = document.getElementById('analytics-total');
+                if (analyticsTotal) analyticsTotal.textContent = data.total_alerts;
             }
             if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
         }
@@ -583,12 +590,109 @@
             const count = activeAlerts.size;
             const badge = document.getElementById('sidebar-alert-badge');
             badge.textContent = `${count} PENDING`;
+            const statAlerts = document.getElementById('stat-alerts');
+            if (statAlerts) statAlerts.textContent = count;
             if (count > 0 && !document.getElementById('view-live').classList.contains('active')) {
                 document.getElementById('nav-badge').classList.remove('hidden');
+            } else if (count === 0) {
+                document.getElementById('nav-badge').classList.add('hidden');
+            }
+        }
+
+        function resolveMediaUrl(url) {
+            if (!url) return '';
+            return url.startsWith('http') ? url : (window.API_URL + url);
+        }
+
+        function showIncidentVideo(videoUrl, title) {
+            const emptyEl = document.getElementById('incident-empty');
+            const fallbackEl = document.getElementById('incident-snapshot-fallback');
+            const vid = document.getElementById('incident-video');
+            emptyEl.classList.add('hidden');
+            fallbackEl.classList.add('hidden');
+            fallbackEl.classList.remove('flex');
+            vid.classList.remove('hidden');
+            vid.src = resolveMediaUrl(videoUrl);
+            const playPromise = vid.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+                playPromise.catch(() => { });
+            }
+            document.getElementById('player-title').textContent = title || 'Alert Clip';
+        }
+
+        function showIncidentSnapshot(frameB64, title) {
+            const emptyEl = document.getElementById('incident-empty');
+            const fallbackEl = document.getElementById('incident-snapshot-fallback');
+            const snapshotImg = document.getElementById('incident-snapshot-img');
+            const vid = document.getElementById('incident-video');
+            emptyEl.classList.add('hidden');
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+            vid.classList.add('hidden');
+            snapshotImg.src = `data:image/jpeg;base64,${frameB64}`;
+            fallbackEl.classList.remove('hidden');
+            fallbackEl.classList.add('flex');
+            document.getElementById('player-title').textContent = title || 'Alert Snapshot (Clip Encoding...)';
+        }
+
+        function openIncidentReviewForAlert(alertId) {
+            const data = activeAlerts.get(alertId);
+            if (!data) return;
+            currentIncidentAlertId = alertId;
+            navSwitch('view-incident');
+            if (data.video_url) {
+                showIncidentVideo(data.video_url, data.description || 'Alert Clip');
+            } else if (data.frame_b64) {
+                showIncidentSnapshot(data.frame_b64, data.description || 'Alert Snapshot');
+            } else {
+                const fallbackEl = document.getElementById('incident-snapshot-fallback');
+                fallbackEl.classList.add('hidden');
+                fallbackEl.classList.remove('flex');
+                document.getElementById('incident-empty').classList.remove('hidden');
+                document.getElementById('player-title').textContent = data.description || 'Alert Clip Pending';
+            }
+        }
+
+        function updateAlertCardClipStatus(alertId, videoUrl) {
+            const card = document.getElementById(`alert-card-${alertId}`);
+            if (!card || !videoUrl) return;
+            const statusEl = card.querySelector('.alert-clip-status');
+            if (statusEl) {
+                statusEl.textContent = 'Clip ready';
+                statusEl.classList.remove('text-amber-400/90');
+                statusEl.classList.add('text-primary');
+            }
+        }
+
+        function removeActiveAlert(id) {
+            if (!id) return;
+            const card = document.getElementById(`alert-card-${id}`);
+            if (card) card.remove();
+            activeAlerts.delete(id);
+            updateAlertCounter();
+
+            if (activeAlerts.size === 0) {
+                document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
+                    <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                        <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
+                        <p class="text-sm">All clear. Monitoring active.</p>
+                    </div>
+                `);
             }
         }
 
         function addLiveAlert(alertData, silent = false) {
+            if (!alertData || !alertData.id) return;
+            if (activeAlerts.has(alertData.id) || document.getElementById(`alert-card-${alertData.id}`)) {
+                const existing = activeAlerts.get(alertData.id);
+                if (existing && alertData.video_url && !existing.video_url) {
+                    existing.video_url = alertData.video_url;
+                    updateAlertCardClipStatus(alertData.id, alertData.video_url);
+                }
+                return;
+            }
+
             activeAlerts.set(alertData.id, alertData);
             updateAlertCounter();
 
@@ -596,48 +700,70 @@
             if (empty) empty.remove();
 
             const list = document.getElementById('alerts-list');
-            const confPercent = Math.round(alertData.confidence * 100);
+            const confPercent = Number.isFinite(alertData.confidence) ? Math.round(alertData.confidence * 100) : 0;
+            const personLabel = alertData.person_id !== undefined && alertData.person_id !== null ? alertData.person_id : '?';
+            const cameraLabel = alertData.camera_id || 'CAM';
+            const timeLabel = alertData.time_ago || 'Just now';
+            const descriptionText = alertData.description || 'Suspicious activity detected';
 
-            // Build Tailwind Card
-            const card = document.createElement('div');
-            card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
+            // Build Compact Triage Card (~136px tall)
+            const card = document.createElement('article');
+            card.className = "bg-background-dark/90 border border-slate-800/90 hover:border-primary/40 rounded-lg p-2.5 flex flex-col justify-between gap-2 shrink-0 transition-colors cursor-pointer";
             card.id = `alert-card-${alertData.id}`;
 
-            let topMedia = '';
-            if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
-            } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
+            let thumbMarkup = `
+                <div class="w-full h-full flex items-center justify-center text-slate-600">
+                    <span class="material-symbols-outlined text-lg">videocam</span>
+                </div>
+            `;
+            if (alertData.frame_b64) {
+                thumbMarkup = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" alt="Alert snapshot ${cameraLabel}" class="w-full h-full object-cover" />`;
+            } else if (alertData.video_url) {
+                thumbMarkup = `<video src="${resolveMediaUrl(alertData.video_url)}" muted preload="metadata" class="w-full h-full object-cover"></video>`;
             }
 
-            card.onclick = () => {
-                navSwitch('view-incident');
-                // If this alert has a clip, auto-play it in the incident player
-                const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
-                }
-            };
+            const clipStatusClass = alertData.video_url ? 'text-primary' : 'text-amber-400/90';
+            const clipStatusText = alertData.video_url ? 'Clip ready' : 'Clip encoding...';
 
             card['innerHTML'] = DOMPurify.sanitize(`
-                <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
-                    <div class="flex flex-col gap-1">
-                        <div class="flex items-center gap-2">
-                            <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
-                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
-                        </div>
-                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
+                <div class="flex gap-2.5 min-h-0">
+                    <div class="w-24 aspect-video rounded overflow-hidden bg-slate-900 border border-slate-800 shrink-0 self-start">
+                        ${thumbMarkup}
                     </div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
-                        <span class="material-symbols-outlined text-sm text-slate-400">chevron_right</span>
+                    <div class="flex-1 min-w-0 flex flex-col">
+                        <div class="flex items-center justify-between gap-1">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="text-xs font-bold text-alert-red uppercase">P-${personLabel}</span>
+                                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono uppercase truncate">${cameraLabel}</span>
+                                <span class="text-[11px] font-semibold text-slate-200">${confPercent}%</span>
+                            </div>
+                            <span class="text-[10px] text-slate-400 whitespace-nowrap">${timeLabel}</span>
+                        </div>
+                        <p class="text-xs text-slate-200 font-medium mt-1 truncate">${descriptionText}</p>
+                        <span class="alert-clip-status text-[10px] font-medium mt-0.5 ${clipStatusClass}">${clipStatusText}</span>
                     </div>
                 </div>
+                <div class="flex items-center gap-2 pt-0.5">
+                    <button type="button" class="btn-review-alert flex-1 py-1.5 rounded bg-primary hover:bg-primary/90 text-white text-xs font-semibold transition-colors">Review</button>
+                    <button type="button" class="btn-archive-alert flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-300 text-xs font-medium transition-colors">Archive</button>
+                </div>
             `);
+
+            card.onclick = () => openIncidentReviewForAlert(alertData.id);
+            const reviewBtn = card.querySelector('.btn-review-alert');
+            if (reviewBtn) {
+                reviewBtn.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    openIncidentReviewForAlert(alertData.id);
+                });
+            }
+            const archiveBtn = card.querySelector('.btn-archive-alert');
+            if (archiveBtn) {
+                archiveBtn.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    handleAlertDecision(alertData.id, 'archived');
+                });
+            }
 
             list.prepend(card);
 
@@ -645,7 +771,7 @@
                 playPing();
                 // Show banner
                 const banner = document.getElementById('hud-alert-banner');
-                banner.textContent = DOMPurify.sanitize(alertData.description);
+                banner.textContent = DOMPurify.sanitize(descriptionText);
                 banner.classList.remove('opacity-0');
                 setTimeout(() => { banner.classList.add('opacity-0'); }, 4000);
             }
@@ -653,20 +779,8 @@
 
         async function handleAlertDecision(id, decision) {
             try {
-                // Instantly remove from view
-                const card = document.getElementById(`alert-card-${id}`);
-                if (card) card.remove();
-                activeAlerts.delete(id);
-                updateAlertCounter();
-
-                if (activeAlerts.size === 0) {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
-                }
+                // Instantly remove only this alert from view
+                removeActiveAlert(id);
 
                 // Ping backend to archive
                 await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
@@ -771,10 +885,8 @@
                     const block = document.createElement('div');
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
                     block.onclick = () => {
-                        document.getElementById('incident-empty').classList.add('hidden');
-                        document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
-                        document.getElementById('incident-video').play();
-                        document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
+                        currentIncidentAlertId = null;
+                        showIncidentVideo('/recordings/' + rec.filename, DOMPurify.sanitize(rec.filename));
                         // highlight active
                         document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
                         block.classList.add('bg-primary/10', 'border-primary/50');
@@ -1129,9 +1241,6 @@
 
         // --- INIT ---
         connectWS();
-        fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-            if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
-        }).catch(() => { });
 
         fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
             if (d.running) startStream(d.source || 'ACTIVE_STREAM');

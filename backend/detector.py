@@ -13,7 +13,10 @@ from typing import Optional, Generator
 import os
 import cv2
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     from ultralytics import YOLO
@@ -86,6 +89,139 @@ def _iou(a, b) -> float:
 def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
 
+
+def _select_compute_device() -> tuple[str, bool]:
+    if torch is None:
+        return "cpu", False
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps", True
+    if torch.cuda.is_available():
+        return "cuda", True
+    return "cpu", False
+
+
+class SharedModelBundle:
+    """Loaded YOLO object/pose models and optional kinematic ensemble shared across cameras."""
+
+    def __init__(
+        self,
+        *,
+        detector_weights: str,
+        pose_weights: str,
+        scoring_mode: str = "kinematic",
+        model_bag=None,
+        model_pose=None,
+        kinematic_classifier=None,
+        device: Optional[str] = None,
+        use_half: Optional[bool] = None,
+    ):
+        self.detector_weights = detector_weights
+        self.pose_weights = pose_weights
+        self.requested_scoring_mode = scoring_mode
+        self.device, default_half = _select_compute_device()
+        if device is not None:
+            self.device = device
+        self.use_half = default_half if use_half is None else use_half
+        self.model_bag = model_bag
+        self.model_pose = model_pose
+        self.kinematic_classifier = kinematic_classifier
+        self.effective_scoring_mode = scoring_mode
+        self.inference_lock = threading.Lock()
+        self.kinematic_lock = threading.Lock()
+
+
+class SharedModelPool:
+    """Process-wide cache so concurrent camera pipelines share model weights in RAM/VRAM."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._bundles: dict[tuple[str, str, str], SharedModelBundle] = {}
+
+    def get_or_create(
+        self,
+        *,
+        detector_weights: str,
+        pose_weights: str,
+        scoring_mode: str = "kinematic",
+        load_models: bool = True,
+    ) -> SharedModelBundle:
+        key = (detector_weights, pose_weights, scoring_mode)
+        with self._lock:
+            bundle = self._bundles.get(key)
+            if bundle is not None:
+                return bundle
+
+            device, use_half = _select_compute_device()
+            model_bag = None
+            model_pose = None
+            kinematic_classifier = None
+            effective_scoring = scoring_mode
+
+            if load_models and YOLO_AVAILABLE:
+                print(
+                    "[SharedModelPool] Loading shared weights "
+                    f"detector={detector_weights} pose={pose_weights} "
+                    f"device={device.upper()} (FP16: {use_half}) …"
+                )
+                model_bag = YOLO(detector_weights)
+                model_pose = YOLO(pose_weights)
+                model_bag.to(device)
+                model_pose.to(device)
+                model_bag.fuse()
+                model_pose.fuse()
+
+                if scoring_mode == "kinematic":
+                    kinematic_classifier, effective_scoring = _load_kinematic_ensemble(pose_weights)
+
+            bundle = SharedModelBundle(
+                detector_weights=detector_weights,
+                pose_weights=pose_weights,
+                scoring_mode=scoring_mode,
+                model_bag=model_bag,
+                model_pose=model_pose,
+                kinematic_classifier=kinematic_classifier,
+                device=device,
+                use_half=use_half,
+            )
+            bundle.effective_scoring_mode = effective_scoring
+            self._bundles[key] = bundle
+            return bundle
+
+    def clear(self):
+        with self._lock:
+            self._bundles.clear()
+
+
+def _load_kinematic_ensemble(pose_weights: str):
+    repo_root = Path(__file__).resolve().parent.parent
+    nn_path = repo_root / "models" / "kinematic_sequence_nn.pt"
+    tree_path = repo_root / "models" / "kinematic_multiwindow_trees.joblib"
+    if not nn_path.exists() or not tree_path.exists():
+        print(
+            "[Detector] Kinematic weights missing "
+            f"({nn_path.name} / {tree_path.name}) — "
+            "falling back to heuristic scoring."
+        )
+        return None, "heuristic"
+    try:
+        try:
+            from .kinematic_classifier import KinematicShopliftingClassifier
+        except ImportError:
+            from kinematic_classifier import KinematicShopliftingClassifier
+        clf = KinematicShopliftingClassifier(
+            nn_checkpoint_path=str(nn_path),
+            tree_checkpoint_path=str(tree_path),
+            pose_weights=pose_weights,
+            nn_weight=0.50,
+        )
+        return clf, "kinematic"
+    except Exception as e:
+        print(f"[Detector] WARNING: kinematic ensemble failed to load ({e}) — falling back to heuristic scoring.")
+        return None, "heuristic"
+
+
+SHARED_MODEL_POOL = SharedModelPool()
+
 class Detector:
     def __init__(
         self,
@@ -105,6 +241,7 @@ class Detector:
         scoring_mode: str = "kinematic",
         kinematic_threshold: float = 0.50,
         kinematic_score_every_frames: int = 30,
+        shared_models: Optional[SharedModelBundle] = None,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -217,25 +354,34 @@ class Detector:
         self._annotated_frame: Optional[np.ndarray] = None
         self._video_writer:   Optional[cv2.VideoWriter] = None
 
-        # Load model
-        if YOLO_AVAILABLE and not use_demo_mode:
+        # Per-camera tracker predictors so shared YOLO weights never mix track IDs across cameras.
+        self._shared_models: Optional[SharedModelBundle] = shared_models
+        self._bag_predictor = None
+        self._pose_predictor = None
+
+        # Load or attach models
+        if shared_models is not None and not use_demo_mode:
+            self.device = shared_models.device
+            self.use_half = shared_models.use_half
+            self.model_bag = shared_models.model_bag
+            self.model_pose = shared_models.model_pose
+            self.model = True if (self.model_bag is not None and self.model_pose is not None) else None
+            if self.model is None:
+                print(f"[Detector:{self.camera_id}] Shared bundle has no YOLO models — demo mode forced.")
+                self.use_demo_mode = True
+            else:
+                self._kinematic_classifier = shared_models.kinematic_classifier
+                if self.scoring_mode == "kinematic" and self._kinematic_classifier is None:
+                    self.scoring_mode = "heuristic"
+                print(f"[Detector:{self.camera_id}] Attached shared model weights ({self.device.upper()}).")
+        elif YOLO_AVAILABLE and not use_demo_mode:
             print(
                 "[Detector] Loading "
                 f"detector={self.detector_weights} pose={self.pose_weights} "
                 f"tracker={self.tracker_config} det_imgsz={self.detector_imgsz} "
                 f"pose_imgsz={self.pose_imgsz} benchmark={self.benchmark_mode} …"
             )
-            
-            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                self.device = "mps"
-                self.use_half = True
-            elif torch.cuda.is_available():
-                self.device = "cuda"
-                self.use_half = True
-            else:
-                self.device = "cpu"
-                self.use_half = False
-                
+            self.device, self.use_half = _select_compute_device()
             print(f"[Detector] Compute Device: {self.device.upper()} (FP16: {self.use_half})")
 
             self.model_bag = YOLO(self.detector_weights)
@@ -247,6 +393,8 @@ class Detector:
             self.model = True # Backward compatibility check
             print("[Detector] Models ready.")
         else:
+            self.device = "cpu"
+            self.use_half = False
             self.model = None
             self.model_bag = None
             self.model_pose = None
@@ -257,43 +405,20 @@ class Detector:
                 print("[Detector] DEMO mode.")
 
         # Load the kinematic ensemble lazily, only in kinematic mode and not
-        # in demo mode. On any failure (missing weights, bad checkpoint),
-        # warn and fall back to the heuristic FSM for this Detector instance.
-        if self.scoring_mode == "kinematic" and not self.use_demo_mode:
+        # in demo mode (skip if already attached via shared_models).
+        if shared_models is None and self.scoring_mode == "kinematic" and not self.use_demo_mode:
             self._load_kinematic_classifier()
 
     def _load_kinematic_classifier(self):
-        repo_root = Path(__file__).resolve().parent.parent
-        nn_path = repo_root / "models" / "kinematic_sequence_nn.pt"
-        tree_path = repo_root / "models" / "kinematic_multiwindow_trees.joblib"
-        if not nn_path.exists() or not tree_path.exists():
-            print(
-                "[Detector] Kinematic weights missing "
-                f"({nn_path.name} / {tree_path.name}) — "
-                "falling back to heuristic scoring."
-            )
-            self.scoring_mode = "heuristic"
-            return
-        try:
-            try:
-                from .kinematic_classifier import KinematicShopliftingClassifier
-            except ImportError:
-                from kinematic_classifier import KinematicShopliftingClassifier
-            self._kinematic_classifier = KinematicShopliftingClassifier(
-                nn_checkpoint_path=str(nn_path),
-                tree_checkpoint_path=str(tree_path),
-                pose_weights=self.pose_weights,
-                nn_weight=0.50,
-            )
+        clf, effective_mode = _load_kinematic_ensemble(self.pose_weights)
+        self._kinematic_classifier = clf
+        self.scoring_mode = effective_mode
+        if clf is not None:
             print(
                 "[Detector] Kinematic ensemble ready "
                 f"(threshold={self.kinematic_threshold:.2f}, "
                 f"score_every={self.kinematic_score_every_frames} frames)."
             )
-        except Exception as e:
-            print(f"[Detector] WARNING: kinematic ensemble failed to load ({e}) — falling back to heuristic scoring.")
-            self._kinematic_classifier = None
-            self.scoring_mode = "heuristic"
 
     @staticmethod
     def _normalize_weights_reference(reference: str) -> str:
@@ -386,6 +511,13 @@ class Detector:
                 print("[Detector] Recording saved.")
             self._running = False
 
+    def process_single_frame(self, frame: np.ndarray) -> np.ndarray:
+        """Process one BGR frame and store the annotated output for streaming."""
+        annotated = self._process_frame(frame)
+        with self._lock:
+            self._annotated_frame = annotated
+        return annotated
+
     def stop(self):
         self._running = False
 
@@ -425,15 +557,24 @@ class Detector:
         self._annotated_frame = None
         self._running = False
 
-        # BoTSORT state persists on the predictor; reset it so clips remain independent.
-        for model in (self.model_bag, self.model_pose):
-            predictor = getattr(model, "predictor", None)
-            trackers = getattr(predictor, "trackers", None)
-            if not trackers:
-                continue
-            for tracker in trackers:
-                if hasattr(tracker, "reset"):
-                    tracker.reset()
+        # BoTSORT/ByteTrack state persists on the predictor; reset only this camera's predictors.
+        if self._shared_models is not None:
+            for predictor in (self._bag_predictor, self._pose_predictor):
+                trackers = getattr(predictor, "trackers", None)
+                if not trackers:
+                    continue
+                for tracker in trackers:
+                    if hasattr(tracker, "reset"):
+                        tracker.reset()
+        else:
+            for model in (self.model_bag, self.model_pose):
+                predictor = getattr(model, "predictor", None)
+                trackers = getattr(predictor, "trackers", None)
+                if not trackers:
+                    continue
+                for tracker in trackers:
+                    if hasattr(tracker, "reset"):
+                        tracker.reset()
 
     def _cleanup_track_state(self, active_tids: set[int]):
         tracked_maps = [
@@ -560,9 +701,15 @@ class Detector:
         """
         if self._kinematic_classifier is None:
             return
-        scores = self._kinematic_classifier.predict_frames(
-            frames, threshold=self.kinematic_threshold
-        )
+        if self._shared_models is not None:
+            with self._shared_models.kinematic_lock:
+                scores = self._kinematic_classifier.predict_frames(
+                    frames, threshold=self.kinematic_threshold
+                )
+        else:
+            scores = self._kinematic_classifier.predict_frames(
+                frames, threshold=self.kinematic_threshold
+            )
         with self._kinematic_lock:
             self._kinematic_last_probability = float(scores["probability"])
             self._kinematic_last_scores = scores
@@ -633,31 +780,48 @@ class Detector:
     # ── YOLOv8 + BoTSORT ──────────────────────────────────────────────────────
 
     def _run_yolo_detections(self, frame: np.ndarray, annotated: np.ndarray):
-        results_pose = self.model_pose.track(
-            frame,
-            persist=True,
-            conf=self.confidence,
-            iou=0.45,
-            classes=[PERSON_CLASS],
-            tracker=self.tracker_config,
-            verbose=False,
-            device=self.device,
-            half=self.use_half,
-            imgsz=self.pose_imgsz,
-        )
+        def _invoke_track():
+            if self._shared_models is not None:
+                self.model_pose.predictor = self._pose_predictor
+                self.model_bag.predictor = self._bag_predictor
 
-        results_bags = self.model_bag.track(
-            frame,
-            persist=True,
-            tracker=self.tracker_config,
-            conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
-            iou=0.45,
-            classes=sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES)),
-            verbose=False,
-            device=self.device,
-            half=self.use_half,
-            imgsz=self.detector_imgsz,
-        )
+            res_pose = self.model_pose.track(
+                frame,
+                persist=True,
+                conf=self.confidence,
+                iou=0.45,
+                classes=[PERSON_CLASS],
+                tracker=self.tracker_config,
+                verbose=False,
+                device=self.device,
+                half=self.use_half,
+                imgsz=self.pose_imgsz,
+            )
+
+            res_bags = self.model_bag.track(
+                frame,
+                persist=True,
+                tracker=self.tracker_config,
+                conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
+                iou=0.45,
+                classes=sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES)),
+                verbose=False,
+                device=self.device,
+                half=self.use_half,
+                imgsz=self.detector_imgsz,
+            )
+
+            if self._shared_models is not None:
+                self._pose_predictor = getattr(self.model_pose, "predictor", None)
+                self._bag_predictor = getattr(self.model_bag, "predictor", None)
+
+            return res_pose, res_bags
+
+        if self._shared_models is not None:
+            with self._shared_models.inference_lock:
+                results_pose, results_bags = _invoke_track()
+        else:
+            results_pose, results_bags = _invoke_track()
 
         bags = []
         hand_items = []

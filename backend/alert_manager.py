@@ -2,6 +2,7 @@
 Alert Manager — stores and manages triggered shoplifting alerts.
 """
 import time
+import threading
 import uuid
 from collections import deque
 from dataclasses import dataclass, field, asdict
@@ -65,13 +66,15 @@ class AlertManager:
         self._alerts: deque[Alert] = deque(maxlen=max_alerts)
         self._total_count = 0
         self._callbacks = []  # async callbacks for WebSocket push
-        # Per-person cooldown: don't re-alert for same person within N seconds
-        self._last_alert_time: dict[int, float] = {}
+        self._lock = threading.Lock()
+        # Per-(camera_id, person_id) cooldown: don't re-alert for same person on same camera within N seconds
+        self._last_alert_time: dict[tuple[str, int], float] = {}
         self.cooldown_seconds = 60  # increased to prevent rapid repeat alerts
         self.side_effects_enabled = side_effects_enabled
 
     def register_callback(self, cb):
-        self._callbacks.append(cb)
+        with self._lock:
+            self._callbacks.append(cb)
 
     def try_add_alert(
         self,
@@ -82,11 +85,13 @@ class AlertManager:
         frame: Optional[np.ndarray] = None,
     ) -> Optional[Alert]:
         now = time.time()
-        last = self._last_alert_time.get(person_id, 0)
-        if now - last < self.cooldown_seconds:
-            return None  # still in cooldown
+        cooldown_key = (str(camera_id), int(person_id))
+        with self._lock:
+            last = self._last_alert_time.get(cooldown_key, 0.0)
+            if now - last < self.cooldown_seconds:
+                return None  # still in cooldown
 
-        self._last_alert_time[person_id] = now
+            self._last_alert_time[cooldown_key] = now
 
         frame_b64 = None
         if frame is not None:
@@ -105,8 +110,10 @@ class AlertManager:
             description=description,
             frame_b64=frame_b64,
         )
-        self._alerts.appendleft(alert)
-        self._total_count += 1
+        with self._lock:
+            self._alerts.appendleft(alert)
+            self._total_count += 1
+            callbacks = list(self._callbacks)
 
         # Immediately save to Supabase DB (video_url will be updated later)
         if self.side_effects_enabled and supabase is not None:
@@ -126,7 +133,7 @@ class AlertManager:
                 print(f"[Supabase] DB Insert failed: {e}")
 
         # Notify all WebSocket listeners
-        for cb in self._callbacks:
+        for cb in callbacks:
             try:
                 cb(alert.to_dict())
             except Exception:

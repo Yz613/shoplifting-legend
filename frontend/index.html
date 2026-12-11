@@ -1,1143 +1,1694 @@
-<!-- Live Surveillance Monitoring Dashboard -->
 <!DOCTYPE html>
 <html class="dark" lang="en">
 
 <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' ws: wss: localhost:8000; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' ws: wss: http://localhost:8000 https://*.loca.lt wss://*.loca.lt; media-src 'self' blob: https://*.supabase.co;">
-    <meta http-equiv="X-Frame-Options" content="DENY">
-    <title>SentryAI Command Center</title>
-    <script src="https&#x3A;//cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <script src="https&#x3A;//cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap"
-        rel="stylesheet" />
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
-        rel="stylesheet" />
-    <script id="tailwind-config">
-        tailwind.config = {
-            darkMode: "class",
-            theme: {
-                extend: {
-                    colors: {
-                        "primary": "#0f7ff0",
-                        "background-light": "#f5f7f8",
-                        "background-dark": "#0a0f14",
-                        "panel-dark": "#121d27",
-                        "alert-red": "#ff2e2e",
-                        "neon-blue": "#00f3ff",
-                    },
-                    fontFamily: {
-                        "display": ["Inter"]
-                    },
-                    borderRadius: { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" },
-                },
-            },
+  <meta charset="utf-8" />
+  <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self' ws: wss: http: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' ws: wss: http: https:; media-src 'self' blob: https://*.supabase.co;">
+  <meta http-equiv="X-Frame-Options" content="DENY">
+  <title>SentryAI Monitoring — Command Center</title>
+  <link href="https://fonts.googleapis.com" rel="preconnect" />
+  <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
+    rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js"></script>
+  <script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "error": "#ffb4ab",
+            "on-surface": "#e2e2e9",
+            "surface-dim": "#111318",
+            "surface": "#111318",
+            "error-container": "#93000a",
+            "on-primary": "#002a78",
+            "on-secondary-container": "#00311f",
+            "on-background": "#e2e2e9",
+            "secondary-container": "#00a572",
+            "on-error-container": "#ffdad6",
+            "surface-container-lowest": "#0c0e13",
+            "surface-container-low": "#1a1b21",
+            "inverse-primary": "#0053db",
+            "tertiary-container": "#cf2c30",
+            "secondary": "#4edea3",
+            "surface-bright": "#37393f",
+            "surface-container-highest": "#33353a",
+            "tertiary": "#ffb3ad",
+            "on-tertiary": "#68000a",
+            "on-secondary": "#003824",
+            "on-primary-container": "#eeefff",
+            "surface-container": "#1e1f25",
+            "on-tertiary-container": "#ffecea",
+            "surface-container-high": "#282a2f",
+            "outline-variant": "#434655",
+            "outline": "#8d90a0",
+            "background": "#111318",
+            "on-surface-variant": "#c3c6d7",
+            "primary": "#b4c5ff",
+            "primary-container": "#2563eb"
+          },
+          fontFamily: {
+            "sans": ["Inter", "system-ui", "sans-serif"],
+            "mono": ["JetBrains Mono", "ui-monospace", "monospace"]
+          }
         }
-    </script>
-    <style>
-        body {
-            font-family: 'Inter', sans-serif;
-            overflow: hidden;
-            /* App-like feel */
-        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      overflow: hidden;
+    }
 
-        .custom-scrollbar::-webkit-scrollbar {
-            width: 6px;
-        }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+    }
 
-        .custom-scrollbar::-webkit-scrollbar-track {
-            background: rgba(15, 127, 240, 0.05);
-        }
+    .icon-filled {
+      font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 20;
+    }
 
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-            background: rgba(15, 127, 240, 0.2);
-            border-radius: 10px;
-        }
+    @keyframes pulse-border {
+      0%, 100% {
+        border-color: #cf2c30;
+        box-shadow: 0 0 0 1px rgba(207, 44, 48, 0.45);
+      }
+      50% {
+        border-color: #ffb4ab;
+        box-shadow: 0 0 14px rgba(207, 44, 48, 0.55);
+      }
+    }
 
-        .snap-container {
-            scroll-snap-type: y mandatory;
-        }
+    .alert-pulse-border {
+      animation: pulse-border 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
 
-        .snap-card {
-            scroll-snap-align: start;
-            height: calc(100vh - 128px);
-        }
+    .app-view {
+      display: none;
+      height: 100%;
+      width: 100%;
+    }
 
-        /* Tab hiding logic */
-        .app-view {
-            display: none;
-            height: 100%;
-            width: 100%;
-        }
+    .app-view.active {
+      display: flex;
+    }
 
-        .app-view.active {
-            display: flex;
-        }
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
 
-        /* Analytics backgrounds */
-        .chart-grid {
-            background-image: linear-gradient(to right, rgba(15, 127, 240, 0.05) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(15, 127, 240, 0.05) 1px, transparent 1px);
-            background-size: 40px 40px;
-        }
+    .custom-scrollbar::-webkit-scrollbar-track {
+      background: #0c0e13;
+    }
 
-        .heatmap-overlay {
-            background: radial-gradient(circle at 30% 40%, rgba(255, 46, 46, 0.4) 0%, transparent 25%),
-                radial-gradient(circle at 70% 60%, rgba(255, 46, 46, 0.3) 0%, transparent 20%),
-                radial-gradient(circle at 50% 30%, rgba(0, 243, 255, 0.2) 0%, transparent 30%);
-        }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: #33353a;
+      border-radius: 6px;
+    }
 
-        @keyframes pulse-ring {
-            0% {
-                transform: scale(0.8);
-                box-shadow: 0 0 0 0 rgba(255, 46, 46, 0.7);
-            }
-
-            70% {
-                transform: scale(1);
-                box-shadow: 0 0 0 10px rgba(255, 46, 46, 0);
-            }
-
-            100% {
-                transform: scale(0.8);
-                box-shadow: 0 0 0 0 rgba(255, 46, 46, 0);
-            }
-        }
-
-        .recording-item {
-            cursor: pointer;
-            transition: background 0.2s;
-        }
-
-        .recording-item:hover {
-            background: rgba(15, 127, 240, 0.1);
-        }
-    </style>
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+      background: #434655;
+    }
+  </style>
 </head>
 
-<body
-    class="bg-background-light dark:bg-background-dark text-slate-900 dark:text-slate-100 font-display flex h-screen w-full">
+<body class="bg-surface text-on-surface text-sm antialiased overflow-hidden h-screen w-screen flex">
 
-    <!-- Global Left Navigation Sidebar -->
-    <aside class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
-        <div
-            class="size-10 bg-primary rounded-lg flex items-center justify-center text-white shadow-lg shadow-primary/20">
-            <span class="material-symbols-outlined">shield</span>
+  <!-- Left Icon Navigation Rail -->
+  <aside
+    class="h-screen w-16 bg-surface-container-low border-r border-outline-variant flex flex-col justify-between items-center py-4 shrink-0 z-30">
+    <div class="flex flex-col items-center gap-6 w-full">
+      <a aria-label="SentryAI Shield Logo" href="#" onclick="navSwitch('view-live'); return false;"
+        class="w-10 h-10 rounded-lg bg-primary-container/20 border border-primary/40 flex items-center justify-center text-primary transition-colors hover:bg-primary-container/30"
+        title="SentryAI Monitoring">
+        <span class="material-symbols-outlined icon-filled text-[22px]">shield</span>
+      </a>
+      <nav aria-label="Primary Navigation" class="flex flex-col items-center gap-2 w-full px-2">
+        <button id="nav-live" onclick="navSwitch('view-live')" type="button" title="Dashboard"
+          class="nav-btn relative w-full h-11 rounded-lg flex flex-col items-center justify-center bg-primary-container/20 text-primary font-semibold transition-colors hover:bg-surface-container-high">
+          <span class="material-symbols-outlined icon-filled text-[20px]">dashboard</span>
+          <span class="text-[10px] leading-none mt-1">Dashboard</span>
+          <span id="nav-badge" class="hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-tertiary-container"></span>
+        </button>
+        <button id="nav-incident" onclick="navSwitch('view-incident')" type="button" title="Video Review"
+          class="nav-btn w-full h-11 rounded-lg flex flex-col items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface">
+          <span class="material-symbols-outlined text-[20px]">video_library</span>
+          <span class="text-[10px] leading-none mt-1">Review</span>
+        </button>
+        <button id="nav-history" onclick="navSwitch('view-history')" type="button" title="History"
+          class="nav-btn w-full h-11 rounded-lg flex flex-col items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface">
+          <span class="material-symbols-outlined text-[20px]">history</span>
+          <span class="text-[10px] leading-none mt-1">History</span>
+        </button>
+      </nav>
+    </div>
+    <div class="flex flex-col items-center gap-2 w-full px-2">
+      <a href="/logout" id="operator-profile-btn"
+        class="w-10 h-10 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface"
+        title="Operator Profile (Click to Logout)">
+        <span class="material-symbols-outlined text-[22px]">account_circle</span>
+      </a>
+    </div>
+  </aside>
+
+  <!-- Main Column -->
+  <div class="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+
+    <!-- =====================================================
+         VIEW: LIVE MULTI-CAMERA DASHBOARD
+         ===================================================== -->
+    <div id="view-live" class="app-view active flex-col w-full h-full">
+
+      <!-- Top Header Bar -->
+      <header
+        class="bg-surface-container-low border-b border-outline-variant flex justify-between items-center w-full px-4 h-12 shrink-0 z-20 gap-3">
+        <!-- Left: Brand & System Status -->
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="text-[15px] font-semibold tracking-tight text-on-surface whitespace-nowrap">SentryAI
+            Monitoring</span>
+          <div class="h-4 w-px bg-outline-variant shrink-0"></div>
+          <div id="system-status-pill"
+            class="flex items-center gap-2 px-2.5 py-1 rounded bg-secondary-container/15 border border-secondary/30 shrink-0">
+            <span id="system-status-dot" class="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
+            <span id="system-status-text" class="text-xs font-medium text-secondary">System Status: Optimal</span>
+          </div>
         </div>
-        <nav class="flex flex-col gap-6">
-            <button onclick="navSwitch('view-live')" id="nav-live"
-                class="nav-btn text-primary p-2 bg-primary/10 rounded-lg transition-colors relative"
-                title="Live Monitor">
-                <span class="material-symbols-outlined">dashboard</span>
-                <span id="nav-badge"
-                    class="absolute -top-1 -right-1 flex h-3 w-3 rounded-full bg-alert-red hidden"></span>
-            </button>
-            <button onclick="navSwitch('view-incident')" id="nav-incident"
-                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors relative"
-                title="Incident Review">
-                <span class="material-symbols-outlined">videocam</span>
-            </button>
 
-            <button onclick="navSwitch('view-history')" id="nav-history"
-                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors"
-                title="Alert History">
-                <span class="material-symbols-outlined">history</span>
-            </button>
+        <!-- Center: Grid Layout Switcher -->
+        <div aria-label="Camera Grid Layout"
+          class="flex items-center gap-1 bg-surface-container-lowest p-1 rounded border border-outline-variant shrink-0"
+          role="group">
+          <button id="btn-grid-1" onclick="setGrid(1)" type="button"
+            class="px-2.5 py-0.5 rounded font-mono text-xs font-medium text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">1x1</button>
+          <button id="btn-grid-2" onclick="setGrid(2)" type="button"
+            class="px-2.5 py-0.5 rounded font-mono text-xs font-medium text-primary border-b-2 border-primary bg-surface-container-high transition-colors">2x2</button>
+          <button id="btn-grid-3" onclick="setGrid(3)" type="button"
+            class="px-2.5 py-0.5 rounded font-mono text-xs font-medium text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">3x3</button>
+        </div>
 
-        </nav>
-        <div class="mt-auto">
+        <!-- Right: Action Buttons -->
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="btn-draw-zone" onclick="handleTopDrawZone()" type="button"
+            class="h-8 px-3 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1.5 hover:bg-surface-bright transition-colors">
+            <span class="material-symbols-outlined text-[16px] text-primary">polyline</span>
+            <span>Draw Zone</span>
+          </button>
+          <button onclick="triggerUpload()" type="button"
+            class="h-8 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface-variant text-xs font-medium flex items-center gap-1.5 hover:bg-surface-bright hover:text-on-surface transition-colors">
+            <span class="material-symbols-outlined text-[16px]">upload</span>
+            <span>Upload</span>
+          </button>
+          <button id="btn-webcam" onclick="switchToWebcam()" type="button"
+            class="h-8 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface-variant text-xs font-medium flex items-center gap-1.5 hover:bg-surface-bright hover:text-on-surface transition-colors">
+            <span class="material-symbols-outlined text-[16px]">videocam</span>
+            <span>Webcam</span>
+          </button>
+          <button onclick="switchToDemo()" type="button"
+            class="h-8 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface-variant text-xs font-medium flex items-center gap-1.5 hover:bg-surface-bright hover:text-on-surface transition-colors">
+            <span class="material-symbols-outlined text-[16px]">play_circle</span>
+            <span>Demo</span>
+          </button>
+          <button id="btn-add-camera" onclick="toggleDrawer()" type="button"
+            class="h-8 px-3 rounded bg-primary-container text-on-primary-container text-xs font-medium flex items-center gap-1.5 hover:bg-inverse-primary transition-colors">
+            <span class="material-symbols-outlined text-[16px]">add</span>
+            <span>Add Camera</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Workspace Area -->
+      <div class="flex-1 flex min-h-0 relative bg-surface-container-lowest overflow-hidden">
+
+        <!-- Center Workspace -->
+        <main class="flex-1 flex flex-col min-w-0 p-3 gap-3 overflow-hidden">
+
+          <!-- Compact Single-Row Live Summary Strip -->
+          <section aria-label="Live Telemetry Summary" class="grid grid-cols-4 gap-3 shrink-0">
             <div
-                class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center overflow-hidden">
-                <img class="w-full h-full object-cover"
-                    src="https://lh3.googleusercontent.com/aida-public/AB6AXuAGLQ9gWhBHZZevNo4JmKagMlEARB7KWJFp5AHqHl8Y1m8Z2_66xFUb5NMp9uToShBxs5F-hq13z0FFmxT6GMMlAvLkykoVRi9htGp1oYbOjfOHnA1WU6PwL7_vWw8doFteHZXiwgLnXy5COTBPdBaAO0UlpX4zE2knnqT1KUehdX6HjCWulW6PdtU1Myv-7FaSqZyh6L5E2ARtsca9TCGXOMhRaKahwzJww0kI3-krHXPWzxnDxuctStbnpruRCjiaG8mdx8tt4Agq" />
+              class="bg-surface-container-low border border-outline-variant rounded px-3 py-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-primary">group</span>
+                <span class="text-xs font-medium text-on-surface-variant">Active Persons</span>
+              </div>
+              <span id="stat-persons" class="font-mono text-base font-semibold text-on-surface">0</span>
             </div>
-        </div>
-    </aside>
-
-    <!-- App Content Area -->
-    <div class="flex-1 flex overflow-hidden relative">
-
-        <!-- ==========================================
-             VIEW: LIVE DASHBOARD 
-             ========================================== -->
-        <div id="view-live" class="app-view active flex-col w-full h-full">
-            <header
-                class="h-16 flex items-center justify-between px-6 border-b border-primary/10 bg-panel-dark shrink-0">
-                <div class="flex items-center gap-4">
-                    <h1 class="text-lg font-bold tracking-tight uppercase">SENTRY<span class="text-primary">AI</span>
-                        MONITORING</h1>
-                    <div class="h-4 w-px bg-slate-700"></div>
-                    <div class="flex items-center gap-2 text-sm text-slate-400">
-                        <span id="system-status-dot"
-                            class="size-2 bg-emerald-500 rounded-full shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
-                        <span id="system-status-text">System Status: Optimal</span>
-                    </div>
-                </div>
-                <div class="flex items-center gap-4">
-                    <div class="flex gap-2">
-                        <button id="btn-draw-zone" onclick="toggleZoneDrawMode()"
-                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone
-                        </button>
-                        <button onclick="triggerUpload()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">upload</span>Upload
-                        </button>
-                        <button onclick="switchToWebcam()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            Webcam
-                        </button>
-                        <button onclick="switchToDemo()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            Demo
-                        </button>
-                        <button onclick="connectColab()"
-                            class="bg-blue-900/40 hover:bg-blue-800 border border-blue-500 text-blue-300 px-3 py-1 rounded text-xs font-bold transition-colors ml-2">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">cloud</span>Colab GPU
-                        </button>
-                    </div>
-                    <div class="text-right ml-4">
-                        <p class="text-xs text-slate-400">Terminal ID</p>
-                        <p class="text-xs font-mono font-bold">ALPHA-SEC-09</p>
-                    </div>
-                </div>
-            </header>
-
-            <div class="flex-1 flex overflow-hidden">
-                <!-- Center Feed Section -->
-                <div class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto custom-scrollbar">
-
-                    <!-- Live Stats Bar -->
-                    <div class="grid grid-cols-4 gap-4 shrink-0">
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">groups</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Persons
-                                </p>
-                                <p class="text-2xl font-bold" id="stat-persons">0</p>
-                            </div>
-                        </div>
-                        <div class="bg-alert-red/10 border border-alert-red/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-alert-red text-3xl">warning</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Alerts
-                                </p>
-                                <p class="text-2xl font-bold text-alert-red" id="stat-alerts">0</p>
-                            </div>
-                        </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">memory</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Stream FPS</p>
-                                <p class="text-2xl font-bold text-primary" id="stat-fps">—</p>
-                            </div>
-                        </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-amber-500 text-3xl">motion_photos_auto</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Frames Analyzed
-                                </p>
-                                <p class="text-xl font-bold text-amber-500" id="stat-frames">0</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Video Feed Display -->
-                    <div id="video-container"
-                        class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary/20 shadow-2xl group min-h-[400px]">
-
-                        <!-- The actual image feed from the backend -->
-                        <img id="video-stream" src=""
-                            class="absolute inset-0 w-full h-full object-contain hidden z-10" />
-
-                        <!-- Zone Drawing Canvas -->
-                        <canvas id="zone-canvas"
-                            class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
-
-                        <!-- Alert video player (takes over main feed) -->
-                        <video id="main-alert-video" src=""
-                            class="absolute inset-0 w-full h-full object-contain hidden z-15" controls autoplay
-                            loop></video>
-
-                        <!-- Overlay button to back out of alert review -->
-                        <div id="return-live-btn" class="absolute top-4 right-4 z-20 hidden">
-                            <button onclick="resumeLiveFeed()"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded font-bold shadow-lg flex items-center gap-2 transition-colors">
-                                <span class="material-symbols-outlined text-sm">close</span> Resume Live Feed
-                            </button>
-                        </div>
-
-                        <!-- Empty State Overlay -->
-                        <div id="video-empty"
-                            class="absolute inset-0 flex flex-col items-center justify-center bg-panel-dark z-20">
-                            <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">videocam_off</span>
-                            <h2 class="text-lg font-bold text-slate-300">No Video Source Active</h2>
-                            <p class="text-sm text-slate-500 mt-2 max-w-md text-center">Click an option in the top right
-                                to start the surveillance feed.</p>
-                        </div>
-
-                        <!-- HUD Elements -->
-                        <div class="absolute top-6 left-6 flex flex-col gap-2 z-30 hidden" id="hud-elements">
-                            <div
-                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-emerald-500 text-emerald-500 inline-flex items-center w-max">
-                                <span
-                                    class="size-2 bg-emerald-500 rounded-full mr-2 shadow-[0_0_5px_currentColor]"></span>
-                                <span id="hud-source">LIVE // WAITING</span>
-                            </div>
-                            <!-- Flash Banner Banner -->
-                            <div id="hud-alert-banner"
-                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-alert-red text-alert-red tracking-widest uppercase transition-opacity duration-300 opacity-0 w-max">
-                                ⚠ THREAT DETECTED
-                            </div>
-                        </div>
-
-                    </div>
-                </div>
-
-                <!-- Right Sidebar: Alerts -->
-                <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
-                    <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
-                        <div class="flex items-center gap-2">
-                            <h2 class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
-                            <span id="sidebar-alert-badge"
-                                class="bg-alert-red text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
-                                PENDING</span>
-                        </div>
-                        <button onclick="clearAlerts()" class="text-slate-500 hover:text-white"
-                            title="Clear All Active Alerts"><span
-                                class="material-symbols-outlined text-base">delete_sweep</span></button>
-                    </div>
-
-                    <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
-                        <!-- Dynamic Alert Cards go here -->
-                        <div id="alerts-empty"
-                            class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    </div>
-
-                    <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0">
-                        <button onclick="navSwitch('view-history')"
-                            class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
-                            <span class="material-symbols-outlined text-sm">history</span>
-                            Complete Alert History
-                        </button>
-                    </div>
-                </aside>
+            <div id="stat-alerts-card"
+              class="bg-tertiary-container/15 border border-tertiary-container rounded px-3 py-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-error">warning</span>
+                <span class="text-xs font-medium text-error">Active Alerts</span>
+              </div>
+              <span id="stat-alerts" class="font-mono text-base font-semibold text-error">0</span>
             </div>
-        </div>
-
-        <!-- ==========================================
-             VIEW: INCIDENT / RECORDING REVIEW 
-             ========================================== -->
-        <div id="view-incident" class="app-view flex-col w-full h-full bg-slate-900">
-            <header class="h-16 flex items-center px-6 border-b border-slate-800 bg-background-dark shrink-0">
-                <div class="flex items-center gap-4 text-primary w-80 shrink-0">
-                    <span class="material-symbols-outlined text-2xl">shield_with_heart</span>
-                    <h2 class="text-white text-base font-bold tracking-tight uppercase">Incident Review</h2>
-                </div>
-                <div class="flex-1 flex px-6">
-                    <button onclick="navSwitch('view-live')"
-                        class="text-sm font-medium text-slate-400 hover:text-white flex items-center gap-1 transition-colors">
-                        <span class="material-symbols-outlined text-sm">arrow_back</span> Back to Live
-                    </button>
-                </div>
-            </header>
-
-            <div class="flex flex-1 overflow-hidden">
-                <!-- Left Sidebar: Recording List -->
-                <aside class="w-80 border-r border-slate-800 bg-background-dark flex flex-col overflow-hidden shrink-0">
-                    <div class="p-4 border-b border-slate-800 flex items-center justify-between">
-                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h3>
-                        <button onclick="fetchRecordings()" title="Refresh"
-                            class="text-slate-500 hover:text-primary"><span
-                                class="material-symbols-outlined text-sm">refresh</span></button>
-                    </div>
-                    <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
-                        <!-- Populated by JS -->
-                    </div>
-                </aside>
-
-                <!-- Main Player Area -->
-                <main class="flex-1 flex flex-col p-6 overflow-hidden">
-                    <div class="mb-4 flex items-center gap-2 text-sm">
-                        <span class="text-slate-500">Recordings</span>
-                        <span class="material-symbols-outlined text-sm text-slate-600">chevron_right</span>
-                        <span id="player-title" class="text-white font-medium">Select a recording from the
-                            left...</span>
-                    </div>
-
-                    <div
-                        class="flex-1 rounded-2xl bg-black overflow-hidden shadow-2xl relative border border-slate-800 flex flex-col">
-                        <video id="incident-video" controls class="w-full h-full object-contain"></video>
-                        <div id="incident-empty"
-                            class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-10">
-                            <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">video_library</span>
-                            <p class="text-slate-500">No video selected</p>
-                        </div>
-                    </div>
-
-                    <div
-                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex justify-between items-center">
-                        <div>
-                            <p class="text-xs text-slate-400 uppercase font-bold">Actions</p>
-                            <p class="text-sm text-slate-300">Share or download this incident clip for law enforcement.
-                            </p>
-                        </div>
-                        <div class="flex gap-3">
-                            <button
-                                onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
-                                <span class="material-symbols-outlined text-sm">download</span> Download Clip
-                            </button>
-                        </div>
-                    </div>
-                </main>
+            <div
+              class="bg-surface-container-low border border-outline-variant rounded px-3 py-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-secondary">videocam</span>
+                <span class="text-xs font-medium text-on-surface-variant">Cameras Online</span>
+              </div>
+              <span id="stat-cameras-online" class="font-mono text-base font-semibold text-secondary">0/0</span>
             </div>
-        </div>
-
-        <!-- ==========================================
-             VIEW: HISTORY LOGS 
-             ========================================== -->
-        <div id="view-history"
-            class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
-            <header
-                class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
-                <div class="flex flex-col gap-1">
-                    <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
-                    <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
-                </div>
-                <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
-                    <input type="text" id="history-search-input" placeholder="Search archived alerts..."
-                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
-                        onkeyup="filterHistory(this.value)">
-                </div>
-            </header>
-
-            <div class="p-10 max-w-7xl mx-auto w-full">
-                <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
-                    <table class="w-full text-left border-collapse">
-                        <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
-                            <tr>
-                                <th class="px-6 py-4">Thumbnail</th>
-                                <th class="px-6 py-4">Detection Event</th>
-                                <th class="px-6 py-4">Location</th>
-                                <th class="px-6 py-4">Decision</th>
-                                <th class="px-6 py-4 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
-                            <!-- Populated by JS -->
-                            <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
+            <div
+              class="bg-surface-container-low border border-outline-variant rounded px-3 py-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-primary">speed</span>
+                <span class="text-xs font-medium text-on-surface-variant">Avg FPS</span>
+              </div>
+              <span id="stat-fps" class="font-mono text-base font-semibold text-on-surface">0.0</span>
             </div>
-        </div>
+          </section>
 
+          <!-- Multi-Camera Grid View -->
+          <section id="camera-grid-wrapper" aria-label="Live Camera Feeds"
+            class="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scrollbar">
+            <div id="camera-grid" class="grid grid-cols-2 gap-3 flex-1 min-h-0 auto-rows-fr">
+              <!-- Camera tiles injected dynamically -->
+            </div>
+            <!-- Empty state when 0 cameras configured -->
+            <div id="grid-empty-state"
+              class="hidden flex-1 bg-surface-container-low border border-outline-variant rounded-lg flex flex-col items-center justify-center p-8 text-center">
+              <span class="material-symbols-outlined text-5xl text-outline mb-3">videocam_off</span>
+              <h2 class="text-base font-semibold text-on-surface">No CCTV Cameras Connected</h2>
+              <p class="text-xs text-on-surface-variant mt-1.5 max-w-md">Connect your store's RTSP CCTV aisle cameras
+                or launch a Demo feed to begin multi-camera loss prevention monitoring.</p>
+              <div class="mt-4 flex items-center gap-2">
+                <button onclick="openDrawer()" type="button"
+                  class="h-8 px-3.5 rounded bg-primary-container text-on-primary-container text-xs font-medium flex items-center gap-1.5 hover:bg-inverse-primary transition-colors">
+                  <span class="material-symbols-outlined text-[16px]">add</span>
+                  <span>Add RTSP Camera</span>
+                </button>
+                <button onclick="switchToDemo()" type="button"
+                  class="h-8 px-3.5 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1.5 hover:bg-surface-bright transition-colors">
+                  <span class="material-symbols-outlined text-[16px]">play_circle</span>
+                  <span>Start Demo</span>
+                </button>
+              </div>
+            </div>
+          </section>
 
+          <!-- Focus Mode View (Click any tile to expand + Draw per-camera zone) -->
+          <section id="focus-view" aria-label="Camera Focus View"
+            class="hidden flex-1 min-h-0 flex flex-col bg-surface-container-low border border-outline-variant rounded-lg overflow-hidden">
+            <!-- Focus Toolbar -->
+            <div
+              class="px-3 py-2 border-b border-outline-variant bg-surface-container flex items-center justify-between gap-3 shrink-0">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <button onclick="exitFocusMode()" type="button"
+                  class="h-7 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-surface-bright transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">grid_view</span>
+                  <span>Back to Grid</span>
+                </button>
+                <div class="h-4 w-px bg-outline-variant shrink-0"></div>
+                <span id="focus-status-dot" class="w-2 h-2 rounded-full bg-secondary shrink-0"></span>
+                <span id="focus-title" class="font-mono text-xs font-medium text-on-surface truncate">CAM-01</span>
+                <span id="focus-url" class="font-mono text-[11px] text-on-surface-variant truncate hidden md:inline"></span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span id="focus-fps"
+                  class="px-2 py-0.5 rounded bg-surface-container-lowest border border-outline-variant font-mono text-[11px] text-secondary whitespace-nowrap">0
+                  FPS</span>
+                <button id="btn-focus-draw-zone" onclick="toggleFocusZoneDraw()" type="button"
+                  class="h-7 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-surface-bright transition-colors">
+                  <span class="material-symbols-outlined text-[15px] text-primary">polyline</span>
+                  <span>Draw Zone</span>
+                </button>
+                <button id="btn-focus-clear-zone" onclick="clearFocusedZone()" type="button"
+                  class="h-7 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface-variant text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-surface-bright hover:text-on-surface transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">layers_clear</span>
+                  <span>Clear Zone</span>
+                </button>
+                <button id="btn-focus-toggle-run" onclick="toggleFocusedCameraRun()" type="button"
+                  class="h-7 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-surface-bright transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">stop_circle</span>
+                  <span>Stop</span>
+                </button>
+              </div>
+            </div>
 
+            <!-- Focus Video Stage + Interactive Zone Drawing Canvas -->
+            <div id="focus-stage" class="relative flex-1 min-h-0 bg-surface-container-lowest flex items-center justify-center overflow-hidden">
+              <canvas id="focus-canvas" class="w-full h-full object-contain"></canvas>
+              <canvas id="zone-canvas"
+                class="hidden absolute inset-0 w-full h-full cursor-crosshair z-20"></canvas>
+              <div id="focus-zone-banner"
+                class="hidden absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded bg-surface-container-lowest/90 border border-fuchsia-500/70 text-xs text-on-surface font-mono z-30 shadow-lg">
+                Click points to draw shelf zone polygon, then click Save Zone
+              </div>
+              <div id="focus-reconnecting"
+                class="hidden absolute inset-0 bg-surface-container-lowest/85 backdrop-blur-sm flex flex-col items-center justify-center z-10">
+                <span class="material-symbols-outlined text-4xl text-amber-400 animate-spin mb-2">sync</span>
+                <p class="font-mono text-xs text-amber-300 font-medium">Reconnecting RTSP stream…</p>
+                <p id="focus-error-msg" class="font-mono text-[11px] text-on-surface-variant mt-1 max-w-md text-center px-4"></p>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- Right Sidebar: Alerts Feed -->
+        <aside
+          class="w-80 bg-surface-container-low border-l border-outline-variant flex flex-col shrink-0 z-10">
+          <div class="px-4 py-3 border-b border-outline-variant flex items-center justify-between shrink-0">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-semibold text-on-surface">Alerts Feed</span>
+              <span id="sidebar-alert-badge"
+                class="px-2 py-0.5 rounded bg-tertiary-container/20 border border-tertiary-container text-error font-mono text-[11px]">0
+                ACTIVE</span>
+            </div>
+            <button onclick="clearAlerts()" type="button" title="Archive All Active Alerts"
+              class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">
+              <span class="material-symbols-outlined text-[17px]">delete_sweep</span>
+            </button>
+          </div>
+          <div id="alerts-list" class="flex-1 overflow-y-auto divide-y divide-outline-variant custom-scrollbar">
+            <div id="alerts-empty"
+              class="flex flex-col items-center justify-center h-full p-6 text-center text-on-surface-variant">
+              <span class="material-symbols-outlined text-3xl mb-2 opacity-60 text-secondary">verified_user</span>
+              <p class="text-xs">All clear. Monitoring active.</p>
+            </div>
+          </div>
+          <div class="p-3 border-t border-outline-variant bg-surface-container-low shrink-0">
+            <button onclick="navSwitch('view-history')" type="button"
+              class="w-full h-8 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-surface-bright transition-colors">
+              <span class="material-symbols-outlined text-[15px] text-primary">history</span>
+              <span>Complete Alert History</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Slide-Over Drawer: Manage RTSP Cameras -->
+        <aside id="rtsp-drawer"
+          class="translate-x-full absolute top-0 right-0 h-full w-[340px] bg-surface-container border-l border-outline-variant flex flex-col justify-between z-20 shadow-2xl transition-transform duration-200">
+          <!-- Drawer Header -->
+          <div
+            class="px-4 py-3 border-b border-outline-variant flex items-center justify-between bg-surface-container-low shrink-0">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-[18px] text-primary">settings_input_component</span>
+              <h2 class="text-sm font-semibold text-on-surface">Manage RTSP Cameras</h2>
+            </div>
+            <button onclick="toggleDrawer()" type="button" aria-label="Close camera drawer"
+              class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">
+              <span class="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </div>
+
+          <!-- Saved Cameras List -->
+          <div class="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar">
+            <div class="flex items-center justify-between px-1 mb-1">
+              <span id="drawer-stream-count"
+                class="text-[11px] font-medium text-on-surface-variant uppercase tracking-wider">Saved Streams (0)</span>
+              <span id="drawer-capacity-badge"
+                class="font-mono text-[10px] text-on-surface-variant">Max 8 active</span>
+            </div>
+            <div id="drawer-camera-list" class="space-y-2">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+
+          <!-- Add New RTSP Camera Form -->
+          <form id="add-camera-form" onsubmit="handleSaveCamera(event)"
+            class="p-4 border-t border-outline-variant bg-surface-container-low space-y-3 shrink-0">
+            <div class="text-xs font-semibold text-on-surface">Add New Stream</div>
+            <div>
+              <label class="block text-xs font-medium text-on-surface-variant mb-1" for="cam-name">Camera Name</label>
+              <input id="cam-name" type="text" required placeholder="e.g. Aisle 1 - Cosmetics"
+                class="w-full h-9 px-2.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface text-xs focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary placeholder:text-outline" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-on-surface-variant mb-1" for="rtsp-url">RTSP Stream
+                URL</label>
+              <input id="rtsp-url" type="text" required placeholder="rtsp://user:pass@192.168.1.101:554/stream1"
+                class="w-full h-9 px-2.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface font-mono text-[11px] focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary placeholder:text-outline" />
+            </div>
+            <div id="conn-status" class="hidden font-mono text-[11px] flex items-center gap-1.5">
+              <span id="conn-status-dot" class="w-1.5 h-1.5 rounded-full bg-secondary shrink-0"></span>
+              <span id="conn-status-text" class="truncate"></span>
+            </div>
+            <div class="flex items-center gap-2 pt-1">
+              <button id="btn-test-conn" onclick="testNewCameraConnection()" type="button"
+                class="flex-1 h-8 px-3 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium hover:bg-surface-bright transition-colors">
+                Test Connection
+              </button>
+              <button id="btn-save-start" type="submit"
+                class="flex-1 h-8 px-3 rounded bg-primary-container text-on-primary-container text-xs font-medium hover:bg-inverse-primary transition-colors">
+                Save &amp; Start
+              </button>
+            </div>
+          </form>
+        </aside>
+      </div>
     </div>
 
-    <!-- Hidden file input for uploads -->
-    <input type="file" id="upload-input" accept="video/*" class="hidden" onchange="handleFileSelect(event)" />
+    <!-- =====================================================
+         VIEW: INCIDENT / RECORDING REVIEW
+         ===================================================== -->
+    <div id="view-incident" class="app-view flex-col w-full h-full bg-surface">
+      <header
+        class="h-12 flex items-center justify-between px-4 border-b border-outline-variant bg-surface-container-low shrink-0">
+        <div class="flex items-center gap-3">
+          <span class="material-symbols-outlined text-primary text-[20px]">video_library</span>
+          <h2 class="text-sm font-semibold text-on-surface">Incident &amp; Recording Review</h2>
+        </div>
+        <button onclick="navSwitch('view-live')" type="button"
+          class="h-8 px-3 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1.5 hover:bg-surface-bright transition-colors">
+          <span class="material-symbols-outlined text-[15px]">arrow_back</span>
+          <span>Back to Dashboard</span>
+        </button>
+      </header>
+      <div class="flex flex-1 min-h-0 overflow-hidden">
+        <aside class="w-80 border-r border-outline-variant bg-surface-container-low flex flex-col shrink-0">
+          <div class="px-4 py-3 border-b border-outline-variant flex items-center justify-between">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Saved Video Clips</h3>
+            <button onclick="fetchRecordings()" type="button" title="Refresh"
+              class="text-on-surface-variant hover:text-on-surface">
+              <span class="material-symbols-outlined text-[16px]">refresh</span>
+            </button>
+          </div>
+          <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1"></div>
+        </aside>
+        <main class="flex-1 flex flex-col p-4 gap-3 overflow-hidden">
+          <div class="flex items-center gap-2 text-xs">
+            <span class="text-on-surface-variant">Recordings</span>
+            <span class="material-symbols-outlined text-[14px] text-outline">chevron_right</span>
+            <span id="player-title" class="text-on-surface font-mono font-medium">Select a recording or alert
+              clip...</span>
+          </div>
+          <div
+            class="flex-1 rounded-lg bg-surface-container-lowest overflow-hidden relative border border-outline-variant flex flex-col">
+            <video id="incident-video" controls class="w-full h-full object-contain"></video>
+            <div id="incident-empty"
+              class="absolute inset-0 flex flex-col items-center justify-center bg-surface-container-low z-10">
+              <span class="material-symbols-outlined text-5xl text-outline mb-3">video_library</span>
+              <p class="text-xs text-on-surface-variant">No video selected</p>
+            </div>
+          </div>
+          <div
+            class="p-3 rounded-lg bg-surface-container-low border border-outline-variant flex justify-between items-center">
+            <div>
+              <p class="text-xs font-semibold text-on-surface">Export Incident Evidence</p>
+              <p class="text-[11px] text-on-surface-variant">Download this clip for loss prevention review.</p>
+            </div>
+            <button type="button" onclick="downloadIncidentClip()"
+              class="h-8 px-3.5 rounded bg-primary-container hover:bg-inverse-primary text-on-primary-container text-xs font-medium flex items-center gap-1.5 transition-colors">
+              <span class="material-symbols-outlined text-[16px]">download</span>
+              <span>Download Clip</span>
+            </button>
+          </div>
+        </main>
+      </div>
+    </div>
 
-    <!-- Application Script -->
-    <script>
-        // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
-        let ws = null;
+    <!-- =====================================================
+         VIEW: HISTORY LOGS
+         ===================================================== -->
+    <div id="view-history" class="app-view flex-col w-full h-full bg-surface overflow-y-auto custom-scrollbar">
+      <header
+        class="flex items-center justify-between px-6 py-4 border-b border-outline-variant sticky top-0 bg-surface-container-low/95 backdrop-blur z-20">
+        <div>
+          <h1 class="text-base font-semibold text-on-surface">Alerts History Log</h1>
+          <p class="text-xs text-on-surface-variant">Audit log of active and archived security events across all
+            cameras.</p>
+        </div>
+        <div class="relative w-64">
+          <span
+            class="material-symbols-outlined absolute left-2.5 top-2 text-outline text-[18px]">search</span>
+          <input type="text" id="history-search-input" placeholder="Search camera or description..."
+            class="w-full bg-surface-container-lowest border border-outline-variant rounded h-8 pl-9 pr-3 text-xs text-on-surface focus:outline-none focus:border-primary placeholder:text-outline"
+            onkeyup="filterHistory(this.value)" />
+        </div>
+      </header>
+      <div class="p-6 max-w-7xl mx-auto w-full">
+        <div class="border border-outline-variant rounded-lg overflow-hidden bg-surface-container-low">
+          <table class="w-full text-left border-collapse">
+            <thead class="bg-surface-container font-semibold uppercase text-[11px] text-on-surface-variant">
+              <tr>
+                <th class="px-4 py-3">Preview</th>
+                <th class="px-4 py-3">Detection Event</th>
+                <th class="px-4 py-3">Camera</th>
+                <th class="px-4 py-3">Status</th>
+                <th class="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="history-table-body" class="divide-y divide-outline-variant text-xs">
+              <tr>
+                <td colspan="5" class="px-4 py-8 text-center text-on-surface-variant">Loading history...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
 
-        // --- NAVIGATION LOGIC ---
-        function navSwitch(viewId) {
-            // Update buttons visually
-            document.querySelectorAll('.nav-btn').forEach(btn => {
-                btn.classList.remove('text-primary', 'bg-primary/10');
-                btn.classList.add('text-slate-400');
+  </div>
+
+  <!-- Hidden file input for uploads -->
+  <input type="file" id="upload-input" accept="video/*" class="hidden" onchange="handleFileSelect(event)" />
+
+  <script>
+    // ── Globals & State ───────────────────────────────────────────────────────
+    window.API_URL = localStorage.getItem('API_URL') || window.location.origin;
+    let ws = null;
+    let framesWs = null;
+    let currentGridCols = 2;
+    let camerasMap = new Map(); // camera_id -> camera dict
+    let maxActiveCameras = 8;
+    let focusedCameraId = null;
+    let activeAlerts = new Map();
+    let isDrawingZone = false;
+    let zonePoints = [];
+    let _webcamWs = null;
+    let _webcamStream = null;
+    const ALERT_HIGHLIGHT_SECONDS = 30;
+
+    if (window.USER_EMAIL) {
+      const profileBtn = document.getElementById('operator-profile-btn');
+      if (profileBtn) profileBtn.title = `${window.USER_EMAIL} (Click to Logout)`;
+    }
+
+    function apiUrl(path) {
+      return `${window.API_URL.replace(/\/$/, '')}${path}`;
+    }
+
+    function wsBaseUrl() {
+      const base = window.API_URL.replace(/\/$/, '');
+      const proto = base.startsWith('https') ? 'wss://' : 'ws://';
+      const host = base.replace(/^https?:\/\//, '');
+      return proto + host;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // ── Navigation ────────────────────────────────────────────────────────────
+    function navSwitch(viewId) {
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.classList.remove('bg-primary-container/20', 'text-primary', 'font-semibold');
+        btn.classList.add('text-on-surface-variant');
+        const icon = btn.querySelector('.material-symbols-outlined');
+        if (icon) icon.classList.remove('icon-filled');
+      });
+      const activeBtn = document.querySelector(`button[onclick="navSwitch('${viewId}')"]`);
+      if (activeBtn) {
+        activeBtn.classList.remove('text-on-surface-variant');
+        activeBtn.classList.add('bg-primary-container/20', 'text-primary', 'font-semibold');
+        const icon = activeBtn.querySelector('.material-symbols-outlined');
+        if (icon) icon.classList.add('icon-filled');
+      }
+      document.querySelectorAll('.app-view').forEach(v => v.classList.remove('active'));
+      document.getElementById(viewId).classList.add('active');
+
+      if (viewId === 'view-history') loadHistory();
+      if (viewId === 'view-incident') fetchRecordings();
+      if (viewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
+    }
+
+    // ── Grid Layout & Drawer ──────────────────────────────────────────────────
+    function setGrid(cols) {
+      currentGridCols = cols;
+      if (focusedCameraId) exitFocusMode();
+      const grid = document.getElementById('camera-grid');
+      grid.classList.remove('grid-cols-1', 'grid-cols-2', 'grid-cols-3');
+      grid.classList.add(`grid-cols-${cols}`);
+
+      [1, 2, 3].forEach(n => {
+        const btn = document.getElementById(`btn-grid-${n}`);
+        if (n === cols) {
+          btn.className = 'px-2.5 py-0.5 rounded font-mono text-xs font-medium text-primary border-b-2 border-primary bg-surface-container-high transition-colors';
+        } else {
+          btn.className = 'px-2.5 py-0.5 rounded font-mono text-xs font-medium text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors';
+        }
+      });
+    }
+
+    function toggleDrawer() {
+      document.getElementById('rtsp-drawer').classList.toggle('translate-x-full');
+    }
+
+    function openDrawer() {
+      document.getElementById('rtsp-drawer').classList.remove('translate-x-full');
+    }
+
+    // ── Audio Alert Ping ──────────────────────────────────────────────────────
+    let audioCtx = null;
+    function playPing() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.12);
+        gain.gain.setValueAtTime(0.22, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.25);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.25);
+      } catch { }
+    }
+
+    // ── WebSocket: Telemetry + Alerts (/ws) ───────────────────────────────────
+    function connectWS() {
+      if (ws) {
+        try { ws.close(); } catch { }
+      }
+      ws = new WebSocket(`${wsBaseUrl()}/ws`);
+      ws.onopen = () => {
+        setSystemStatus(true, 'System Status: Optimal');
+      };
+      ws.onclose = () => {
+        setSystemStatus(false, 'System Status: Reconnecting…');
+        setTimeout(connectWS, 3000);
+      };
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'connected' && msg.stats) {
+          applyStats(msg.stats);
+        } else if (msg.type === 'stats') {
+          applyStats(msg);
+        } else if (msg.type === 'cameras_updated') {
+          if (msg.max_active_cameras) maxActiveCameras = msg.max_active_cameras;
+          syncCameras(msg.cameras || []);
+        } else if (msg.type === 'alert') {
+          if (!activeAlerts.has(msg.data.id)) {
+            addLiveAlert(msg.data, false);
+          }
+          // Immediately pulse tile border for alerting camera
+          const cam = camerasMap.get(msg.data.camera_id);
+          if (cam) {
+            cam.last_alert_ts = msg.data.timestamp || (Date.now() / 1000);
+            cam.last_alert_desc = msg.data.description;
+            updateTileChrome(cam);
+          }
+        } else if (msg.type === 'alert_video_ready') {
+          if (activeAlerts.has(msg.alert_id)) {
+            activeAlerts.get(msg.alert_id).video_url = msg.video_url;
+            renderAlertsFeed();
+          }
+        } else if (msg.type === 'alerts_cleared') {
+          activeAlerts.clear();
+          renderAlertsFeed();
+        } else if (msg.type === 'alert_archived') {
+          activeAlerts.delete(msg.alert_id);
+          renderAlertsFeed();
+        }
+      };
+    }
+
+    function setSystemStatus(ok, text) {
+      const dot = document.getElementById('system-status-dot');
+      const label = document.getElementById('system-status-text');
+      const pill = document.getElementById('system-status-pill');
+      label.textContent = text;
+      if (ok) {
+        dot.className = 'w-2 h-2 rounded-full bg-secondary animate-pulse';
+        label.className = 'text-xs font-medium text-secondary';
+        pill.className = 'flex items-center gap-2 px-2.5 py-1 rounded bg-secondary-container/15 border border-secondary/30 shrink-0';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-tertiary-container animate-ping';
+        label.className = 'text-xs font-medium text-error';
+        pill.className = 'flex items-center gap-2 px-2.5 py-1 rounded bg-tertiary-container/15 border border-tertiary-container shrink-0';
+      }
+    }
+
+    // ── WebSocket: Multiplexed Multi-Camera Frames (/ws/frames) ───────────────
+    function connectFramesWS() {
+      if (framesWs) {
+        try { framesWs.close(); } catch { }
+      }
+      framesWs = new WebSocket(`${wsBaseUrl()}/ws/frames`);
+      framesWs.binaryType = 'arraybuffer';
+      framesWs.onopen = () => {
+        sendFrameSubscription();
+      };
+      framesWs.onclose = () => {
+        setTimeout(connectFramesWS, 2500);
+      };
+      framesWs.onmessage = (evt) => {
+        if (!(evt.data instanceof ArrayBuffer) || evt.data.byteLength < 4) return;
+        const view = new DataView(evt.data);
+        const headerLen = view.getUint16(0, false);
+        if (evt.data.byteLength <= 2 + headerLen) return;
+        const headerBytes = new Uint8Array(evt.data, 2, headerLen);
+        let meta;
+        try {
+          meta = JSON.parse(new TextDecoder().decode(headerBytes));
+        } catch {
+          return;
+        }
+        const jpegBytes = new Uint8Array(evt.data, 2 + headerLen);
+        const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+        drawCameraFrame(meta.camera_id, blob);
+      };
+    }
+
+    function sendFrameSubscription() {
+      if (!framesWs || framesWs.readyState !== WebSocket.OPEN) return;
+      const payload = focusedCameraId
+        ? { subscribe: [focusedCameraId], fps: 18 }
+        : { subscribe: [], fps: 12 };
+      framesWs.send(JSON.stringify(payload));
+    }
+
+    function drawCameraFrame(cameraId, blob) {
+      const tileCanvas = document.getElementById(`canvas-${cameraId}`);
+      const isFocused = (focusedCameraId === cameraId);
+      const focusCanvas = isFocused ? document.getElementById('focus-canvas') : null;
+      if (!tileCanvas && !focusCanvas) return;
+
+      const renderToCanvas = (bitmap) => {
+        if (tileCanvas) {
+          if (tileCanvas.width !== bitmap.width || tileCanvas.height !== bitmap.height) {
+            tileCanvas.width = bitmap.width;
+            tileCanvas.height = bitmap.height;
+          }
+          const ctx = tileCanvas.getContext('2d');
+          ctx.drawImage(bitmap, 0, 0);
+        }
+        if (focusCanvas) {
+          if (focusCanvas.width !== bitmap.width || focusCanvas.height !== bitmap.height) {
+            focusCanvas.width = bitmap.width;
+            focusCanvas.height = bitmap.height;
+          }
+          const fctx = focusCanvas.getContext('2d');
+          fctx.drawImage(bitmap, 0, 0);
+        }
+        if (bitmap.close) bitmap.close();
+      };
+
+      if (window.createImageBitmap) {
+        createImageBitmap(blob).then(renderToCanvas).catch(() => { });
+      } else {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          renderToCanvas(img);
+          URL.revokeObjectURL(url);
+        };
+        img.src = url;
+      }
+    }
+
+    // ── Telemetry & Camera Grid Rendering ─────────────────────────────────────
+    function applyStats(data) {
+      if (data.active_persons !== undefined) {
+        document.getElementById('stat-persons').textContent = data.active_persons;
+      }
+      if (data.active_alerts !== undefined) {
+        document.getElementById('stat-alerts').textContent = data.active_alerts;
+      }
+      if (data.cameras_online !== undefined && data.cameras_total !== undefined) {
+        document.getElementById('stat-cameras-online').textContent = `${data.cameras_online}/${data.cameras_total}`;
+      }
+      if (data.avg_fps !== undefined) {
+        document.getElementById('stat-fps').textContent = Number(data.avg_fps).toFixed(1);
+      } else if (data.fps !== undefined) {
+        document.getElementById('stat-fps').textContent = Number(data.fps).toFixed(1);
+      }
+      if (data.max_active_cameras !== undefined) {
+        maxActiveCameras = data.max_active_cameras;
+      }
+      if (Array.isArray(data.cameras)) {
+        syncCameras(data.cameras);
+      }
+    }
+
+    function syncCameras(camerasList) {
+      const nextIds = new Set(camerasList.map(c => c.camera_id));
+      const grid = document.getElementById('camera-grid');
+      const emptyState = document.getElementById('grid-empty-state');
+
+      // Remove deleted tiles
+      for (const oldId of Array.from(camerasMap.keys())) {
+        if (!nextIds.has(oldId)) {
+          camerasMap.delete(oldId);
+          const el = document.getElementById(`tile-${oldId}`);
+          if (el) el.remove();
+          if (focusedCameraId === oldId) exitFocusMode();
+        }
+      }
+
+      // Add or update tiles
+      camerasList.forEach(cam => {
+        const existed = camerasMap.has(cam.camera_id);
+        camerasMap.set(cam.camera_id, cam);
+        if (!existed) {
+          grid.appendChild(createCameraTile(cam));
+        }
+        updateTileChrome(cam);
+      });
+
+      if (camerasList.length === 0) {
+        grid.classList.add('hidden');
+        emptyState.classList.remove('hidden');
+      } else {
+        grid.classList.remove('hidden');
+        emptyState.classList.add('hidden');
+      }
+
+      if (focusedCameraId && camerasMap.has(focusedCameraId)) {
+        updateFocusChrome(camerasMap.get(focusedCameraId));
+      }
+
+      renderDrawerCameraList(camerasList);
+    }
+
+    function isCameraAlerting(cam) {
+      if (!cam || !cam.last_alert_ts) return false;
+      return ((Date.now() / 1000) - cam.last_alert_ts) < ALERT_HIGHLIGHT_SECONDS;
+    }
+
+    function createCameraTile(cam) {
+      const cid = cam.camera_id;
+      const tile = document.createElement('div');
+      tile.id = `tile-${cid}`;
+      tile.dataset.cameraId = cid;
+      tile.className = 'relative bg-surface-container-low border border-outline-variant rounded-lg overflow-hidden group flex flex-col cursor-pointer min-h-[210px] transition-colors hover:border-primary/60';
+      tile.onclick = (e) => {
+        if (e.target.closest('button')) return;
+        enterFocusMode(cid);
+      };
+
+      tile.innerHTML = DOMPurify.sanitize(`
+        <canvas id="canvas-${escapeHtml(cid)}" class="w-full h-full object-cover bg-surface-container-lowest"></canvas>
+
+        <!-- Top-Left Camera ID Badge -->
+        <div id="tile-badge-${escapeHtml(cid)}" class="absolute top-2.5 left-2.5 px-2 py-1 rounded bg-surface-container-lowest/85 backdrop-blur-sm border border-outline-variant/70 flex items-center gap-2 z-10 max-w-[70%]">
+          <span id="tile-dot-${escapeHtml(cid)}" class="w-1.5 h-1.5 rounded-full bg-secondary shrink-0"></span>
+          <span id="tile-label-${escapeHtml(cid)}" class="font-mono text-xs text-on-surface truncate">${escapeHtml(cid)} · ${escapeHtml(cam.name)}</span>
+        </div>
+
+        <!-- Top-Right FPS / Status Badge -->
+        <div id="tile-fps-wrap-${escapeHtml(cid)}" class="absolute top-2.5 right-2.5 px-2 py-1 rounded bg-surface-container-lowest/85 backdrop-blur-sm border border-outline-variant/70 flex items-center gap-1.5 z-10">
+          <span id="tile-fps-dot-${escapeHtml(cid)}" class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+          <span id="tile-fps-${escapeHtml(cid)}" class="font-mono text-[11px] text-secondary">0 FPS</span>
+        </div>
+
+        <!-- Active Alert Pill -->
+        <div id="tile-alert-pill-${escapeHtml(cid)}" class="hidden absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded bg-tertiary-container text-on-tertiary-container text-[11px] font-semibold flex items-center gap-1 shadow z-10">
+          <span class="material-symbols-outlined text-[13px]">warning</span>
+          <span>Concealment Detected</span>
+        </div>
+
+        <!-- Zone Indicator Pill -->
+        <div id="tile-zone-pill-${escapeHtml(cid)}" class="hidden absolute top-11 left-2.5 px-1.5 py-0.5 rounded bg-surface-container-lowest/85 border border-fuchsia-500/60 font-mono text-[10px] text-fuchsia-300 z-10">
+          SHELF ZONE ACTIVE
+        </div>
+
+        <!-- Reconnecting / Stopped Overlay -->
+        <div id="tile-overlay-${escapeHtml(cid)}" class="hidden absolute inset-0 bg-surface-container-lowest/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 text-center z-10">
+          <span id="tile-overlay-icon-${escapeHtml(cid)}" class="material-symbols-outlined text-3xl text-amber-400 mb-1.5">sync</span>
+          <span id="tile-overlay-title-${escapeHtml(cid)}" class="font-mono text-xs font-medium text-on-surface">Connecting…</span>
+          <span id="tile-overlay-sub-${escapeHtml(cid)}" class="font-mono text-[10px] text-on-surface-variant mt-1 truncate max-w-full"></span>
+        </div>
+
+        <!-- Bottom-Right Expand Icon on Hover -->
+        <button type="button" onclick="enterFocusMode('${escapeHtml(cid)}')" title="Focus ${escapeHtml(cid)}"
+          class="absolute bottom-2.5 right-2.5 w-8 h-8 rounded bg-surface-container-lowest/85 border border-outline-variant text-on-surface flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-primary-container hover:border-primary z-10">
+          <span class="material-symbols-outlined text-[18px]">open_in_full</span>
+        </button>
+      `);
+      return tile;
+    }
+
+    function updateTileChrome(cam) {
+      const cid = cam.camera_id;
+      const tile = document.getElementById(`tile-${cid}`);
+      if (!tile) return;
+
+      const alerting = isCameraAlerting(cam);
+      const badge = document.getElementById(`tile-badge-${cid}`);
+      const dot = document.getElementById(`tile-dot-${cid}`);
+      const label = document.getElementById(`tile-label-${cid}`);
+      const fpsDot = document.getElementById(`tile-fps-dot-${cid}`);
+      const fpsText = document.getElementById(`tile-fps-${cid}`);
+      const alertPill = document.getElementById(`tile-alert-pill-${cid}`);
+      const zonePill = document.getElementById(`tile-zone-pill-${cid}`);
+      const overlay = document.getElementById(`tile-overlay-${cid}`);
+      const overlayIcon = document.getElementById(`tile-overlay-icon-${cid}`);
+      const overlayTitle = document.getElementById(`tile-overlay-title-${cid}`);
+      const overlaySub = document.getElementById(`tile-overlay-sub-${cid}`);
+
+      label.textContent = `${cid} · ${cam.name}`;
+
+      // Alert pulse border
+      if (alerting) {
+        tile.classList.remove('border', 'border-outline-variant');
+        tile.classList.add('border-2', 'alert-pulse-border');
+        badge.classList.replace('border-outline-variant/70', 'border-tertiary-container');
+        dot.className = 'w-2 h-2 rounded-full bg-tertiary-container animate-ping shrink-0';
+        alertPill.classList.remove('hidden');
+      } else {
+        tile.classList.remove('border-2', 'alert-pulse-border');
+        tile.classList.add('border', 'border-outline-variant');
+        badge.classList.replace('border-tertiary-container', 'border-outline-variant/70');
+        alertPill.classList.add('hidden');
+      }
+
+      // Zone badge
+      if (cam.has_zone) {
+        zonePill.classList.remove('hidden');
+      } else {
+        zonePill.classList.add('hidden');
+      }
+
+      // Status & Overlay
+      if (cam.status === 'online') {
+        if (!alerting) dot.className = 'w-1.5 h-1.5 rounded-full bg-secondary shrink-0';
+        fpsDot.className = 'w-1.5 h-1.5 rounded-full bg-secondary';
+        fpsText.className = 'font-mono text-[11px] text-secondary';
+        fpsText.textContent = `${Math.round(cam.fps || 0)} FPS`;
+        overlay.classList.add('hidden');
+      } else if (cam.status === 'reconnecting' || cam.status === 'connecting') {
+        if (!alerting) dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0';
+        fpsDot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse';
+        fpsText.className = 'font-mono text-[11px] text-amber-300';
+        fpsText.textContent = cam.status === 'reconnecting' ? 'RECONNECTING' : 'CONNECTING';
+        overlay.classList.remove('hidden');
+        overlayIcon.textContent = 'sync';
+        overlayIcon.className = 'material-symbols-outlined text-3xl text-amber-400 animate-spin mb-1.5';
+        overlayTitle.textContent = cam.status === 'reconnecting'
+          ? `Reconnecting stream (attempt ${cam.reconnect_attempts || 1})…`
+          : 'Connecting to camera…';
+        overlaySub.textContent = cam.last_error || cam.masked_url || '';
+      } else if (cam.status === 'error') {
+        if (!alerting) dot.className = 'w-1.5 h-1.5 rounded-full bg-tertiary-container shrink-0';
+        fpsDot.className = 'w-1.5 h-1.5 rounded-full bg-tertiary-container';
+        fpsText.className = 'font-mono text-[11px] text-error';
+        fpsText.textContent = 'ERROR';
+        overlay.classList.remove('hidden');
+        overlayIcon.textContent = 'error';
+        overlayIcon.className = 'material-symbols-outlined text-3xl text-error mb-1.5';
+        overlayTitle.textContent = 'Stream Error';
+        overlaySub.textContent = cam.last_error || '';
+      } else {
+        if (!alerting) dot.className = 'w-1.5 h-1.5 rounded-full bg-outline shrink-0';
+        fpsDot.className = 'w-1.5 h-1.5 rounded-full bg-outline';
+        fpsText.className = 'font-mono text-[11px] text-on-surface-variant';
+        fpsText.textContent = 'STOPPED';
+        overlay.classList.remove('hidden');
+        overlayIcon.textContent = 'videocam_off';
+        overlayIcon.className = 'material-symbols-outlined text-3xl text-outline mb-1.5';
+        overlayTitle.textContent = 'Stream Paused';
+        overlaySub.textContent = cam.masked_url || '';
+      }
+    }
+
+    // ── Focus Mode & Per-Camera Zone Drawing ──────────────────────────────────
+    function enterFocusMode(cameraId) {
+      const cam = camerasMap.get(cameraId);
+      if (!cam) return;
+      focusedCameraId = cameraId;
+      isDrawingZone = false;
+      zonePoints = [];
+      resetZoneDrawUI();
+
+      document.getElementById('camera-grid-wrapper').classList.add('hidden');
+      document.getElementById('focus-view').classList.remove('hidden');
+      updateFocusChrome(cam);
+      sendFrameSubscription();
+    }
+
+    function exitFocusMode() {
+      if (isDrawingZone) {
+        isDrawingZone = false;
+        zonePoints = [];
+        resetZoneDrawUI();
+      }
+      focusedCameraId = null;
+      document.getElementById('focus-view').classList.add('hidden');
+      document.getElementById('camera-grid-wrapper').classList.remove('hidden');
+      sendFrameSubscription();
+    }
+
+    function updateFocusChrome(cam) {
+      document.getElementById('focus-title').textContent = `${cam.camera_id} · ${cam.name}`;
+      document.getElementById('focus-url').textContent = cam.masked_url || '';
+      document.getElementById('focus-fps').textContent = cam.status === 'online'
+        ? `${Math.round(cam.fps || 0)} FPS`
+        : cam.status.toUpperCase();
+
+      const dot = document.getElementById('focus-status-dot');
+      const recOverlay = document.getElementById('focus-reconnecting');
+      const errMsg = document.getElementById('focus-error-msg');
+      const runBtn = document.getElementById('btn-focus-toggle-run');
+
+      if (cam.status === 'online') {
+        dot.className = 'w-2 h-2 rounded-full bg-secondary shrink-0';
+        recOverlay.classList.add('hidden');
+      } else if (cam.status === 'reconnecting' || cam.status === 'connecting') {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0';
+        recOverlay.classList.remove('hidden');
+        errMsg.textContent = cam.last_error || cam.masked_url || '';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-outline shrink-0';
+        recOverlay.classList.add('hidden');
+      }
+
+      if (cam.running) {
+        runBtn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-[15px]">stop_circle</span><span>Stop</span>');
+      } else {
+        runBtn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-[15px] text-secondary">play_arrow</span><span>Start</span>');
+      }
+    }
+
+    function handleTopDrawZone() {
+      if (!focusedCameraId) {
+        const first = Array.from(camerasMap.values()).find(c => c.running) || Array.from(camerasMap.values())[0];
+        if (!first) {
+          alert('Add or start a camera first before drawing a shelf zone.');
+          openDrawer();
+          return;
+        }
+        enterFocusMode(first.camera_id);
+      }
+      toggleFocusZoneDraw();
+    }
+
+    function resetZoneDrawUI() {
+      const btn = document.getElementById('btn-focus-draw-zone');
+      const canvas = document.getElementById('zone-canvas');
+      const banner = document.getElementById('focus-zone-banner');
+      btn.className = 'h-7 px-2.5 rounded bg-surface-container-high border border-outline-variant text-on-surface text-xs font-medium flex items-center gap-1 hover:bg-surface-bright transition-colors';
+      btn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-[15px] text-primary">polyline</span><span>Draw Zone</span>');
+      canvas.classList.add('hidden');
+      banner.classList.add('hidden');
+    }
+
+    async function toggleFocusZoneDraw() {
+      if (!focusedCameraId) return;
+      const btn = document.getElementById('btn-focus-draw-zone');
+      const canvas = document.getElementById('zone-canvas');
+      const banner = document.getElementById('focus-zone-banner');
+
+      isDrawingZone = !isDrawingZone;
+      if (isDrawingZone) {
+        btn.className = 'h-7 px-2.5 rounded bg-fuchsia-600 border border-fuchsia-400 text-white text-xs font-medium flex items-center gap-1 transition-colors';
+        btn.innerHTML = DOMPurify.sanitize('<span class="material-symbols-outlined text-[15px]">check</span><span>Save Zone</span>');
+        canvas.classList.remove('hidden');
+        banner.textContent = `Drawing shelf zone for ${focusedCameraId} — click 3+ corners, then click Save Zone`;
+        banner.classList.remove('hidden');
+
+        const rect = canvas.getBoundingClientRect();
+        canvas.width = rect.width;
+        canvas.height = rect.height;
+        zonePoints = [];
+        drawZonePolygon();
+      } else {
+        resetZoneDrawUI();
+        if (zonePoints.length >= 3) {
+          const normalized = zonePoints.map(p => ({
+            x: p.x / canvas.width,
+            y: p.y / canvas.height
+          }));
+          try {
+            const res = await fetch(apiUrl(`/api/cameras/${encodeURIComponent(focusedCameraId)}/zone`), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ zone: normalized })
             });
-            const clickedLink = document.querySelector(`button[onclick="navSwitch('${viewId}')"]`);
-            if (clickedLink) {
-                clickedLink.classList.remove('text-slate-400');
-                clickedLink.classList.add('text-primary', 'bg-primary/10');
+            if (!res.ok) throw new Error(await res.text());
+            const data = await res.json();
+            if (data.camera) {
+              camerasMap.set(data.camera.camera_id, data.camera);
+              updateTileChrome(data.camera);
             }
-            // Hide all views, show selected
-            document.querySelectorAll('.app-view').forEach(view => {
-                view.classList.remove('active');
-            });
-            document.getElementById(viewId).classList.add('active');
-
-            // View-specific initialization
-            if (viewId === 'view-history') loadHistory();
-            if (viewId === 'view-incident') fetchRecordings();
-            if (viewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
+            banner.textContent = `Saved custom shelf zone for ${focusedCameraId}`;
+            banner.classList.remove('hidden');
+            setTimeout(() => banner.classList.add('hidden'), 2200);
+          } catch (err) {
+            alert('Failed to save zone: ' + err.message);
+          }
         }
+        zonePoints = [];
+      }
+    }
 
-        // --- BACKEND INTEGRATION ---
-        let activeAlerts = new Map(); // Store active alerts to avoid duplicates
-
-        // Audio notification
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        function playPing() {
-            if (audioCtx.state === 'suspended') audioCtx.resume();
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            osc.connect(gain); gain.connect(audioCtx.destination);
-            osc.type = 'sine'; osc.frequency.setValueAtTime(880, audioCtx.currentTime);
-            osc.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.1);
-            gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
-            osc.start(); osc.stop(audioCtx.currentTime + 0.3);
-        }
-
-        function connectWS() {
-            if (ws) ws.close();
-
-            let wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-            let wsHost = window.location.host;
-
-            if (window.API_URL) {
-                wsProto = window.API_URL.startsWith('https') ? 'wss' : 'ws';
-                wsHost = window.API_URL.replace(/^https?:\/\//, '');
-            }
-
-            ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
-            ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
-                document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
-            };
-            ws.onclose = () => {
-                document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(239,68,68,0.8)';
-                document.getElementById('system-status-text').textContent = 'System Status: Disconnecting reconnecting...';
-                setTimeout(connectWS, 3000);
-            };
-            ws.onmessage = (e) => {
-                const msg = JSON.parse(e.data);
-                if (msg.type === 'alert') {
-                    if (!activeAlerts.has(msg.data.id)) {
-                        addLiveAlert(msg.data, false);
-                    }
-                }
-                else if (msg.type === 'alert_video_ready') {
-                    // Update stored alert data with video URL
-                    if (activeAlerts.has(msg.alert_id)) {
-                        activeAlerts.get(msg.alert_id).video_url = msg.video_url;
-                    }
-                    // Add a small video badge to the compact sidebar card
-                    const card = document.getElementById(`alert-card-${msg.alert_id}`);
-                    if (card) {
-                        const badge = document.createElement('span');
-                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
-                        badge.textContent = '▶ Clip';
-                        const descEl = card.querySelector('p');
-                        if (descEl) descEl.appendChild(badge);
-                    }
-                }
-                else if (msg.type === 'alerts_cleared') {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
-                    activeAlerts.clear();
-                    updateAlertCounter();
-
-                    // Note: If user is on history tab, maybe refresh it?
-                    if (document.getElementById('view-history').classList.contains('active')) {
-                        loadHistory();
-                    }
-                }
-                else updateStats(msg);
-            };
-            // Also fetch current state to populate UI on load/reconnect
-            fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-                if (d.alerts) d.alerts.forEach(a => {
-                    if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
-                });
-            }).catch(console.error);
-        }
-
-        function updateStats(data) {
-            if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
-            if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
-            if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
-            }
-            if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
-        }
-
-        setInterval(async () => {
-            try { const r = await fetch(window.API_URL + '/api/stats'); updateStats(await r.json()); } catch { }
-        }, 2000);
-
-        // --- ALERTS SIDEBAR LOGIC ---
-        function updateAlertCounter() {
-            const count = activeAlerts.size;
-            const badge = document.getElementById('sidebar-alert-badge');
-            badge.textContent = `${count} PENDING`;
-            if (count > 0 && !document.getElementById('view-live').classList.contains('active')) {
-                document.getElementById('nav-badge').classList.remove('hidden');
-            }
-        }
-
-        function addLiveAlert(alertData, silent = false) {
-            activeAlerts.set(alertData.id, alertData);
-            updateAlertCounter();
-
-            const empty = document.getElementById('alerts-empty');
-            if (empty) empty.remove();
-
-            const list = document.getElementById('alerts-list');
-            const confPercent = Math.round(alertData.confidence * 100);
-
-            // Build Tailwind Card
-            const card = document.createElement('div');
-            card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
-            card.id = `alert-card-${alertData.id}`;
-
-            let topMedia = '';
-            if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
-            } else if (alertData.frame_b64) {
-                topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
-            }
-
-            card.onclick = () => {
-                navSwitch('view-incident');
-                // If this alert has a clip, auto-play it in the incident player
-                const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
-                    document.getElementById('incident-empty').classList.add('hidden');
-                    const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
-                    vid.play();
-                    document.getElementById('player-title').textContent = data.description || 'Alert Clip';
-                }
-            };
-
-            card['innerHTML'] = DOMPurify.sanitize(`
-                <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
-                    <div class="flex flex-col gap-1">
-                        <div class="flex items-center gap-2">
-                            <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
-                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
-                        </div>
-                        <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
-                        <span class="material-symbols-outlined text-sm text-slate-400">chevron_right</span>
-                    </div>
-                </div>
-            `);
-
-            list.prepend(card);
-
-            if (!silent) {
-                playPing();
-                // Show banner
-                const banner = document.getElementById('hud-alert-banner');
-                banner.textContent = DOMPurify.sanitize(alertData.description);
-                banner.classList.remove('opacity-0');
-                setTimeout(() => { banner.classList.add('opacity-0'); }, 4000);
-            }
-        }
-
-        async function handleAlertDecision(id, decision) {
-            try {
-                // Instantly remove from view
-                const card = document.getElementById(`alert-card-${id}`);
-                if (card) card.remove();
-                activeAlerts.delete(id);
-                updateAlertCounter();
-
-                if (activeAlerts.size === 0) {
-                    document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    `);
-                }
-
-                // Ping backend to archive
-                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
-            } catch (e) { console.error('Archive failed', e); }
-        }
-
-        async function clearAlerts() {
-            if (activeAlerts.size === 0) return;
-            if (!confirm("Clear and archive all active threats?")) return;
-            try {
-                await fetch(window.API_URL + '/api/alerts/clear', { method: 'POST' });
-            } catch (e) { console.error(e); }
-        }
-
-        // --- HISTORY VIEW ---
-        function filterHistory(query) {
-            query = query.toLowerCase();
-            const rows = document.querySelectorAll('#history-table-body tr');
-            rows.forEach(row => {
-                if (row.children.length > 1) {
-                    row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
-                }
-            });
-        }
-
-        async function loadHistory() {
-            const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
-            try {
-                const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
-                if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
-                    return;
-                }
-                const d = await r.json();
-                if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
-                    return;
-                }
-
-                tbody['innerHTML'] = '';
-                d.alerts.forEach(a => {
-                    const row = document.createElement('tr');
-                    row.className = 'hover:bg-slate-800/30 transition-colors group';
-
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
-
-                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
-                    } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
-                    }
-
-                    const statusBadge = a.archived
-                        ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
-                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
-
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
-                    `);
-                    tbody.appendChild(row);
-                });
-
-            } catch (e) {
-                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
-            }
-        }
-
-        // --- INCIDENT RECORDINGS VIEW ---
-        async function fetchRecordings() {
-            try {
-                const r = await fetch(window.API_URL + '/api/recordings');
-                const d = await r.json();
-                const list = document.getElementById('recordings-list');
-                if (d.recordings.length === 0) {
-                    list['innerHTML'] = DOMPurify.sanitize(`<div class="p-6 text-center text-slate-500 text-sm">No mp4 recordings found</div>`);
-                    return;
-                }
-                list['innerHTML'] = '';
-                d.recordings.forEach(rec => {
-                    const block = document.createElement('div');
-                    block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
-                    block.onclick = () => {
-                        document.getElementById('incident-empty').classList.add('hidden');
-                        document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
-                        document.getElementById('incident-video').play();
-                        document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
-                        // highlight active
-                        document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
-                        block.classList.add('bg-primary/10', 'border-primary/50');
-                    };
-                    block['innerHTML'] = DOMPurify.sanitize(`
-                        <div class="h-10 w-10 shrink-0 bg-slate-800 rounded flex items-center justify-center text-primary border border-slate-700">
-                            <span class="material-symbols-outlined">movie</span>
-                        </div>
-                        <div class="min-w-0">
-                            <p class="text-xs font-bold text-slate-200 truncate" title="${rec.filename}">${rec.filename}</p>
-                            <p class="text-[10px] text-slate-500 font-mono mt-1">${rec.created} • ${(rec.size_mb).toFixed(1)}MB</p>
-                        </div>
-                    `);
-                    list.appendChild(block);
-                });
-            } catch (e) { }
-        }
-
-        // --- FOCUS ALERT REVIEW LOGIC ---
-        function focusAlert(id) {
-            const alertData = activeAlerts.get(id);
-            if (!alertData) return;
-
-            // We want to show it in the main live feed area.
-            const liveVideo = document.getElementById('video-stream');
-            const alertVideo = document.getElementById('main-alert-video');
-            const emptyState = document.getElementById('video-empty');
-            const returnBtn = document.getElementById('return-live-btn');
-            const hudSource = document.getElementById('hud-source');
-
-            // Hide live feed & empty state
-            liveVideo.classList.add('hidden');
-            emptyState.classList.add('hidden');
-
-            // Show alert video
-            alertVideo.classList.remove('hidden');
-            if (alertData.video_url) {
-                alertVideo.src = alertData.video_url;
-            } else if (alertData.frame_b64) {
-                alert("Incident video is still rendering. Try again in just a few seconds.");
-                liveVideo.classList.remove('hidden');
-                alertVideo.classList.add('hidden');
-                return;
-            }
-
-            returnBtn.classList.remove('hidden');
-            hudSource.textContent = "REVIEWING ALERT: " + alertData.camera_id;
-            hudSource.parentElement.classList.remove('border-emerald-500', 'text-emerald-500');
-            hudSource.parentElement.classList.add('border-primary', 'text-primary');
-            hudSource.previousElementSibling?.classList.remove('bg-emerald-500');
-            hudSource.previousElementSibling?.classList.add('bg-primary');
-        }
-
-        function resumeLiveFeed() {
-            const alertVideo = document.getElementById('main-alert-video');
-            alertVideo.pause();
-            alertVideo.src = '';
-            alertVideo.classList.add('hidden');
-
-            document.getElementById('return-live-btn').classList.add('hidden');
-
-            // Restore live feed if active
-            fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
-                const hudSource = document.getElementById('hud-source');
-                hudSource.parentElement.classList.remove('border-primary', 'text-primary');
-                hudSource.parentElement.classList.add('border-emerald-500', 'text-emerald-500');
-
-                if (d.running) {
-                    document.getElementById('video-stream').classList.remove('hidden');
-                    hudSource.textContent = "LIVE // " + (d.source || 'ACTIVE_STREAM');
-                } else {
-                    document.getElementById('video-empty').classList.remove('hidden');
-                    document.getElementById('hud-elements').classList.add('hidden');
-                }
-            }).catch(() => { });
-        }
-
-        // --- ZONE DRAWING LOGIC ---
-        let isDrawingZone = false;
-        let zonePoints = [];
-
-        function toggleZoneDrawMode() {
-            const btn = document.getElementById('btn-draw-zone');
-            const canvas = document.getElementById('zone-canvas');
-            const videoEmpty = document.getElementById('video-empty');
-
-            // Cannot draw if no video is active
-            if (!videoEmpty.classList.contains('hidden') && !isDrawingZone) {
-                alert("Please start a video feed first before drawing a zone.");
-                return;
-            }
-
-            isDrawingZone = !isDrawingZone;
-
-            if (isDrawingZone) {
-                // Enter Drawing Mode
-                btn.classList.replace('bg-fuchsia-900/40', 'bg-fuchsia-600');
-                btn.classList.replace('text-fuchsia-300', 'text-white');
-                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">check</span>Save Zone');
-
-                canvas.classList.remove('hidden', 'pointer-events-none');
-
-                // Match canvas internal resolution to the display size of the bounding box
-                const rect = canvas.getBoundingClientRect();
-                canvas.width = rect.width;
-                canvas.height = rect.height;
-
-                zonePoints = []; // reset
-                drawZonePolygon();
-
-            } else {
-                // Save and Exit Mode
-                btn.classList.replace('bg-fuchsia-600', 'bg-fuchsia-900/40');
-                btn.classList.replace('text-white', 'text-fuchsia-300');
-                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone');
-
-                canvas.classList.add('pointer-events-none');
-
-                // Send points to backend if there's an actual polygon (>2 points)
-                if (zonePoints.length > 2) {
-                    // Send normalized coordinates (0.0 to 1.0) so they scale independent of video resolution
-                    const normalizedPoints = zonePoints.map(p => ({
-                        x: p.x / canvas.width,
-                        y: p.y / canvas.height
-                    }));
-
-                    fetch(window.API_URL + '/api/zones', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ zone: normalizedPoints })
-                    }).then(r => r.json()).then(data => {
-                        console.log("Zone saved successfully", data);
-                        // Briefly show a success indicator on the HUD
-                        const hudSource = document.getElementById('hud-source');
-                        const origText = hudSource.textContent;
-                        hudSource.textContent = "ZONE SAVED ✅";
-                        setTimeout(() => { hudSource.textContent = origText; }, 2000);
-                        canvas.classList.add('hidden'); // Clear the overlay after saving
-                    }).catch(e => {
-                        alert("Failed to save zone configuration.");
-                        console.error(e);
-                    });
-                } else {
-                    // Cleared/Cancelled
-                    fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
-                    canvas.classList.add('hidden');
-                }
-            }
-        }
-
-        // Handle canvas clicks
-        document.getElementById('zone-canvas').addEventListener('click', (e) => {
-            if (!isDrawingZone) return;
-            const canvas = document.getElementById('zone-canvas');
-            const rect = canvas.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
-
-            zonePoints.push({ x, y });
-            drawZonePolygon();
+    async function clearFocusedZone() {
+      if (!focusedCameraId) return;
+      try {
+        const res = await fetch(apiUrl(`/api/cameras/${encodeURIComponent(focusedCameraId)}/zone`), {
+          method: 'DELETE'
         });
-
-        function drawZonePolygon() {
-            const canvas = document.getElementById('zone-canvas');
-            const ctx = canvas.getContext('2d');
-
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-            if (zonePoints.length === 0) return;
-
-            // Draw points & lines
-            ctx.beginPath();
-            ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
-            for (let i = 1; i < zonePoints.length; i++) {
-                ctx.lineTo(zonePoints[i].x, zonePoints[i].y);
-            }
-
-            // Close the polygon physically while drawing so it's clear
-            if (zonePoints.length > 2) {
-                ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
-                ctx.fillStyle = 'rgba(217, 70, 239, 0.2)'; // Fuchsia tint
-                ctx.fill();
-            }
-
-            ctx.strokeStyle = '#d946ef'; // Fuchsia line
-            ctx.lineWidth = 2;
-            ctx.setLineDash([5, 5]);
-            ctx.stroke();
-
-            // Draw anchor dots
-            ctx.setLineDash([]);
-            zonePoints.forEach(p => {
-                ctx.beginPath();
-                ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-                ctx.fillStyle = '#f0abfc';
-                ctx.fill();
-                ctx.stroke();
-            });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.camera) {
+            camerasMap.set(data.camera.camera_id, data.camera);
+            updateTileChrome(data.camera);
+          }
         }
+      } catch (err) {
+        console.error(err);
+      }
+    }
 
-        // --- SOURCE SWITCHING ---
-        function triggerUpload() { document.getElementById('upload-input').click(); }
-        function handleFileSelect(e) { if (e.target.files[0]) uploadFile(e.target.files[0]); e.target.value = ''; }
+    async function toggleFocusedCameraRun() {
+      if (!focusedCameraId) return;
+      const cam = camerasMap.get(focusedCameraId);
+      if (!cam) return;
+      await toggleCameraRun(focusedCameraId, !cam.running);
+    }
 
-        async function uploadFile(file) {
-            const fd = new FormData(); fd.append('file', file);
-            try {
-                document.getElementById('hud-source').textContent = "UPLOADING...";
-                document.getElementById('hud-elements').classList.remove('hidden');
-                document.getElementById('video-empty').classList.add('hidden');
-                const r = await fetch(window.API_URL + '/api/upload', { method: 'POST', body: fd });
-                if (!r.ok) {
-                    const errText = await r.text();
-                    alert('Upload failed: ' + errText);
-                    throw new Error(errText);
-                }
-                startStream('FILE: ' + file.name.substring(0, 10));
-            } catch (e) {
-                console.error(e);
-                document.getElementById('hud-source').textContent = "UPLOAD FAILED";
-            }
+    document.getElementById('zone-canvas').addEventListener('click', (e) => {
+      if (!isDrawingZone) return;
+      const canvas = document.getElementById('zone-canvas');
+      const rect = canvas.getBoundingClientRect();
+      zonePoints.push({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+      drawZonePolygon();
+    });
+
+    function drawZonePolygon() {
+      const canvas = document.getElementById('zone-canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (zonePoints.length === 0) return;
+
+      ctx.beginPath();
+      ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
+      for (let i = 1; i < zonePoints.length; i++) {
+        ctx.lineTo(zonePoints[i].x, zonePoints[i].y);
+      }
+      if (zonePoints.length >= 3) {
+        ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
+        ctx.fillStyle = 'rgba(217, 70, 239, 0.2)';
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#d946ef';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      zonePoints.forEach(p => {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#f0abfc';
+        ctx.fill();
+        ctx.stroke();
+      });
+    }
+
+    // ── Manage RTSP Cameras Drawer ────────────────────────────────────────────
+    function renderDrawerCameraList(cameras) {
+      document.getElementById('drawer-stream-count').textContent = `Saved Streams (${cameras.length})`;
+      document.getElementById('drawer-capacity-badge').textContent = `Max ${maxActiveCameras} active`;
+      const container = document.getElementById('drawer-camera-list');
+      if (cameras.length === 0) {
+        container.innerHTML = DOMPurify.sanitize(
+          '<div class="p-4 rounded bg-surface-container-low border border-outline-variant/60 text-center text-xs text-on-surface-variant">No cameras added yet. Add an RTSP stream below.</div>'
+        );
+        return;
+      }
+
+      container.innerHTML = DOMPurify.sanitize(cameras.map(cam => {
+        const dotClass = cam.status === 'online'
+          ? 'bg-secondary'
+          : (cam.status === 'reconnecting' || cam.status === 'connecting' ? 'bg-amber-400 animate-pulse' : 'bg-outline');
+        const cid = escapeHtml(cam.camera_id);
+        return `
+          <div class="p-2.5 rounded-lg bg-surface-container-low border border-outline-variant flex items-center justify-between gap-2">
+            <div class="min-w-0 flex-1 cursor-pointer" onclick="enterFocusMode('${cid}')">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full ${dotClass} shrink-0"></span>
+                <span class="font-mono text-xs text-on-surface truncate">${cid} · ${escapeHtml(cam.name)}</span>
+              </div>
+              <p class="font-mono text-[11px] text-on-surface-variant truncate mt-0.5 pl-4">${escapeHtml(cam.masked_url || cam.source_type)}</p>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="toggleCameraRun('${cid}', ${!cam.running})" title="${cam.running ? 'Stop Stream' : 'Start Stream'}"
+                class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors">
+                <span class="material-symbols-outlined text-[16px]">${cam.running ? 'stop_circle' : 'play_arrow'}</span>
+              </button>
+              <button type="button" onclick="testSavedCamera('${cid}')" title="Test Connection"
+                class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-primary transition-colors">
+                <span class="material-symbols-outlined text-[16px]">network_check</span>
+              </button>
+              <button type="button" onclick="deleteCamera('${cid}')" title="Remove Camera"
+                class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:bg-tertiary-container/20 hover:text-error transition-colors">
+                <span class="material-symbols-outlined text-[16px]">delete</span>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join(''));
+    }
+
+    function showConnStatus(ok, message) {
+      const box = document.getElementById('conn-status');
+      const dot = document.getElementById('conn-status-dot');
+      const txt = document.getElementById('conn-status-text');
+      box.classList.remove('hidden');
+      if (ok) {
+        box.className = 'font-mono text-[11px] text-secondary flex items-center gap-1.5';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-secondary shrink-0';
+      } else {
+        box.className = 'font-mono text-[11px] text-error flex items-center gap-1.5';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-tertiary-container shrink-0';
+      }
+      txt.textContent = message;
+    }
+
+    async function testNewCameraConnection() {
+      const url = document.getElementById('rtsp-url').value.trim();
+      if (!url) {
+        showConnStatus(false, 'Enter an RTSP URL first');
+        return;
+      }
+      showConnStatus(true, 'Testing RTSP handshake…');
+      try {
+        const res = await fetch(apiUrl('/api/cameras/test'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          const dims = (data.width && data.height) ? ` · ${data.width}x${data.height}` : '';
+          showConnStatus(true, `Handshake verified · ${data.latency_ms}ms latency${dims}`);
+        } else {
+          showConnStatus(false, data.error || data.detail || 'Connection failed');
         }
-        async function switchToDemo() {
-            await fetch(window.API_URL + '/api/source/demo', { method: 'POST' });
-            startStream('DEMO_FEED');
+      } catch (err) {
+        showConnStatus(false, 'Test request failed');
+      }
+    }
+
+    async function testSavedCamera(cameraId) {
+      showConnStatus(true, `Testing ${cameraId}…`);
+      try {
+        const res = await fetch(apiUrl(`/api/cameras/${encodeURIComponent(cameraId)}/test`), { method: 'POST' });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          showConnStatus(true, `${cameraId} verified · ${data.latency_ms}ms latency`);
+        } else {
+          showConnStatus(false, `${cameraId}: ${data.error || data.detail || 'Unreachable'}`);
         }
-        let _webcamWs = null;
-        let _webcamStream = null;
+      } catch {
+        showConnStatus(false, `${cameraId}: test failed`);
+      }
+    }
 
-        async function switchToWebcam() {
-            // Stop any existing webcam session
-            if (_webcamWs) { _webcamWs.close(); _webcamWs = null; }
-            if (_webcamStream) { _webcamStream.getTracks().forEach(t => t.stop()); _webcamStream = null; }
+    async function handleSaveCamera(event) {
+      event.preventDefault();
+      const name = document.getElementById('cam-name').value.trim();
+      const url = document.getElementById('rtsp-url').value.trim();
+      if (!name || !url) return;
 
-            // Request browser camera access
-            let stream;
-            try {
-                stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: false });
-            } catch (err) {
-                alert('Camera access denied: ' + err.message);
-                return;
-            }
-            _webcamStream = stream;
-
-            // Show annotated output canvas instead of server MJPEG
-            const imgEl = document.getElementById('video-stream');
-            imgEl.classList.add('hidden');
-
-            // Create/reuse a canvas to show annotated frames returned from server
-            let canvas = document.getElementById('webcam-canvas');
-            if (!canvas) {
-                canvas = document.createElement('canvas');
-                canvas.id = 'webcam-canvas';
-                canvas.className = imgEl.className.replace('hidden', '') + ' w-full h-full object-contain';
-                imgEl.parentNode.insertBefore(canvas, imgEl);
-            }
-            canvas.classList.remove('hidden');
-            canvas.width = 320; canvas.height = 240;
-            const ctx = canvas.getContext('2d');
-
-            document.getElementById('video-empty').classList.add('hidden');
-            document.getElementById('hud-elements').classList.remove('hidden');
-            document.getElementById('hud-source').textContent = 'LIVE // BROWSER_CAM';
-
-            // Hidden video element to capture camera frames from
-            let hiddenVideo = document.getElementById('_webcam-hidden');
-            if (!hiddenVideo) {
-                hiddenVideo = document.createElement('video');
-                hiddenVideo.id = '_webcam-hidden';
-                hiddenVideo.style.display = 'none';
-                hiddenVideo.playsInline = true;
-                hiddenVideo.muted = true;
-                document.body.appendChild(hiddenVideo);
-            }
-            hiddenVideo.srcObject = stream;
-            await hiddenVideo.play();
-
-            // Connect WebSocket for frame streaming
-            let wsUrl;
-            if (window.API_URL) {
-                const wsProto = window.API_URL.startsWith('https') ? 'wss://' : 'ws://';
-                const wsHost = window.API_URL.replace(/^https?:\/\//, '');
-                wsUrl = wsProto + wsHost + '/ws/stream';
-            } else {
-                const wsProto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
-                wsUrl = wsProto + window.location.host + '/ws/stream';
-            }
-            const ws = new WebSocket(wsUrl);
-            _webcamWs = ws;
-            ws.binaryType = 'arraybuffer';
-
-            // Off-screen canvas to compress camera frames before sending
-            const offscreen = document.createElement('canvas');
-            offscreen.width = 320; offscreen.height = 240;
-            const offCtx = offscreen.getContext('2d');
-
-            function sendNextFrame() {
-                if (ws.readyState !== WebSocket.OPEN) return;
-                offCtx.drawImage(hiddenVideo, 0, 0, 320, 240);
-                offscreen.toBlob(blob => {
-                    if (blob && ws.readyState === WebSocket.OPEN) {
-                        blob.arrayBuffer().then(buf => {
-                            ws.send(buf);
-                        });
-                    }
-                }, 'image/jpeg', 0.6);
-            }
-
-            ws.onopen = () => {
-                sendNextFrame();
-            };
-
-            // Draw annotated frames returned from server onto canvas
-            ws.onmessage = (evt) => {
-                const blob = new Blob([evt.data], { type: 'image/jpeg' });
-                const url = URL.createObjectURL(blob);
-                const img = new Image();
-                img.onload = () => {
-                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                    URL.revokeObjectURL(url);
-                    // Send next frame only after current one is rendered (ping-pong perfectly prevents lag)
-                    requestAnimationFrame(sendNextFrame);
-                };
-                img.src = url;
-            };
-
-            ws.onclose = () => {
-                if (_webcamStream) { _webcamStream.getTracks().forEach(t => t.stop()); _webcamStream = null; }
-                canvas.classList.add('hidden');
-                imgEl.classList.remove('hidden');
-            };
+      const btn = document.getElementById('btn-save-start');
+      btn.disabled = true;
+      try {
+        const res = await fetch(apiUrl('/api/cameras'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, source_type: 'rtsp', url, enabled: true, auto_start: true })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showConnStatus(false, data.detail || 'Failed to add camera');
+          return;
         }
+        document.getElementById('cam-name').value = '';
+        document.getElementById('rtsp-url').value = '';
+        showConnStatus(true, `Added ${data.camera.camera_id} · ${data.camera.name}`);
+        await refreshStats();
+      } catch (err) {
+        showConnStatus(false, 'Failed to save camera');
+      } finally {
+        btn.disabled = false;
+      }
+    }
 
-        function startStream(nameLabel) {
-            document.getElementById('video-empty').classList.add('hidden');
-            document.getElementById('hud-elements').classList.remove('hidden');
-            const img = document.getElementById('video-stream');
-            img.src = window.API_URL + '/video_feed?t=' + Date.now();
-            img.classList.remove('hidden');
-            document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
+    async function toggleCameraRun(cameraId, shouldStart) {
+      const action = shouldStart ? 'start' : 'stop';
+      try {
+        const res = await fetch(apiUrl(`/api/cameras/${encodeURIComponent(cameraId)}/${action}`), { method: 'POST' });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          alert(d.detail || `Failed to ${action} ${cameraId}`);
         }
+        await refreshStats();
+      } catch (err) {
+        console.error(err);
+      }
+    }
 
-        function connectColab() {
-            const url = prompt("Enter Google Colab URL (e.g. https://xyz.loca.lt):", window.API_URL || "");
-            if (url !== null) {
-                // Strip trailing slash if present
-                window.API_URL = url.replace(/\/$/, "");
-                localStorage.setItem('API_URL', window.API_URL);
-                window.location.reload();
-            }
+    async function deleteCamera(cameraId) {
+      if (!confirm(`Remove camera ${cameraId}?`)) return;
+      try {
+        await fetch(apiUrl(`/api/cameras/${encodeURIComponent(cameraId)}`), { method: 'DELETE' });
+        await refreshStats();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    // ── Alerts Feed ───────────────────────────────────────────────────────────
+    function addLiveAlert(alertData, silent = false) {
+      activeAlerts.set(alertData.id, alertData);
+      renderAlertsFeed();
+      if (!silent) {
+        playPing();
+        if (!document.getElementById('view-live').classList.contains('active')) {
+          document.getElementById('nav-badge').classList.remove('hidden');
         }
+      }
+    }
 
-        // --- INIT ---
-        connectWS();
-        fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-            if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
-        }).catch(() => { });
+    function renderAlertsFeed() {
+      const count = activeAlerts.size;
+      document.getElementById('sidebar-alert-badge').textContent = `${count} ACTIVE`;
+      document.getElementById('stat-alerts').textContent = count;
 
-        fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
-            if (d.running) startStream(d.source || 'ACTIVE_STREAM');
-        }).catch(() => { });
+      const list = document.getElementById('alerts-list');
+      if (count === 0) {
+        list.innerHTML = DOMPurify.sanitize(`
+          <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-on-surface-variant">
+            <span class="material-symbols-outlined text-3xl mb-2 opacity-60 text-secondary">verified_user</span>
+            <p class="text-xs">All clear. Monitoring active.</p>
+          </div>
+        `);
+        return;
+      }
 
-    </script>
+      const sorted = Array.from(activeAlerts.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      list.innerHTML = DOMPurify.sanitize(sorted.map(a => {
+        const cam = camerasMap.get(a.camera_id);
+        const camLabel = cam ? `${cam.camera_id} · ${cam.name}` : a.camera_id;
+        const aid = escapeHtml(a.id);
+        const cid = escapeHtml(a.camera_id);
+        const hasClip = Boolean(a.video_url);
+        return `
+          <div id="alert-card-${aid}" class="p-3 flex gap-3 bg-tertiary-container/10">
+            <div class="w-1 rounded-full bg-tertiary-container shrink-0"></div>
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-error truncate" title="${escapeHtml(a.description)}">${escapeHtml(a.description || 'Concealment Detected')}</span>
+                <span class="font-mono text-[11px] text-on-surface-variant shrink-0">${escapeHtml(a.timestamp_str || a.time_ago || 'Now')}</span>
+              </div>
+              <p class="font-mono text-[11px] text-on-surface-variant mt-0.5 truncate cursor-pointer hover:text-primary" onclick="enterFocusMode('${cid}')">${escapeHtml(camLabel)}</p>
+              <div class="mt-2 flex gap-2">
+                <button type="button" onclick="archiveAlert('${aid}')"
+                  class="px-2 py-1 rounded bg-tertiary-container text-on-tertiary-container text-[11px] font-medium hover:opacity-90">Acknowledge</button>
+                <button type="button" onclick="reviewAlertClip('${aid}')"
+                  class="px-2 py-1 rounded bg-surface-container-high border border-outline-variant text-on-surface text-[11px] font-medium hover:bg-surface-bright">${hasClip ? 'Review Clip' : 'View Details'}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join(''));
+    }
+
+    async function archiveAlert(id) {
+      activeAlerts.delete(id);
+      renderAlertsFeed();
+      try {
+        await fetch(apiUrl(`/api/alerts/${encodeURIComponent(id)}/archive`), { method: 'POST' });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function reviewAlertClip(id) {
+      const data = activeAlerts.get(id);
+      if (!data) return;
+      navSwitch('view-incident');
+      if (data.video_url) {
+        document.getElementById('incident-empty').classList.add('hidden');
+        const vid = document.getElementById('incident-video');
+        vid.src = data.video_url.startsWith('http') ? data.video_url : apiUrl(data.video_url);
+        vid.play().catch(() => { });
+        document.getElementById('player-title').textContent = `${data.camera_id} · ${data.description || 'Alert Clip'}`;
+      }
+    }
+
+    async function clearAlerts() {
+      if (activeAlerts.size === 0) return;
+      if (!confirm('Archive all active alerts?')) return;
+      try {
+        await fetch(apiUrl('/api/alerts/clear'), { method: 'POST' });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    // ── Non-RTSP Managed Slots (Demo, Upload, Browser Webcam) ─────────────────
+    function triggerUpload() { document.getElementById('upload-input').click(); }
+    function handleFileSelect(e) { if (e.target.files[0]) uploadFile(e.target.files[0]); e.target.value = ''; }
+
+    async function uploadFile(file) {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await fetch(apiUrl('/api/upload'), { method: 'POST', body: fd });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          alert('Upload failed: ' + (d.detail || res.statusText));
+          return;
+        }
+        await refreshStats();
+      } catch (e) {
+        alert('Upload failed');
+      }
+    }
+
+    async function switchToDemo() {
+      try {
+        const res = await fetch(apiUrl('/api/source/demo'), { method: 'POST' });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          alert(d.detail || 'Could not start demo');
+          return;
+        }
+        await refreshStats();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function switchToWebcam() {
+      // Toggle off if already streaming
+      if (_webcamWs) {
+        _webcamWs.close();
+        _webcamWs = null;
+        if (_webcamStream) {
+          _webcamStream.getTracks().forEach(t => t.stop());
+          _webcamStream = null;
+        }
+        return;
+      }
+
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { width: 480, height: 360 }, audio: false });
+      } catch (err) {
+        alert('Camera access denied: ' + err.message);
+        return;
+      }
+      _webcamStream = stream;
+
+      let hiddenVideo = document.getElementById('_webcam-hidden');
+      if (!hiddenVideo) {
+        hiddenVideo = document.createElement('video');
+        hiddenVideo.id = '_webcam-hidden';
+        hiddenVideo.style.display = 'none';
+        hiddenVideo.playsInline = true;
+        hiddenVideo.muted = true;
+        document.body.appendChild(hiddenVideo);
+      }
+      hiddenVideo.srcObject = stream;
+      await hiddenVideo.play();
+
+      const camWs = new WebSocket(`${wsBaseUrl()}/ws/stream?camera_id=BROWSER-CAM`);
+      _webcamWs = camWs;
+      camWs.binaryType = 'arraybuffer';
+
+      const offscreen = document.createElement('canvas');
+      offscreen.width = 480;
+      offscreen.height = 360;
+      const offCtx = offscreen.getContext('2d');
+
+      function sendNextFrame() {
+        if (camWs.readyState !== WebSocket.OPEN) return;
+        offCtx.drawImage(hiddenVideo, 0, 0, offscreen.width, offscreen.height);
+        offscreen.toBlob(blob => {
+          if (blob && camWs.readyState === WebSocket.OPEN) {
+            blob.arrayBuffer().then(buf => camWs.send(buf));
+          }
+        }, 'image/jpeg', 0.65);
+      }
+
+      camWs.onopen = () => {
+        refreshStats();
+        sendNextFrame();
+      };
+      camWs.onmessage = (evt) => {
+        const blob = new Blob([evt.data], { type: 'image/jpeg' });
+        drawCameraFrame('BROWSER-CAM', blob);
+        requestAnimationFrame(sendNextFrame);
+      };
+      camWs.onclose = () => {
+        if (_webcamStream) {
+          _webcamStream.getTracks().forEach(t => t.stop());
+          _webcamStream = null;
+        }
+        _webcamWs = null;
+        refreshStats();
+      };
+    }
+
+    // ── Incident Review & History Views ───────────────────────────────────────
+    async function fetchRecordings() {
+      try {
+        const r = await fetch(apiUrl('/api/recordings'));
+        const d = await r.json();
+        const list = document.getElementById('recordings-list');
+        if (!d.recordings || d.recordings.length === 0) {
+          list.innerHTML = DOMPurify.sanitize('<div class="p-6 text-center text-on-surface-variant text-xs">No MP4 recordings found</div>');
+          return;
+        }
+        list.innerHTML = '';
+        d.recordings.forEach(rec => {
+          const item = document.createElement('div');
+          item.className = 'p-2.5 rounded border border-outline-variant/60 hover:border-primary/60 hover:bg-surface-container-high flex gap-3 items-center cursor-pointer transition-colors';
+          item.onclick = () => {
+            document.getElementById('incident-empty').classList.add('hidden');
+            const vid = document.getElementById('incident-video');
+            vid.src = apiUrl('/recordings/' + encodeURIComponent(rec.filename));
+            vid.play().catch(() => { });
+            document.getElementById('player-title').textContent = rec.filename;
+          };
+          item.innerHTML = DOMPurify.sanitize(`
+            <div class="w-9 h-9 shrink-0 bg-surface-container rounded flex items-center justify-center text-primary border border-outline-variant">
+              <span class="material-symbols-outlined text-[18px]">movie</span>
+            </div>
+            <div class="min-w-0">
+              <p class="text-xs font-medium text-on-surface truncate">${escapeHtml(rec.filename)}</p>
+              <p class="text-[11px] text-on-surface-variant font-mono mt-0.5">${escapeHtml(rec.created)} · ${Number(rec.size_mb).toFixed(1)} MB</p>
+            </div>
+          `);
+          list.appendChild(item);
+        });
+      } catch { }
+    }
+
+    function downloadIncidentClip() {
+      const src = document.getElementById('incident-video').src;
+      if (!src) return;
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = 'incident.mp4';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+
+    function filterHistory(query) {
+      const q = query.toLowerCase();
+      document.querySelectorAll('#history-table-body tr').forEach(row => {
+        if (row.children.length > 1) {
+          row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
+        }
+      });
+    }
+
+    async function loadHistory() {
+      const tbody = document.getElementById('history-table-body');
+      tbody.innerHTML = DOMPurify.sanitize('<tr><td colspan="5" class="px-4 py-8 text-center text-on-surface-variant">Loading history…</td></tr>');
+      try {
+        const r = await fetch(apiUrl('/api/alerts/history'));
+        if (!r.ok) throw new Error('History fetch failed');
+        const d = await r.json();
+        if (!d.alerts || d.alerts.length === 0) {
+          tbody.innerHTML = DOMPurify.sanitize('<tr><td colspan="5" class="px-4 py-8 text-center text-on-surface-variant">No alerts recorded yet.</td></tr>');
+          return;
+        }
+        tbody.innerHTML = '';
+        d.alerts.forEach(a => {
+          const row = document.createElement('tr');
+          row.className = 'hover:bg-surface-container/60 transition-colors';
+          let thumb = '<div class="w-full h-full bg-surface-container flex items-center justify-center"><span class="material-symbols-outlined text-outline text-[18px]">movie</span></div>';
+          if (a.frame_b64) {
+            thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover" />`;
+          }
+          const badge = a.archived
+            ? '<span class="px-2 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-mono text-[10px]">ARCHIVED</span>'
+            : '<span class="px-2 py-0.5 rounded bg-tertiary-container/20 border border-tertiary-container text-error font-mono text-[10px]">ACTIVE</span>';
+          row.innerHTML = DOMPurify.sanitize(`
+            <td class="px-4 py-3">
+              <div class="w-20 aspect-video rounded overflow-hidden bg-surface-container-lowest border border-outline-variant">${thumb}</div>
+            </td>
+            <td class="px-4 py-3">
+              <div class="font-medium text-on-surface">${escapeHtml(a.description || 'Alert')}</div>
+              <div class="font-mono text-[11px] text-on-surface-variant mt-0.5">${escapeHtml(a.timestamp_str || '')} · P-${escapeHtml(a.person_id)}</div>
+            </td>
+            <td class="px-4 py-3">
+              <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface">${escapeHtml(a.camera_id)}</span>
+            </td>
+            <td class="px-4 py-3">${badge}</td>
+            <td class="px-4 py-3 text-right">
+              ${a.video_url
+                ? `<button type="button" onclick="openHistoryClip('${escapeHtml(a.video_url)}', '${escapeHtml(a.camera_id)}')" class="text-primary hover:underline font-medium">Review Clip</button>`
+                : '<span class="text-on-surface-variant">—</span>'}
+            </td>
+          `);
+          tbody.appendChild(row);
+        });
+      } catch {
+        tbody.innerHTML = DOMPurify.sanitize('<tr><td colspan="5" class="px-4 py-8 text-center text-error">Failed to load history.</td></tr>');
+      }
+    }
+
+    function openHistoryClip(url, cameraId) {
+      navSwitch('view-incident');
+      document.getElementById('incident-empty').classList.add('hidden');
+      const vid = document.getElementById('incident-video');
+      vid.src = url.startsWith('http') ? url : apiUrl(url);
+      vid.play().catch(() => { });
+      document.getElementById('player-title').textContent = `${cameraId} · Archived Clip`;
+    }
+
+    // ── Polling & Init ────────────────────────────────────────────────────────
+    async function refreshStats() {
+      try {
+        const r = await fetch(apiUrl('/api/stats'));
+        if (r.ok) applyStats(await r.json());
+      } catch { }
+    }
+
+    async function loadInitialAlerts() {
+      try {
+        const r = await fetch(apiUrl('/api/alerts'));
+        if (!r.ok) return;
+        const d = await r.json();
+        if (Array.isArray(d.alerts)) {
+          d.alerts.forEach(a => activeAlerts.set(a.id, a));
+          renderAlertsFeed();
+        }
+      } catch { }
+    }
+
+    connectWS();
+    connectFramesWS();
+    refreshStats();
+    loadInitialAlerts();
+    setInterval(refreshStats, 2500);
+  </script>
 </body>
 
 </html>

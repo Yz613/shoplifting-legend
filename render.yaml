@@ -12,6 +12,12 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
+      - key: ALLOWED_EMAILS
+        sync: false
+      - key: ALLOWED_DOMAINS
+        sync: false
+      - key: SESSION_HTTPS_ONLY
+        value: "true"
       # Supabase
       - key: SUPABASE_URL
         sync: false

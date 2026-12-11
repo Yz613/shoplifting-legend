@@ -3,6 +3,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import html
 import os
 import threading
 import time
@@ -16,15 +17,24 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, R
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.requests import HTTPConnection
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .auth import AuthConfig, load_auth_config
+    from .detector import Detector
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from auth import AuthConfig, load_auth_config
+    from detector import Detector
+    from runtime_config import load_runtime_config
 
 load_dotenv()
+auth_config: AuthConfig = load_auth_config()
 
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ShopliftGuard API")
@@ -34,10 +44,10 @@ app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # Explicitly configure session. Use lax for OAuth top-level redirects.
 app.add_middleware(
-    SessionMiddleware, 
-    secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"),
+    SessionMiddleware,
+    secret_key=auth_config.secret_key,
     same_site="lax",
-    https_only=False # Render terminates HTTPS, but ProxyHeaders fixes the scheme
+    https_only=auth_config.session_https_only,
 )
 
 oauth = OAuth()
@@ -68,14 +78,25 @@ RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
-def get_user(request: Request):
-    user = request.session.get('user')
-    return user
+def get_session_user(connection: HTTPConnection) -> Optional[dict]:
+    return auth_config.validate_session_user(connection.session.get("user"))
+
+
+def get_user(request: Request) -> Optional[dict]:
+    return get_session_user(request)
+
 
 def require_auth(request: Request):
+    raw_user = request.session.get("user")
+    if not raw_user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     user = get_user(request)
     if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+        request.session.pop("user", None)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is not authorized",
+        )
     return user
 
 # ── Auth Endpoints ────────────────────────────────────────────────────────────
@@ -90,14 +111,25 @@ async def login(request: Request):
 async def auth(request: Request):
     try:
         token = await oauth.google.authorize_access_token(request)
-        user = token.get('userinfo')
-        if user:
-            request.session['user'] = dict(user)
-        return RedirectResponse(url='/')
     except Exception as e:
         print("Auth error:", e)
         # Instead of silently failing, show the error to the user
-        return HTMLResponse(f"<h3>Authentication Failed</h3><p>{str(e)}</p><br><a href='/login'>Try Again</a>")
+        return HTMLResponse(
+            f"<h3>Authentication Failed</h3><p>{html.escape(str(e))}</p><br><a href='/login'>Try Again</a>",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    userinfo = token.get("userinfo") if isinstance(token, dict) else None
+    authorized_user = auth_config.authorize_oidc_userinfo(userinfo)
+    if not authorized_user:
+        request.session.pop("user", None)
+        return HTMLResponse(
+            "<h3>Access Denied</h3><p>Your account is not authorized to access this application.</p>",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+    request.session["user"] = authorized_user
+    return RedirectResponse(url="/")
 
 @app.get("/logout")
 async def logout(request: Request):
@@ -223,9 +255,16 @@ async def health_check():
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
+    raw_user = request.session.get("user")
+    if not raw_user:
+        return RedirectResponse(url='/login')
     user = get_user(request)
     if not user:
-        return RedirectResponse(url='/login')
+        request.session.pop("user", None)
+        return HTMLResponse(
+            "<h3>Access Denied</h3><p>Your account is not authorized to access this application.</p>",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
     
     p = FRONTEND_DIR / "index.html"
     if p.exists():
@@ -245,10 +284,7 @@ def _mjpeg_gen():
         time.sleep(1 / 25)
 
 @app.get("/video_feed")
-async def video_feed(request: Request):
-    user = get_user(request)
-    if not user:
-        return RedirectResponse(url='/login')
+async def video_feed(user: dict = Depends(require_auth)):
     return StreamingResponse(
         _mjpeg_gen(),
         media_type="multipart/x-mixed-replace; boundary=frame",
@@ -409,7 +445,7 @@ async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
 async def ws_endpoint(ws: WebSocket):
     # Depending on the client, WebSocket headers might not pass cookies easily,
     # but browser JS does pass cookies! So we can check session here too.
-    user = ws.session.get('user')
+    user = get_session_user(ws)
     if not user:
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return
@@ -449,7 +485,7 @@ async def ws_stream(ws: WebSocket):
     Server processes each frame through the detector and sends back
     an annotated JPEG as a binary message.
     """
-    user = ws.session.get("user")
+    user = get_session_user(ws)
     if not user:
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return

@@ -138,6 +138,9 @@ class Detector:
         if self.scoring_mode not in {"kinematic", "heuristic"}:
             print(f"[Detector] Unknown DETECTOR_SCORING_MODE={self.scoring_mode!r} — falling back to 'kinematic'.")
             self.scoring_mode = "kinematic"
+        self.requested_scoring_mode = self.scoring_mode
+        self.fallback_active = False
+        self.fallback_reason: Optional[str] = None
         try:
             self.kinematic_threshold = max(0.0, min(1.0, float(kinematic_threshold)))
         except (TypeError, ValueError):
@@ -159,7 +162,10 @@ class Detector:
             "pose_imgsz": self.pose_imgsz,
             "confidence": self.confidence,
             "benchmark_mode": self.benchmark_mode,
+            "requested_scoring_mode": self.requested_scoring_mode,
             "scoring_mode": self.scoring_mode,
+            "fallback_active": self.fallback_active,
+            "fallback_reason": self.fallback_reason,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
             "reach_empty_frames": self.reach_empty_frames,
@@ -201,6 +207,7 @@ class Detector:
         self._kinematic_last_probability: Optional[float] = None
         self._kinematic_last_scores: Optional[dict] = None
         self._kinematic_scoring: bool = False
+        self._kinematic_thread: Optional[threading.Thread] = None
         self._kinematic_lock = threading.Lock()
         self._kinematic_classifier = None
         self._last_active_person_id: Optional[int] = None
@@ -262,17 +269,37 @@ class Detector:
         if self.scoring_mode == "kinematic" and not self.use_demo_mode:
             self._load_kinematic_classifier()
 
+    def _sync_runtime_config(self):
+        self.runtime_config.update({
+            "requested_scoring_mode": self.requested_scoring_mode,
+            "scoring_mode": self.scoring_mode,
+            "fallback_active": self.fallback_active,
+            "fallback_reason": self.fallback_reason,
+        })
+
     def _load_kinematic_classifier(self):
         repo_root = Path(__file__).resolve().parent.parent
-        nn_path = repo_root / "models" / "kinematic_sequence_nn.pt"
-        tree_path = repo_root / "models" / "kinematic_multiwindow_trees.joblib"
-        if not nn_path.exists() or not tree_path.exists():
+        nn_path = Path(
+            os.environ.get("KINEMATIC_NN_CKPT")
+            or str(repo_root / "models" / "kinematic_sequence_nn.pt")
+        )
+        tree_path = Path(
+            os.environ.get("KINEMATIC_TREE_CKPT")
+            or str(repo_root / "models" / "kinematic_multiwindow_trees.joblib")
+        )
+        missing = [p.name for p in (nn_path, tree_path) if not p.exists()]
+        if missing:
+            reason = f"Kinematic weights missing: {', '.join(missing)}"
             print(
                 "[Detector] Kinematic weights missing "
                 f"({nn_path.name} / {tree_path.name}) — "
                 "falling back to heuristic scoring."
             )
+            self._kinematic_classifier = None
             self.scoring_mode = "heuristic"
+            self.fallback_active = True
+            self.fallback_reason = reason
+            self._sync_runtime_config()
             return
         try:
             try:
@@ -285,15 +312,22 @@ class Detector:
                 pose_weights=self.pose_weights,
                 nn_weight=0.50,
             )
+            self.fallback_active = False
+            self.fallback_reason = None
+            self._sync_runtime_config()
             print(
                 "[Detector] Kinematic ensemble ready "
                 f"(threshold={self.kinematic_threshold:.2f}, "
                 f"score_every={self.kinematic_score_every_frames} frames)."
             )
         except Exception as e:
-            print(f"[Detector] WARNING: kinematic ensemble failed to load ({e}) — falling back to heuristic scoring.")
+            reason = f"Kinematic ensemble failed to load: {e}"
+            print(f"[Detector] WARNING: {reason} — falling back to heuristic scoring.")
             self._kinematic_classifier = None
             self.scoring_mode = "heuristic"
+            self.fallback_active = True
+            self.fallback_reason = reason
+            self._sync_runtime_config()
 
     @staticmethod
     def _normalize_weights_reference(reference: str) -> str:
@@ -412,10 +446,15 @@ class Detector:
         self._person_bag_binding.clear()
         self._frame_buffer.clear()
         self._pending_clips.clear()
+        with self._kinematic_lock:
+            active_thread = self._kinematic_thread
+        if active_thread is not None and active_thread.is_alive():
+            active_thread.join(timeout=None if self.benchmark_mode else 5.0)
         self._kinematic_frames.clear()
         self._kinematic_last_probability = None
         self._kinematic_last_scores = None
         self._kinematic_scoring = False
+        self._kinematic_thread = None
         self._last_active_person_id = None
         self._fps_times.clear()
         self._demo_alerts_sent.clear()
@@ -516,11 +555,13 @@ class Detector:
     # ── Kinematic live scoring ────────────────────────────────────────────────
 
     def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
-        """Start a background kinematic score when the window is full and due.
+        """Start a kinematic score when the window is full and due.
 
-        Scoring runs in a thread so the ~1s pose+ensemble pass never blocks
-        the per-frame YOLO loop. Only one score runs at a time; if a score is
-        already running, this frame's trigger is skipped.
+        In live serving (benchmark_mode=False), scoring runs in a background
+        thread so the ~1s pose+ensemble pass never blocks the per-frame YOLO
+        loop; if a score is already running, this frame's trigger is skipped.
+        In benchmark_mode=True, scoring runs synchronously so every due window
+        is evaluated deterministically with no thread race.
         """
         if self._kinematic_classifier is None:
             return
@@ -535,11 +576,17 @@ class Detector:
         frames = list(self._kinematic_frames)
         snap = annotated.copy()
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
-        threading.Thread(
+        if self.benchmark_mode:
+            self._run_kinematic_score(frames, snap, person_id)
+            return
+        thread = threading.Thread(
             target=self._run_kinematic_score,
             args=(frames, snap, person_id),
             daemon=True,
-        ).start()
+        )
+        with self._kinematic_lock:
+            self._kinematic_thread = thread
+        thread.start()
 
     def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
         try:
@@ -549,6 +596,8 @@ class Detector:
         finally:
             with self._kinematic_lock:
                 self._kinematic_scoring = False
+                if self._kinematic_thread is threading.current_thread():
+                    self._kinematic_thread = None
 
     def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
         """Score one 32-frame window; fire one alert if it clears threshold.
@@ -598,6 +647,10 @@ class Detector:
             return
         if len(self._kinematic_frames) < 32:
             return
+        with self._kinematic_lock:
+            active_thread = self._kinematic_thread
+        if self.benchmark_mode and active_thread is not None and active_thread.is_alive():
+            active_thread.join()
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
@@ -1193,6 +1246,24 @@ class Detector:
             self._person_colors[track_id] = (int(b), int(g), int(r))
         return self._person_colors[track_id]
 
+    def _hud_scoring_status(self) -> tuple[str, tuple[int, int, int], bool]:
+        """Return (status_text, bgr_color, is_degraded) for the HUD scoring line."""
+        scoring_mode = getattr(self, "scoring_mode", "heuristic")
+        fallback_active = bool(getattr(self, "fallback_active", False))
+        if fallback_active:
+            requested = getattr(self, "requested_scoring_mode", "kinematic")
+            reason = getattr(self, "fallback_reason", None)
+            base = f"DEGRADED FALLBACK: {scoring_mode} (requested {requested})"
+            if reason:
+                short_reason = reason if len(reason) <= 48 else f"{reason[:45]}..."
+                return f"{base} - {short_reason}", (0, 191, 255), True
+            return base, (0, 191, 255), True
+        if scoring_mode == "kinematic":
+            prob = getattr(self, "_kinematic_last_probability", None)
+            prob_txt = f"{prob:.2f}" if prob is not None else "--"
+            return f"Scoring: kinematic  Last p: {prob_txt}", (0, 218, 115), False
+        return f"Scoring: {scoring_mode}", (0, 218, 115), False
+
     def _draw_hud(self, frame: np.ndarray):
         H, W = frame.shape[:2]
         ov = frame.copy()
@@ -1207,12 +1278,18 @@ class Detector:
         )
         cv2.putText(frame, self.camera_id, (W-88, 24),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, (175, 175, 175), 1)
-        # Live scoring mode + last kinematic probability (if any).
-        if getattr(self, "scoring_mode", None) == "kinematic":
-            prob = getattr(self, "_kinematic_last_probability", None)
-            prob_txt = f"{prob:.2f}" if prob is not None else "--"
-            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}"
+        # Live scoring mode + last kinematic probability, or degraded fallback banner.
+        scoring_txt, scoring_color, is_degraded = self._hud_scoring_status()
+        if is_degraded:
+            banner = frame.copy()
+            cv2.rectangle(banner, (0, 36), (W, 66), (20, 30, 130), -1)
+            cv2.addWeighted(banner, 0.80, frame, 0.20, 0, frame)
+            cv2.line(frame, (0, 66), (W, 66), scoring_color, 1)
+            max_chars = max(24, int((W - 16) / 7.5))
+            if len(scoring_txt) > max_chars:
+                scoring_txt = f"{scoring_txt[:max_chars - 3]}..."
+            cv2.putText(frame, scoring_txt, (8, 56),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, scoring_color, 1)
         else:
-            scoring_txt = f"Scoring: {getattr(self, 'scoring_mode', 'heuristic')}"
-        cv2.putText(frame, scoring_txt, (8, 56),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)
+            cv2.putText(frame, scoring_txt, (8, 56),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, scoring_color, 1)

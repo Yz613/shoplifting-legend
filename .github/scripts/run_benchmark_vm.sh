@@ -13,6 +13,7 @@ GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 EVAL_MODEL="${EVAL_MODEL:-yolo11n}"
 EVAL_CONFIDENCE="${EVAL_CONFIDENCE:-0.35}"
+EVAL_MODE="${EVAL_MODE:-kinematic_live}"
 EVAL_POS_START="${EVAL_POS_START:-0}"
 EVAL_POS_END="${EVAL_POS_END:--1}"
 EVAL_NEG_START="${EVAL_NEG_START:-0}"
@@ -213,6 +214,7 @@ export ALERT_TARGET_PHONE=
 export PYTHONUNBUFFERED=1
 export EVAL_MODEL
 export EVAL_CONFIDENCE
+export EVAL_MODE
 export EVAL_POS_START
 export EVAL_POS_END
 export EVAL_NEG_START
@@ -224,6 +226,7 @@ python eval_dataset.py
 echo "==> Build benchmark summary"
 python - <<'PY'
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -241,6 +244,9 @@ def get_float(pattern: str) -> float:
 
 if metrics_path.exists():
     metrics = json.loads(metrics_path.read_text())
+    eval_mode = str(metrics.get("eval_mode") or os.environ.get("EVAL_MODE", "kinematic_live"))
+    fallback_active = bool(metrics.get("fallback_active", False))
+    fallback_reason = metrics.get("fallback_reason")
     tp = int(metrics.get("tp", 0))
     fn = int(metrics.get("fn", 0))
     fp = int(metrics.get("fp", 0))
@@ -251,6 +257,9 @@ if metrics_path.exists():
     accuracy = float(metrics.get("accuracy", 0.0))
     total = tp + fn + fp + tn
 else:
+    eval_mode = os.environ.get("EVAL_MODE", "kinematic_live")
+    fallback_active = False
+    fallback_reason = None
     tp = get_int(r"True Positives .*?:\s+(\d+)")
     fn = get_int(r"False Negatives .*?:\s+(\d+)")
     fp = get_int(r"False Positives .*?:\s+(\d+)")
@@ -263,6 +272,9 @@ else:
 
 summary = {
     "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    "eval_mode": eval_mode,
+    "fallback_active": fallback_active,
+    "fallback_reason": fallback_reason,
     "tp": tp,
     "fn": fn,
     "fp": fp,
@@ -280,6 +292,8 @@ md = "\n".join([
     "# 182-Video Benchmark Summary",
     "",
     f"- Timestamp (UTC): {summary['timestamp_utc']}",
+    f"- Eval mode: {summary['eval_mode']}",
+    f"- Fallback active: {summary['fallback_active']}",
     f"- Total videos: {summary['total_videos']}",
     f"- TP: {summary['tp']}",
     f"- FN: {summary['fn']}",

@@ -33,6 +33,11 @@ on:
         required: false
         default: "0.35"
         type: string
+      eval_mode:
+        description: "Evaluation mode (kinematic_live, kinematic_offline, heuristic)."
+        required: false
+        default: "kinematic_live"
+        type: string
 
 jobs:
   benchmark:
@@ -74,6 +79,7 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       EVAL_MODEL: ${{ inputs.model }}
       EVAL_CONFIDENCE: ${{ inputs.confidence }}
+      EVAL_MODE: ${{ inputs.eval_mode }}
       EVAL_POS_START: ${{ matrix.pos_start }}
       EVAL_POS_END: ${{ matrix.pos_end }}
       EVAL_NEG_START: ${{ matrix.neg_start }}
@@ -129,13 +135,21 @@ jobs:
               raise SystemExit("No shard benchmark_summary.json files found")
 
           total = {"tp": 0, "fn": 0, "fp": 0, "tn": 0}
+          eval_modes = set()
+          fallback_active = False
           for path in files:
               data = json.loads(path.read_text())
               total["tp"] += int(data.get("tp", 0))
               total["fn"] += int(data.get("fn", 0))
               total["fp"] += int(data.get("fp", 0))
               total["tn"] += int(data.get("tn", 0))
+              mode = str(data.get("eval_mode") or "").strip()
+              if mode:
+                  eval_modes.add(mode)
+              if data.get("fallback_active"):
+                  fallback_active = True
 
+          eval_mode = ", ".join(sorted(eval_modes)) if eval_modes else "unknown"
           denom_p = total["tp"] + total["fp"]
           denom_r = total["tp"] + total["fn"]
           total_videos = total["tp"] + total["fn"] + total["fp"] + total["tn"]
@@ -146,6 +160,8 @@ jobs:
 
           summary = {
               "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+              "eval_mode": eval_mode,
+              "fallback_active": fallback_active,
               "shards": len(files),
               "tp": total["tp"],
               "fn": total["fn"],
@@ -163,6 +179,8 @@ jobs:
               "# 182-Video Benchmark Summary",
               "",
               f"- Timestamp (UTC): {summary['timestamp_utc']}",
+              f"- Eval mode: {summary['eval_mode']}",
+              f"- Fallback active: {summary['fallback_active']}",
               f"- Shards: {summary['shards']}",
               f"- Total videos: {summary['total_videos']}",
               f"- TP: {summary['tp']}",

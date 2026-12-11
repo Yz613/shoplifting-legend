@@ -37,6 +37,14 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(config.detector_weights, "yolo26s.pt")
         self.assertEqual(config.pose_weights, "yolo26s-pose.pt")
 
+    def test_as_dict_includes_fallback_observability_fields(self):
+        config = load_runtime_config({"DETECTOR_SCORING_MODE": "kinematic"})
+        payload = config.as_dict()
+        self.assertEqual(payload["requested_scoring_mode"], "kinematic")
+        self.assertEqual(payload["scoring_mode"], "kinematic")
+        self.assertFalse(payload["fallback_active"])
+        self.assertIsNone(payload["fallback_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

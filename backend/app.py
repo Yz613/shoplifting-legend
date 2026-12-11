@@ -296,7 +296,14 @@ async def get_stats(user: dict = Depends(require_auth)):
 @app.get("/api/detector/config")
 async def get_detector_config(user: dict = Depends(require_auth)):
     d = detector
-    config = d.runtime_config if d else load_runtime_config().as_dict()
+    if d is not None:
+        config = dict(d.runtime_config)
+        config.setdefault("requested_scoring_mode", getattr(d, "requested_scoring_mode", config.get("scoring_mode")))
+        config["scoring_mode"] = getattr(d, "scoring_mode", config.get("scoring_mode"))
+        config["fallback_active"] = bool(getattr(d, "fallback_active", config.get("fallback_active", False)))
+        config["fallback_reason"] = getattr(d, "fallback_reason", config.get("fallback_reason"))
+    else:
+        config = load_runtime_config().as_dict()
     return JSONResponse(config)
 
 # ── Source switching ───────────────────────────────────────────────────────────

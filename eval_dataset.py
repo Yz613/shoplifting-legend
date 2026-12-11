@@ -48,16 +48,30 @@ def run_evaluation():
     TN = 0
     details = []
 
-    eval_mode = os.environ.get("EVAL_MODE", "heuristic").strip().lower()
+    raw_eval_mode = (os.environ.get("EVAL_MODE") or "kinematic_live").strip().lower()
+    if raw_eval_mode == "kinematic":
+        eval_mode = "kinematic_offline"
+    else:
+        eval_mode = raw_eval_mode
+    if eval_mode not in {"kinematic_live", "kinematic_offline", "heuristic"}:
+        raise ValueError(
+            f"Unsupported EVAL_MODE={raw_eval_mode!r}. "
+            "Expected one of: kinematic_live, kinematic_offline, heuristic."
+        )
+
     eval_env = dict(os.environ)
     eval_env.setdefault("DETECTOR_MODEL", eval_env.get("EVAL_MODEL", "yolo11n"))
     eval_env.setdefault("DETECTOR_CONFIDENCE", eval_env.get("EVAL_CONFIDENCE", "0.35"))
     eval_env.setdefault("BENCHMARK_MODE", "true")
+    if eval_mode == "kinematic_live":
+        eval_env["DETECTOR_SCORING_MODE"] = "kinematic"
+    elif eval_mode == "heuristic":
+        eval_env["DETECTOR_SCORING_MODE"] = "heuristic"
     runtime = load_runtime_config(env=eval_env)
 
     kinematic_clf = None
-    kinematic_thr = float(os.environ.get("KINEMATIC_THRESHOLD", "0.50"))
-    if eval_mode == "kinematic":
+    kinematic_thr = runtime.kinematic_threshold
+    if eval_mode == "kinematic_offline":
         from backend.kinematic_classifier import KinematicShopliftingClassifier
         kinematic_clf = KinematicShopliftingClassifier(
             nn_checkpoint_path=os.environ.get("KINEMATIC_NN_CKPT", "models/kinematic_sequence_nn.pt"),
@@ -66,11 +80,13 @@ def run_evaluation():
             nn_weight=float(os.environ.get("KINEMATIC_NN_WEIGHT", "0.50")),
         )
         detector = None
-        print(f"Evaluation mode: kinematic ensemble (threshold={kinematic_thr:.2f})")
+        requested_scoring_mode = "kinematic_offline"
+        active_scoring_mode = "kinematic_offline"
+        fallback_active = False
+        fallback_reason = None
+        print(f"Evaluation mode: kinematic_offline ensemble (threshold={kinematic_thr:.2f})")
     else:
-        # Explicitly heuristic: Detector's default scoring_mode is now
-        # "kinematic", which would load the ensemble and suppress the FSM
-        # this branch is measuring.
+        target_scoring_mode = "kinematic" if eval_mode == "kinematic_live" else "heuristic"
         detector = Detector(
             alert_manager=AlertManager(side_effects_enabled=not runtime.benchmark_mode),
             camera_id="EVAL",
@@ -83,9 +99,31 @@ def run_evaluation():
             detector_imgsz=runtime.detector_imgsz,
             pose_imgsz=runtime.pose_imgsz,
             benchmark_mode=runtime.benchmark_mode,
-            scoring_mode="heuristic",
+            scoring_mode=target_scoring_mode,
+            kinematic_threshold=runtime.kinematic_threshold,
+            kinematic_score_every_frames=runtime.kinematic_score_every_frames,
         )
-        print(f"Evaluation runtime: {runtime.summary_line()}")
+        requested_scoring_mode = detector.runtime_config.get(
+            "requested_scoring_mode", target_scoring_mode
+        )
+        active_scoring_mode = detector.runtime_config.get(
+            "scoring_mode", detector.scoring_mode
+        )
+        fallback_active = bool(
+            detector.runtime_config.get(
+                "fallback_active", getattr(detector, "fallback_active", False)
+            )
+        )
+        fallback_reason = detector.runtime_config.get(
+            "fallback_reason", getattr(detector, "fallback_reason", None)
+        )
+        if eval_mode == "kinematic_live" and (active_scoring_mode != "kinematic" or fallback_active):
+            reason = fallback_reason or "kinematic classifier unavailable"
+            raise RuntimeError(
+                f"EVAL_MODE=kinematic_live requested, but Detector fell back to "
+                f"{active_scoring_mode!r} ({reason})"
+            )
+        print(f"Evaluation mode: {eval_mode} | runtime: {runtime.summary_line()}")
 
     def _predict(vid: str) -> bool:
         if kinematic_clf is not None:
@@ -168,6 +206,10 @@ def run_evaluation():
     if output_path:
         payload = {
             "eval_mode": eval_mode,
+            "requested_scoring_mode": requested_scoring_mode,
+            "scoring_mode": active_scoring_mode,
+            "fallback_active": fallback_active,
+            "fallback_reason": fallback_reason,
             "model": runtime.requested_model,
             "detector_weights": runtime.detector_weights,
             "pose_weights": runtime.pose_weights,
@@ -200,7 +242,7 @@ def run_evaluation():
 if __name__ == "__main__":
     print(
         "Evaluation config: "
-        f"mode={os.environ.get('EVAL_MODE', 'heuristic')} "
+        f"mode={(os.environ.get('EVAL_MODE') or 'kinematic_live').strip().lower()} "
         f"model={os.environ.get('EVAL_MODEL', os.environ.get('DETECTOR_MODEL', 'yolo11n'))} "
         f"confidence={os.environ.get('EVAL_CONFIDENCE', os.environ.get('DETECTOR_CONFIDENCE', '0.35'))}"
     )

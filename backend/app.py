@@ -3,6 +3,7 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
 import time
@@ -58,6 +59,27 @@ current_source_label: str = "WAITING"
 current_custom_zone: Optional[list] = None
 
 ws_clients: list[WebSocket] = []
+
+_ws_stream_executor: Optional[ThreadPoolExecutor] = None
+_ws_stream_init_lock: Optional[asyncio.Lock] = None
+_ws_stream_active_connections: int = 0
+
+
+def _get_ws_stream_executor() -> ThreadPoolExecutor:
+    global _ws_stream_executor
+    if _ws_stream_executor is None:
+        _ws_stream_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="ws-stream-detector",
+        )
+    return _ws_stream_executor
+
+
+def _get_ws_stream_init_lock() -> asyncio.Lock:
+    global _ws_stream_init_lock
+    if _ws_stream_init_lock is None:
+        _ws_stream_init_lock = asyncio.Lock()
+    return _ws_stream_init_lock
 
 FRONTEND_DIR   = Path(__file__).parent.parent / "frontend"
 UPLOADS_DIR    = Path(__file__).parent / "uploads"
@@ -121,9 +143,20 @@ MAIN_LOOP = None
 
 @app.on_event("startup")
 async def startup():
-    global MAIN_LOOP
+    global MAIN_LOOP, _ws_stream_init_lock
     MAIN_LOOP = asyncio.get_running_loop()
+    _ws_stream_init_lock = asyncio.Lock()
+    _get_ws_stream_executor()
     print("[Server] Ready — waiting for video source.")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    global _ws_stream_executor
+    executor = _ws_stream_executor
+    _ws_stream_executor = None
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 alert_manager.register_callback(
     lambda a: _schedule_broadcast({"type": "alert", "data": a})
@@ -442,6 +475,38 @@ async def ws_endpoint(ws: WebSocket):
             ws_clients.remove(ws)
 
 # ── Browser webcam stream endpoint ────────────────────────────────────────────
+def _process_ws_stream_frame(det: Detector, raw: bytes) -> Optional[bytes]:
+    arr = np.frombuffer(raw, np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None:
+        return None
+    annotated = det._process_frame(frame)
+    ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    if not ok:
+        return None
+    return buf.tobytes()
+
+
+async def _ensure_ws_stream_detector(loop: asyncio.AbstractEventLoop) -> Detector:
+    global detector
+    async with _get_ws_stream_init_lock():
+        if detector is None or not detector._running:
+            def _init_detector() -> Detector:
+                d = _build_detector(
+                    use_demo=False,
+                    recording_path=None,
+                    camera_id="BROWSER-CAM",
+                )
+                d._running = True
+                return d
+
+            detector = await loop.run_in_executor(
+                _get_ws_stream_executor(),
+                _init_detector,
+            )
+        return detector
+
+
 @app.websocket("/ws/stream")
 async def ws_stream(ws: WebSocket):
     """
@@ -455,42 +520,49 @@ async def ws_stream(ws: WebSocket):
         return
 
     await ws.accept()
-    global current_source_label, detector
-    current_source_label = "BROWSER_CAM"
-
-    # Spin up detector in demo/browser mode (no video source loop needed)
-    if detector is None or not detector._running:
-        detector = _build_detector(
-            use_demo=False,
-            recording_path=None,
-            camera_id="BROWSER-CAM",
-        )
-        detector._running = True
+    global current_source_label, detector, _ws_stream_active_connections
+    loop = asyncio.get_running_loop()
+    _ws_stream_active_connections += 1
 
     try:
+        current_source_label = "BROWSER_CAM"
+        active_detector = await _ensure_ws_stream_detector(loop)
+
         while True:
             raw = await ws.receive_bytes()
-            # Decode incoming JPEG
-            arr = np.frombuffer(raw, np.uint8)
-            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if frame is None:
+            encoded = await loop.run_in_executor(
+                _get_ws_stream_executor(),
+                _process_ws_stream_frame,
+                active_detector,
+                raw,
+            )
+            if encoded is None:
                 continue
-
-            # Process through detector
-            annotated = detector._process_frame(frame)
-
-            # Encode annotated frame back as JPEG
-            _, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 70])
-            await ws.send_bytes(buf.tobytes())
+            await ws.send_bytes(encoded)
 
     except WebSocketDisconnect:
         pass
     except Exception as e:
         print(f"[ws/stream] error: {e}")
     finally:
-        if detector:
-            detector.flush_pending_clips()
-            detector._running = False
+        _ws_stream_active_connections = max(0, _ws_stream_active_connections - 1)
+        if _ws_stream_active_connections == 0:
+            async with _get_ws_stream_init_lock():
+                if _ws_stream_active_connections == 0 and detector is not None:
+                    det_to_flush = detector
+
+                    def _flush_and_stop(det: Detector) -> None:
+                        det.flush_pending_clips()
+                        det._running = False
+
+                    try:
+                        await loop.run_in_executor(
+                            _get_ws_stream_executor(),
+                            _flush_and_stop,
+                            det_to_flush,
+                        )
+                    except (RuntimeError, asyncio.CancelledError):
+                        pass
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":

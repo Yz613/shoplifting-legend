@@ -24,11 +24,14 @@ Real-time shoplifting detection MVP with FastAPI, configurable YOLO tracking/pos
 - Optional (mobile): Node.js + npm
 
 ## Required Environment Variables
-The app currently requires Google OAuth for dashboard access.
+The app currently requires Google OAuth with a fail-closed allowlist for dashboard access.
+At least one of `ALLOWED_EMAILS` or `ALLOWED_DOMAINS` must be configured; if both are empty or unset, all logins are denied with HTTP 403.
 
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
 - `SECRET_KEY`
+- `ALLOWED_EMAILS` (comma-separated list of authorized Google email addresses; requires verified Google email)
+- `ALLOWED_DOMAINS` (comma-separated list of authorized Google Workspace domains matched against the verified Google `hd` claim)
 
 Optional integrations:
 - Supabase: `SUPABASE_URL`, `SUPABASE_KEY`
@@ -87,6 +90,7 @@ Fill in at least:
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
 - `SECRET_KEY`
+- `ALLOWED_EMAILS` and/or `ALLOWED_DOMAINS` (authentication fails closed if both are unset)
 
 Google OAuth redirect URIs must include:
 - `http://localhost:8000/auth` (local)

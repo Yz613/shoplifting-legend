@@ -19,6 +19,12 @@ EVAL_NEG_START="${EVAL_NEG_START:-0}"
 EVAL_NEG_END="${EVAL_NEG_END:--1}"
 EVAL_OUTPUT_JSON="${EVAL_OUTPUT_JSON:-}"
 
+if [[ -z "${DATASET_SHA256//[[:space:]]/}" ]]; then
+  echo "ERROR: DATASET_SHA256 is required to verify the dataset archive before extraction."
+  echo "Set the 'dataset_sha256' workflow input or the 'DATASET_ARCHIVE_SHA256' repository secret."
+  exit 1
+fi
+
 echo "==> Python environment"
 python3 -m venv .venv
 source .venv/bin/activate
@@ -149,54 +155,14 @@ else
   exit 1
 fi
 
-if [[ -n "${DATASET_SHA256}" ]]; then
-  echo "==> Verifying SHA256"
-  echo "${DATASET_SHA256}  ${ARCHIVE_PATH}" | sha256sum -c -
-fi
+echo "==> Verifying SHA256"
+echo "${DATASET_SHA256}  ${ARCHIVE_PATH}" | sha256sum -c -
 
 echo "==> Extract dataset archive"
-python - <<'PY'
-import shutil
-import tarfile
-import zipfile
-from pathlib import Path
-
-archive = Path("/tmp/dataset_archive")
-extract_root = Path("/tmp/dataset_extract")
-
-if extract_root.exists():
-    shutil.rmtree(extract_root)
-extract_root.mkdir(parents=True)
-
-if zipfile.is_zipfile(archive):
-    with zipfile.ZipFile(archive) as zf:
-        zf.extractall(extract_root)
-elif tarfile.is_tarfile(archive):
-    with tarfile.open(archive) as tf:
-        tf.extractall(extract_root)
-else:
-    raise SystemExit("Archive is neither zip nor tar.* format")
-
-candidates = []
-for p in [extract_root, *[d for d in extract_root.rglob("*") if d.is_dir()]]:
-    if (p / "shoplifting").is_dir() and (p / "normal").is_dir():
-        candidates.append(p)
-
-if not candidates:
-    raise SystemExit("Could not find dataset structure with shoplifting/ and normal/ folders")
-
-base = min(candidates, key=lambda x: len(x.parts))
-dst = Path("dataset")
-if dst.exists():
-    shutil.rmtree(dst)
-dst.mkdir(parents=True)
-shutil.copytree(base / "shoplifting", dst / "shoplifting")
-shutil.copytree(base / "normal", dst / "normal")
-
-shop_count = len(list((dst / "shoplifting").glob("*.mp4")))
-normal_count = len(list((dst / "normal").glob("*.mp4")))
-print(f"Dataset prepared: shoplifting={shop_count}, normal={normal_count}, total={shop_count + normal_count}")
-PY
+python .github/scripts/extract_dataset.py \
+  --archive "${ARCHIVE_PATH}" \
+  --extract-root /tmp/dataset_extract \
+  --dataset-dir dataset
 
 echo "==> Run benchmark"
 export SUPABASE_URL=

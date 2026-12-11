@@ -6,115 +6,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' ws: wss: localhost:8000; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' ws: wss: http://localhost:8000 https://*.loca.lt wss://*.loca.lt; media-src 'self' blob: https://*.supabase.co;">
+        content="default-src 'self' ws: wss:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.loca.lt; connect-src 'self' ws: wss: https://*.loca.lt wss://*.loca.lt; media-src 'self' blob: https://*.supabase.co https://*.loca.lt;">
     <meta http-equiv="X-Frame-Options" content="DENY">
     <title>SentryAI Command Center</title>
-    <script src="https&#x3A;//cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <script src="https&#x3A;//cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.3/purify.min.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap"
-        rel="stylesheet" />
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
-        rel="stylesheet" />
-    <script id="tailwind-config">
-        tailwind.config = {
-            darkMode: "class",
-            theme: {
-                extend: {
-                    colors: {
-                        "primary": "#0f7ff0",
-                        "background-light": "#f5f7f8",
-                        "background-dark": "#0a0f14",
-                        "panel-dark": "#121d27",
-                        "alert-red": "#ff2e2e",
-                        "neon-blue": "#00f3ff",
-                    },
-                    fontFamily: {
-                        "display": ["Inter"]
-                    },
-                    borderRadius: { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" },
-                },
-            },
-        }
-    </script>
-    <style>
-        body {
-            font-family: 'Inter', sans-serif;
-            overflow: hidden;
-            /* App-like feel */
-        }
-
-        .custom-scrollbar::-webkit-scrollbar {
-            width: 6px;
-        }
-
-        .custom-scrollbar::-webkit-scrollbar-track {
-            background: rgba(15, 127, 240, 0.05);
-        }
-
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-            background: rgba(15, 127, 240, 0.2);
-            border-radius: 10px;
-        }
-
-        .snap-container {
-            scroll-snap-type: y mandatory;
-        }
-
-        .snap-card {
-            scroll-snap-align: start;
-            height: calc(100vh - 128px);
-        }
-
-        /* Tab hiding logic */
-        .app-view {
-            display: none;
-            height: 100%;
-            width: 100%;
-        }
-
-        .app-view.active {
-            display: flex;
-        }
-
-        /* Analytics backgrounds */
-        .chart-grid {
-            background-image: linear-gradient(to right, rgba(15, 127, 240, 0.05) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(15, 127, 240, 0.05) 1px, transparent 1px);
-            background-size: 40px 40px;
-        }
-
-        .heatmap-overlay {
-            background: radial-gradient(circle at 30% 40%, rgba(255, 46, 46, 0.4) 0%, transparent 25%),
-                radial-gradient(circle at 70% 60%, rgba(255, 46, 46, 0.3) 0%, transparent 20%),
-                radial-gradient(circle at 50% 30%, rgba(0, 243, 255, 0.2) 0%, transparent 30%);
-        }
-
-        @keyframes pulse-ring {
-            0% {
-                transform: scale(0.8);
-                box-shadow: 0 0 0 0 rgba(255, 46, 46, 0.7);
-            }
-
-            70% {
-                transform: scale(1);
-                box-shadow: 0 0 0 10px rgba(255, 46, 46, 0);
-            }
-
-            100% {
-                transform: scale(0.8);
-                box-shadow: 0 0 0 0 rgba(255, 46, 46, 0);
-            }
-        }
-
-        .recording-item {
-            cursor: pointer;
-            transition: background 0.2s;
-        }
-
-        .recording-item:hover {
-            background: rgba(15, 127, 240, 0.1);
-        }
-    </style>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/vendor/purify.min.js" defer></script>
 </head>
 
 <body
@@ -450,8 +346,52 @@
 
     <!-- Application Script -->
     <script>
-        // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        // --- GLOBALS & API ORIGIN RESOLUTION ---
+        function normalizeApiOrigin(rawUrl) {
+            const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
+            if (!trimmed) return '';
+            const parsed = new URL(trimmed);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                throw new Error('Only http:// and https:// URLs are supported.');
+            }
+            const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+            return `${parsed.origin}${cleanPath}`;
+        }
+
+        function getCustomApiUrl() {
+            const stored = (localStorage.getItem('API_URL') || '').trim();
+            if (!stored) return '';
+            try {
+                return normalizeApiOrigin(stored);
+            } catch {
+                localStorage.removeItem('API_URL');
+                return '';
+            }
+        }
+
+        function getApiBaseUrl() {
+            return getCustomApiUrl() || window.location.origin;
+        }
+
+        function hasCustomApiOverride() {
+            const custom = getCustomApiUrl();
+            return Boolean(custom && custom !== window.location.origin);
+        }
+
+        function resolveApiUrl(path = '') {
+            if (!path) return window.API_URL || getApiBaseUrl();
+            if (/^https?:\/\//i.test(path)) return path;
+            const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+            return `${window.API_URL || getApiBaseUrl()}${normalizedPath}`;
+        }
+
+        function resolveWsUrl(path = '/ws') {
+            const httpUrl = new URL(resolveApiUrl(path));
+            httpUrl.protocol = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+            return httpUrl.toString();
+        }
+
+        window.API_URL = getApiBaseUrl();
         let ws = null;
 
         // --- NAVIGATION LOGIC ---
@@ -498,19 +438,15 @@
         function connectWS() {
             if (ws) ws.close();
 
-            let wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-            let wsHost = window.location.host;
-
-            if (window.API_URL) {
-                wsProto = window.API_URL.startsWith('https') ? 'wss' : 'ws';
-                wsHost = window.API_URL.replace(/^https?:\/\//, '');
-            }
-
-            ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
+            ws = new WebSocket(resolveWsUrl('/ws'));
             ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
-                document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                const statusDot = document.getElementById('system-status-dot');
+                statusDot.style.backgroundColor = '';
+                statusDot.classList.replace('bg-alert-red', 'bg-emerald-500');
+                statusDot.style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
+                document.getElementById('system-status-text').textContent = hasCustomApiOverride()
+                    ? "System Status: Cloud GPU"
+                    : "System Status: Optimal";
             };
             ws.onclose = () => {
                 document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
@@ -558,7 +494,7 @@
                 else updateStats(msg);
             };
             // Also fetch current state to populate UI on load/reconnect
-            fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
+            fetch(resolveApiUrl('/api/alerts')).then(r => r.json()).then(d => {
                 if (d.alerts) d.alerts.forEach(a => {
                     if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
                 });
@@ -569,13 +505,14 @@
             if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
             if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
             if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+                const analyticsTotal = document.getElementById('analytics-total');
+                if (analyticsTotal) analyticsTotal.textContent = data.total_alerts;
             }
             if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
         }
 
         setInterval(async () => {
-            try { const r = await fetch(window.API_URL + '/api/stats'); updateStats(await r.json()); } catch { }
+            try { const r = await fetch(resolveApiUrl('/api/stats')); updateStats(await r.json()); } catch { }
         }, 2000);
 
         // --- ALERTS SIDEBAR LOGIC ---
@@ -605,7 +542,7 @@
 
             let topMedia = '';
             if (alertData.video_url) {
-                topMedia = `<video src="${alertData.video_url}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
+                topMedia = `<video src="${resolveApiUrl(alertData.video_url)}" autoplay loop muted playsinline class="w-full aspect-video object-cover"></video>`;
             } else if (alertData.frame_b64) {
                 topMedia = `<img src="data:image/jpeg;base64,${alertData.frame_b64}" class="w-full h-full object-cover origin-center opacity-80" />`;
             }
@@ -617,7 +554,7 @@
                 if (data.video_url) {
                     document.getElementById('incident-empty').classList.add('hidden');
                     const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                    vid.src = resolveApiUrl(data.video_url);
                     vid.play();
                     document.getElementById('player-title').textContent = data.description || 'Alert Clip';
                 }
@@ -669,7 +606,7 @@
                 }
 
                 // Ping backend to archive
-                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
+                await fetch(resolveApiUrl(`/api/alerts/${id}/archive`), { method: 'POST' });
             } catch (e) { console.error('Archive failed', e); }
         }
 
@@ -677,7 +614,7 @@
             if (activeAlerts.size === 0) return;
             if (!confirm("Clear and archive all active threats?")) return;
             try {
-                await fetch(window.API_URL + '/api/alerts/clear', { method: 'POST' });
+                await fetch(resolveApiUrl('/api/alerts/clear'), { method: 'POST' });
             } catch (e) { console.error(e); }
         }
 
@@ -696,7 +633,7 @@
             const tbody = document.getElementById('history-table-body');
             tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
             try {
-                const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
+                const r = await fetch(resolveApiUrl('/api/alerts/history')).catch(() => null);
                 if (!r || !r.ok) {
                     tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
                     return;
@@ -712,13 +649,13 @@
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
+                    const resolvedVideoUrl = a.video_url ? resolveApiUrl(a.video_url) : '';
+                    const thumbnailUrl = !a.video_url ? resolveApiUrl(`/alerts/${a.id}.jpg`) : `/alerts/${a.id}.jpg`;
 
                     let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
+                    if (resolvedVideoUrl) {
                         // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
+                        thumb = `<video src="${resolvedVideoUrl}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
                     } else if (a.frame_b64) {
                         thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
                     }
@@ -742,7 +679,7 @@
                             ${statusBadge}
                         </td>
                         <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${resolvedVideoUrl}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
                                 <span class="material-symbols-outlined text-xl">play_circle</span>
                                 <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
                             </button>
@@ -759,7 +696,7 @@
         // --- INCIDENT RECORDINGS VIEW ---
         async function fetchRecordings() {
             try {
-                const r = await fetch(window.API_URL + '/api/recordings');
+                const r = await fetch(resolveApiUrl('/api/recordings'));
                 const d = await r.json();
                 const list = document.getElementById('recordings-list');
                 if (d.recordings.length === 0) {
@@ -772,7 +709,7 @@
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
                     block.onclick = () => {
                         document.getElementById('incident-empty').classList.add('hidden');
-                        document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
+                        document.getElementById('incident-video').src = resolveApiUrl('/recordings/' + rec.filename);
                         document.getElementById('incident-video').play();
                         document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
                         // highlight active
@@ -812,7 +749,7 @@
             // Show alert video
             alertVideo.classList.remove('hidden');
             if (alertData.video_url) {
-                alertVideo.src = alertData.video_url;
+                alertVideo.src = resolveApiUrl(alertData.video_url);
             } else if (alertData.frame_b64) {
                 alert("Incident video is still rendering. Try again in just a few seconds.");
                 liveVideo.classList.remove('hidden');
@@ -837,7 +774,7 @@
             document.getElementById('return-live-btn').classList.add('hidden');
 
             // Restore live feed if active
-            fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
+            fetch(resolveApiUrl('/api/stats')).then(r => r.json()).then(d => {
                 const hudSource = document.getElementById('hud-source');
                 hudSource.parentElement.classList.remove('border-primary', 'text-primary');
                 hudSource.parentElement.classList.add('border-emerald-500', 'text-emerald-500');
@@ -901,7 +838,7 @@
                         y: p.y / canvas.height
                     }));
 
-                    fetch(window.API_URL + '/api/zones', {
+                    fetch(resolveApiUrl('/api/zones'), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ zone: normalizedPoints })
@@ -919,7 +856,7 @@
                     });
                 } else {
                     // Cleared/Cancelled
-                    fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
+                    fetch(resolveApiUrl('/api/zones'), { method: 'DELETE' }).catch(() => { });
                     canvas.classList.add('hidden');
                 }
             }
@@ -985,7 +922,7 @@
                 document.getElementById('hud-source').textContent = "UPLOADING...";
                 document.getElementById('hud-elements').classList.remove('hidden');
                 document.getElementById('video-empty').classList.add('hidden');
-                const r = await fetch(window.API_URL + '/api/upload', { method: 'POST', body: fd });
+                const r = await fetch(resolveApiUrl('/api/upload'), { method: 'POST', body: fd });
                 if (!r.ok) {
                     const errText = await r.text();
                     alert('Upload failed: ' + errText);
@@ -998,7 +935,7 @@
             }
         }
         async function switchToDemo() {
-            await fetch(window.API_URL + '/api/source/demo', { method: 'POST' });
+            await fetch(resolveApiUrl('/api/source/demo'), { method: 'POST' });
             startStream('DEMO_FEED');
         }
         let _webcamWs = null;
@@ -1053,16 +990,7 @@
             await hiddenVideo.play();
 
             // Connect WebSocket for frame streaming
-            let wsUrl;
-            if (window.API_URL) {
-                const wsProto = window.API_URL.startsWith('https') ? 'wss://' : 'ws://';
-                const wsHost = window.API_URL.replace(/^https?:\/\//, '');
-                wsUrl = wsProto + wsHost + '/ws/stream';
-            } else {
-                const wsProto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
-                wsUrl = wsProto + window.location.host + '/ws/stream';
-            }
-            const ws = new WebSocket(wsUrl);
+            const ws = new WebSocket(resolveWsUrl('/ws/stream'));
             _webcamWs = ws;
             ws.binaryType = 'arraybuffer';
 
@@ -1112,30 +1040,60 @@
             document.getElementById('video-empty').classList.add('hidden');
             document.getElementById('hud-elements').classList.remove('hidden');
             const img = document.getElementById('video-stream');
-            img.src = window.API_URL + '/video_feed?t=' + Date.now();
+            img.src = resolveApiUrl('/video_feed?t=' + Date.now());
             img.classList.remove('hidden');
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
         }
 
         function connectColab() {
-            const url = prompt("Enter Google Colab URL (e.g. https://xyz.loca.lt):", window.API_URL || "");
-            if (url !== null) {
-                // Strip trailing slash if present
-                window.API_URL = url.replace(/\/$/, "");
-                localStorage.setItem('API_URL', window.API_URL);
+            const url = prompt(
+                "Enter Google Colab URL (e.g. https://xyz.loca.lt). Leave blank to reset to default origin:",
+                getCustomApiUrl()
+            );
+            if (url === null) return;
+
+            const trimmed = url.trim();
+            if (!trimmed) {
+                localStorage.removeItem('API_URL');
+                window.API_URL = window.location.origin;
                 window.location.reload();
+                return;
             }
+
+            let normalized;
+            try {
+                normalized = normalizeApiOrigin(trimmed);
+            } catch {
+                alert("Invalid URL. Please enter a valid http:// or https:// URL.");
+                return;
+            }
+
+            if (normalized === window.location.origin) {
+                localStorage.removeItem('API_URL');
+            } else {
+                localStorage.setItem('API_URL', normalized);
+            }
+            window.API_URL = normalized;
+            window.location.reload();
         }
 
         // --- INIT ---
-        connectWS();
-        fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-            if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
-        }).catch(() => { });
+        function initDashboard() {
+            connectWS();
+            fetch(resolveApiUrl('/api/alerts')).then(r => r.json()).then(d => {
+                if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
+            }).catch(() => { });
 
-        fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
-            if (d.running) startStream(d.source || 'ACTIVE_STREAM');
-        }).catch(() => { });
+            fetch(resolveApiUrl('/api/stats')).then(r => r.json()).then(d => {
+                if (d.running) startStream(d.source || 'ACTIVE_STREAM');
+            }).catch(() => { });
+        }
+
+        if (document.readyState === 'loading') {
+            window.addEventListener('DOMContentLoaded', initDashboard);
+        } else {
+            initDashboard();
+        }
 
     </script>
 </body>

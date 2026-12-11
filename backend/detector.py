@@ -13,7 +13,10 @@ from typing import Optional, Generator
 import os
 import cv2
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     from ultralytics import YOLO
@@ -23,9 +26,11 @@ except ImportError:
 
 try:
     from .alert_manager import AlertManager
+    from .camera_config_store import clamp_kinematic_threshold, VALID_SCORING_MODES
 except ImportError:
     # Fallback for direct script execution from backend/ cwd.
     from alert_manager import AlertManager
+    from camera_config_store import clamp_kinematic_threshold, VALID_SCORING_MODES
 
 # ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS  = 0
@@ -317,6 +322,57 @@ class Detector:
         with self._lock:
             self.custom_zone = zone
 
+    def get_runtime_config(self) -> dict:
+        lock = getattr(self, "_kinematic_lock", None)
+        if lock is not None:
+            with lock:
+                cfg = dict(self.runtime_config)
+                cfg["camera_id"] = self.camera_id
+                cfg["scoring_mode"] = self.scoring_mode
+                cfg["kinematic_threshold"] = self.kinematic_threshold
+                return cfg
+        cfg = dict(self.runtime_config)
+        cfg["camera_id"] = self.camera_id
+        cfg["scoring_mode"] = self.scoring_mode
+        cfg["kinematic_threshold"] = self.kinematic_threshold
+        return cfg
+
+    def update_runtime_config(
+        self,
+        *,
+        kinematic_threshold: Optional[float] = None,
+        scoring_mode: Optional[str] = None,
+    ) -> dict:
+        """Thread-safely update kinematic_threshold and/or scoring_mode on a live Detector."""
+        new_threshold = None
+        if kinematic_threshold is not None:
+            new_threshold = clamp_kinematic_threshold(kinematic_threshold)
+
+        new_mode = None
+        if scoring_mode is not None:
+            normalized = scoring_mode.strip().lower()
+            if normalized not in VALID_SCORING_MODES:
+                raise ValueError(f"Invalid scoring_mode: {scoring_mode!r}")
+            new_mode = normalized
+
+        need_load_classifier = False
+        with self._kinematic_lock:
+            if new_threshold is not None:
+                self.kinematic_threshold = new_threshold
+                self.runtime_config["kinematic_threshold"] = new_threshold
+            if new_mode is not None:
+                self.scoring_mode = new_mode
+                self.runtime_config["scoring_mode"] = new_mode
+                if new_mode == "kinematic" and self._kinematic_classifier is None and not self.use_demo_mode:
+                    need_load_classifier = True
+
+        if need_load_classifier:
+            self._load_kinematic_classifier()
+            with self._kinematic_lock:
+                self.runtime_config["scoring_mode"] = self.scoring_mode
+
+        return self.get_runtime_config()
+
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
             frame = self._annotated_frame
@@ -470,7 +526,9 @@ class Detector:
 
         # Kinematic live scoring: sample every 3rd raw frame into the rolling
         # 32-frame window, and score in a background thread when due.
-        if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
+        with self._kinematic_lock:
+            current_scoring_mode = self.scoring_mode
+        if current_scoring_mode == "kinematic" and self._kinematic_classifier is not None:
             if self.frame_count % 3 == 0:
                 self._kinematic_frames.append(frame.copy())
             self._maybe_trigger_kinematic_score(annotated)
@@ -560,8 +618,10 @@ class Detector:
         """
         if self._kinematic_classifier is None:
             return
+        with self._kinematic_lock:
+            threshold = self.kinematic_threshold
         scores = self._kinematic_classifier.predict_frames(
-            frames, threshold=self.kinematic_threshold
+            frames, threshold=threshold
         )
         with self._kinematic_lock:
             self._kinematic_last_probability = float(scores["probability"])
@@ -1208,11 +1268,20 @@ class Detector:
         cv2.putText(frame, self.camera_id, (W-88, 24),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, (175, 175, 175), 1)
         # Live scoring mode + last kinematic probability (if any).
-        if getattr(self, "scoring_mode", None) == "kinematic":
-            prob = getattr(self, "_kinematic_last_probability", None)
-            prob_txt = f"{prob:.2f}" if prob is not None else "--"
-            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}"
+        lock = getattr(self, "_kinematic_lock", None)
+        if lock is not None:
+            with lock:
+                mode_name = getattr(self, "scoring_mode", "heuristic")
+                prob = getattr(self, "_kinematic_last_probability", None)
+                thr = getattr(self, "kinematic_threshold", 0.50)
         else:
-            scoring_txt = f"Scoring: {getattr(self, 'scoring_mode', 'heuristic')}"
+            mode_name = getattr(self, "scoring_mode", "heuristic")
+            prob = getattr(self, "_kinematic_last_probability", None)
+            thr = getattr(self, "kinematic_threshold", 0.50)
+        if mode_name == "kinematic":
+            prob_txt = f"{prob:.2f}" if prob is not None else "--"
+            scoring_txt = f"Scoring: kinematic (thr={thr:.2f})  Last p: {prob_txt}"
+        else:
+            scoring_txt = f"Scoring: {mode_name}"
         cv2.putText(frame, scoring_txt, (8, 56),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)

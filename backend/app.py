@@ -8,21 +8,29 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .camera_config_store import CameraConfigStore, clamp_kinematic_threshold
+    from .detector import Detector
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from camera_config_store import CameraConfigStore, clamp_kinematic_threshold
+    from detector import Detector
+    from runtime_config import load_runtime_config
 
 load_dotenv()
 
@@ -52,10 +60,31 @@ oauth.register(
 )
 
 alert_manager = AlertManager()
+camera_config_store = CameraConfigStore()
 detector:        Optional[Detector]       = None
 detector_thread: Optional[threading.Thread] = None
 current_source_label: str = "WAITING"
+current_camera_id: str = "CAM-01"
 current_custom_zone: Optional[list] = None
+
+
+class DispositionRequest(BaseModel):
+    disposition: Literal["pending", "true_positive", "false_positive", "uncertain"]
+    review_note: Optional[str] = Field(default=None, max_length=500)
+
+
+class MissedEventRequest(BaseModel):
+    recording_filename: str = Field(..., min_length=1, max_length=255)
+    camera_id: Optional[str] = Field(default=None, max_length=100)
+    timestamp_start: float = Field(..., ge=0.0)
+    timestamp_end: Optional[float] = Field(default=None, ge=0.0)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class DetectorConfigPatch(BaseModel):
+    kinematic_threshold: Optional[float] = None
+    scoring_mode: Optional[Literal["kinematic", "heuristic"]] = None
+    camera_id: Optional[str] = Field(default=None, max_length=100)
 
 ws_clients: list[WebSocket] = []
 
@@ -168,9 +197,32 @@ def _run_detector(source, use_demo: bool):
         print(f"[Detector thread] {e}")
 
 
+def _resolve_camera_id(*, use_demo: bool, source=None, filename: str = "", camera_id: Optional[str] = None) -> str:
+    if camera_id and camera_id.strip():
+        return camera_id.strip()
+    if use_demo:
+        return "DEMO-CAM"
+    if filename == "webcam" or source == 0:
+        return "WEBCAM-01"
+    if filename:
+        stem = "".join(c for c in Path(filename).stem if c.isalnum() or c in "_-")[:24]
+        if stem:
+            return f"UPLOAD-{stem}"
+    return "CAM-01"
+
+
 def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id: str) -> Detector:
     runtime = load_runtime_config()
-    print(f"[Server] Detector config: {runtime.summary_line()}")
+    override = camera_config_store.get_camera_config(camera_id)
+    if override:
+        overrides = {}
+        if override.get("kinematic_threshold") is not None:
+            overrides["kinematic_threshold"] = clamp_kinematic_threshold(override["kinematic_threshold"])
+        if override.get("scoring_mode") in {"kinematic", "heuristic"}:
+            overrides["scoring_mode"] = override["scoring_mode"]
+        if overrides:
+            runtime = runtime.with_overrides(**overrides)
+    print(f"[Server] Detector config ({camera_id}): {runtime.summary_line()}")
     return Detector(
         alert_manager=alert_manager,
         camera_id=camera_id,
@@ -190,8 +242,8 @@ def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id:
         kinematic_score_every_frames=runtime.kinematic_score_every_frames,
     )
 
-def start_detector(source=None, use_demo: bool = False, filename: str = ""):
-    global detector, detector_thread, current_source_label
+def start_detector(source=None, use_demo: bool = False, filename: str = "", camera_id: Optional[str] = None):
+    global detector, detector_thread, current_source_label, current_camera_id
 
     if detector:
         detector.stop()
@@ -205,16 +257,24 @@ def start_detector(source=None, use_demo: bool = False, filename: str = ""):
         base = Path(filename).stem if filename else "recording"
         rec_path = str(RECORDINGS_DIR / f"{base}_{ts}.mp4")
 
+    resolved_cam_id = _resolve_camera_id(
+        use_demo=use_demo,
+        source=source,
+        filename=filename,
+        camera_id=camera_id,
+    )
+    current_camera_id = resolved_cam_id
+
     detector = _build_detector(
         use_demo=use_demo,
         recording_path=rec_path,
-        camera_id=f"CAM-{int(time.time()) % 1000:03d}",
+        camera_id=resolved_cam_id,
     )
 
     src = source if source is not None else 0
     detector_thread = threading.Thread(target=_run_detector, args=(src, use_demo), daemon=True)
     detector_thread.start()
-    print(f"[Server] Detector started — demo={use_demo}  source={src}  rec={rec_path}")
+    print(f"[Server] Detector started — cam={resolved_cam_id}  demo={use_demo}  source={src}  rec={rec_path}")
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
 @app.get("/health")
@@ -280,6 +340,78 @@ async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
         _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": success})
 
+
+@app.post("/api/alerts/{alert_id}/disposition")
+async def set_alert_disposition(
+    alert_id: str,
+    payload: DispositionRequest,
+    user: dict = Depends(require_auth),
+):
+    operator_email = user.get("email") or "unknown"
+    try:
+        updated = alert_manager.set_disposition(
+            alert_id=alert_id,
+            disposition=payload.disposition,
+            reviewed_by=operator_email,
+            review_note=payload.review_note,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Alert not found")
+
+    cam_id = updated.get("camera_id") or (detector.camera_id if detector else current_camera_id)
+    metrics = alert_manager.get_camera_metrics(camera_id=cam_id)
+    _schedule_broadcast({
+        "type": "alert_disposition_updated",
+        "data": updated,
+        "metrics": metrics,
+    })
+    return JSONResponse({"status": "ok", "alert": updated, "metrics": metrics})
+
+
+@app.get("/api/alerts/metrics")
+async def get_alert_metrics(camera_id: Optional[str] = None, user: dict = Depends(require_auth)):
+    target_cam = camera_id or (detector.camera_id if detector else None)
+    return JSONResponse(alert_manager.get_camera_metrics(camera_id=target_cam))
+
+
+@app.post("/api/incidents/missed")
+async def report_missed_event(
+    payload: MissedEventRequest,
+    user: dict = Depends(require_auth),
+):
+    operator_email = user.get("email") or "unknown"
+    target_cam = payload.camera_id or (detector.camera_id if detector else current_camera_id)
+    end_ts = payload.timestamp_end if payload.timestamp_end is not None else payload.timestamp_start
+    if end_ts < payload.timestamp_start:
+        raise HTTPException(status_code=422, detail="timestamp_end must be >= timestamp_start")
+    try:
+        record = alert_manager.add_missed_event(
+            recording_filename=payload.recording_filename,
+            camera_id=target_cam,
+            timestamp_start=payload.timestamp_start,
+            timestamp_end=end_ts,
+            reported_by=operator_email,
+            note=payload.note,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    _schedule_broadcast({"type": "missed_event_reported", "data": record})
+    return JSONResponse({"status": "ok", "missed_event": record}, status_code=201)
+
+
+@app.get("/api/incidents/missed")
+async def list_missed_events(
+    camera_id: Optional[str] = None,
+    limit: int = 200,
+    user: dict = Depends(require_auth),
+):
+    return JSONResponse({"missed_events": alert_manager.get_missed_events(camera_id=camera_id, limit=limit)})
+
+
 @app.get("/api/stats")
 async def get_stats(user: dict = Depends(require_auth)):
     d = detector
@@ -289,14 +421,78 @@ async def get_stats(user: dict = Depends(require_auth)):
         "total_alerts":   alert_manager.total_count,
         "frame_count":    d.frame_count if d else 0,
         "source":         current_source_label,
+        "camera_id":      d.camera_id if d else current_camera_id,
         "running":        bool(d and d._running),
     })
 
 
 @app.get("/api/detector/config")
-async def get_detector_config(user: dict = Depends(require_auth)):
+async def get_detector_config(camera_id: Optional[str] = None, user: dict = Depends(require_auth)):
     d = detector
-    config = d.runtime_config if d else load_runtime_config().as_dict()
+    if d is not None and (camera_id is None or camera_id == d.camera_id):
+        config = d.get_runtime_config()
+    else:
+        target_cam = camera_id or current_camera_id
+        config = load_runtime_config().as_dict()
+        config["camera_id"] = target_cam
+        override = camera_config_store.get_camera_config(target_cam)
+        if override:
+            if override.get("kinematic_threshold") is not None:
+                config["kinematic_threshold"] = clamp_kinematic_threshold(override["kinematic_threshold"])
+            if override.get("scoring_mode") in {"kinematic", "heuristic"}:
+                config["scoring_mode"] = override["scoring_mode"]
+    return JSONResponse(config)
+
+
+@app.patch("/api/detector/config")
+async def patch_detector_config(
+    payload: DetectorConfigPatch,
+    user: dict = Depends(require_auth),
+):
+    if payload.kinematic_threshold is None and payload.scoring_mode is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide at least one of kinematic_threshold or scoring_mode",
+        )
+
+    operator_email = user.get("email") or "unknown"
+    d = detector
+    target_cam = (
+        payload.camera_id.strip()
+        if payload.camera_id and payload.camera_id.strip()
+        else (d.camera_id if d is not None else current_camera_id)
+    )
+
+    clamped_threshold = None
+    if payload.kinematic_threshold is not None:
+        try:
+            clamped_threshold = clamp_kinematic_threshold(payload.kinematic_threshold)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
+    saved = camera_config_store.set_camera_config(
+        target_cam,
+        kinematic_threshold=clamped_threshold,
+        scoring_mode=payload.scoring_mode,
+        updated_by=operator_email,
+    )
+
+    if d is not None and d.camera_id == target_cam:
+        config = d.update_runtime_config(
+            kinematic_threshold=clamped_threshold,
+            scoring_mode=payload.scoring_mode,
+        )
+    else:
+        config = load_runtime_config().as_dict()
+        config["camera_id"] = target_cam
+        if saved.get("kinematic_threshold") is not None:
+            config["kinematic_threshold"] = saved["kinematic_threshold"]
+        if saved.get("scoring_mode") is not None:
+            config["scoring_mode"] = saved["scoring_mode"]
+
+    config["updated_by"] = saved.get("updated_by")
+    config["updated_at"] = saved.get("updated_at")
+    _schedule_broadcast({"type": "detector_config_updated", "data": config})
     return JSONResponse(config)
 
 # ── Source switching ───────────────────────────────────────────────────────────
@@ -421,6 +617,7 @@ async def ws_endpoint(ws: WebSocket):
         "fps": d.fps_display if d else 0,
         "active_persons": d.active_persons if d else 0,
         "total_alerts":   alert_manager.total_count,
+        "camera_id":      d.camera_id if d else current_camera_id,
     }})
     try:
         while True:
@@ -433,6 +630,7 @@ async def ws_endpoint(ws: WebSocket):
                 "total_alerts":   alert_manager.total_count,
                 "frame_count":    d.frame_count if d else 0,
                 "source":         current_source_label,
+                "camera_id":      d.camera_id if d else current_camera_id,
                 "running":        bool(d and d._running),
             })
     except WebSocketDisconnect:
@@ -455,8 +653,9 @@ async def ws_stream(ws: WebSocket):
         return
 
     await ws.accept()
-    global current_source_label, detector
+    global current_source_label, current_camera_id, detector
     current_source_label = "BROWSER_CAM"
+    current_camera_id = "BROWSER-CAM"
 
     # Spin up detector in demo/browser mode (no video source loop needed)
     if detector is None or not detector._running:

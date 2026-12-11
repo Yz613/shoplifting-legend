@@ -40,6 +40,10 @@ nohup.out
 # Ignore recordings
 backend/recordings/*.mp4
 
+# Ignore local runtime JSON fallback data
+backend/data/*.json
+backend/data/*.tmp
+
 # Test Datasets
 dataset/
 *.mp4

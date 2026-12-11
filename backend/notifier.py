@@ -1,4 +1,5 @@
 import os
+import re
 import smtplib
 from email.message import EmailMessage
 from typing import Optional
@@ -44,18 +45,30 @@ except ImportError:
 # We use a thread pool to avoid blocking the main async FastAPI event loop when sending synchronous SMTP/Twilio HTTP requests.
 _executor = ThreadPoolExecutor(max_workers=5)
 
+
+def _resolve_store_target(env_prefix: str, default_value: Optional[str], store_id: Optional[str]) -> Optional[str]:
+    if store_id:
+        suffix = re.sub(r"[^A-Z0-9]+", "_", store_id.upper()).strip("_")
+        if suffix:
+            override = (os.environ.get(f"{env_prefix}_{suffix}") or "").strip()
+            if override:
+                return override
+    return default_value
+
+
 class NotificationService:
     @staticmethod
-    def _send_sms_sync(body: str) -> bool:
+    def _send_sms_sync(body: str, store_id: Optional[str] = None) -> bool:
         """Synchronously dispatch SMS via Twilio."""
-        if not twilio_client or not TWILIO_FROM_NUMBER or not ALERT_TARGET_PHONE:
+        target_phone = _resolve_store_target("ALERT_TARGET_PHONE", ALERT_TARGET_PHONE, store_id)
+        if not twilio_client or not TWILIO_FROM_NUMBER or not target_phone:
             return False
             
         try:
             message = twilio_client.messages.create(
                 body=body,
                 from_=TWILIO_FROM_NUMBER,
-                to=ALERT_TARGET_PHONE
+                to=target_phone
             )
             print(f"[Notifier] SMS dispatched successfully. SID: {message.sid}")
             return True
@@ -64,9 +77,10 @@ class NotificationService:
             return False
 
     @staticmethod
-    def _send_email_sync(subject: str, body: str) -> bool:
+    def _send_email_sync(subject: str, body: str, store_id: Optional[str] = None) -> bool:
         """Synchronously dispatch Email via SMTP."""
-        if not SMTP_USERNAME or not SMTP_PASSWORD or not ALERT_TARGET_EMAIL:
+        target_email = _resolve_store_target("ALERT_TARGET_EMAIL", ALERT_TARGET_EMAIL, store_id)
+        if not SMTP_USERNAME or not SMTP_PASSWORD or not target_email:
             return False
             
         try:
@@ -74,24 +88,30 @@ class NotificationService:
             msg.set_content(body)
             msg['Subject'] = subject
             msg['From'] = SMTP_USERNAME
-            msg['To'] = ALERT_TARGET_EMAIL
+            msg['To'] = target_email
 
             with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT) as server:
                 server.login(SMTP_USERNAME, SMTP_PASSWORD)
                 server.send_message(msg)
                 
-            print(f"[Notifier] Email dispatched successfully to {ALERT_TARGET_EMAIL}")
+            print(f"[Notifier] Email dispatched successfully to {target_email}")
             return True
         except Exception as e:
             print(f"[Notifier] Failed to dispatch Email: {e}")
             return False
 
     @classmethod
-    async def send_alert_notification(cls, alert_dict: dict, video_url: Optional[str] = None):
+    async def send_alert_notification(
+        cls,
+        alert_dict: dict,
+        video_url: Optional[str] = None,
+        store_id: Optional[str] = None,
+    ):
         """
         Asynchronously formats and sends the alert to all configured channels.
         Pushes blocking network I/O into the executor thread pool.
         """
+        resolved_store = store_id or alert_dict.get("store_id")
         camera = alert_dict.get('camera_id', 'Unknown Camera')
         confidence = alert_dict.get('confidence', 0.0)
         desc = alert_dict.get('description', 'Suspicious activity detected.')
@@ -100,6 +120,8 @@ class NotificationService:
         subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
         
         body = f"SENTRY-AI LOSS PREVENTION ALERT\n"
+        if resolved_store:
+            body += f"Store: {resolved_store}\n"
         body += f"Location: {camera}\n"
         body += f"Action: {desc}\n"
         body += f"Confidence: {int(confidence * 100)}%\n"
@@ -113,11 +135,13 @@ class NotificationService:
         loop = asyncio.get_running_loop()
         
         tasks = []
-        if twilio_client and ALERT_TARGET_PHONE:
-            tasks.append(loop.run_in_executor(_executor, cls._send_sms_sync, body))
+        target_phone = _resolve_store_target("ALERT_TARGET_PHONE", ALERT_TARGET_PHONE, resolved_store)
+        target_email = _resolve_store_target("ALERT_TARGET_EMAIL", ALERT_TARGET_EMAIL, resolved_store)
+        if twilio_client and target_phone:
+            tasks.append(loop.run_in_executor(_executor, cls._send_sms_sync, body, resolved_store))
             
-        if SMTP_USERNAME and ALERT_TARGET_EMAIL:
-            tasks.append(loop.run_in_executor(_executor, cls._send_email_sync, subject, body))
+        if SMTP_USERNAME and target_email:
+            tasks.append(loop.run_in_executor(_executor, cls._send_email_sync, subject, body, resolved_store))
             
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

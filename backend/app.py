@@ -21,7 +21,7 @@ from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
 from alert_manager import AlertManager
-from detector import Detector
+from detector import Detector, VALID_ZONE_TYPES, normalize_zones
 from runtime_config import load_runtime_config
 
 load_dotenv()
@@ -56,6 +56,7 @@ detector:        Optional[Detector]       = None
 detector_thread: Optional[threading.Thread] = None
 current_source_label: str = "WAITING"
 current_custom_zone: Optional[list] = None
+current_zones: list[dict] = []
 
 ws_clients: list[WebSocket] = []
 
@@ -179,6 +180,7 @@ def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id:
         use_demo_mode=use_demo,
         recording_path=recording_path,
         custom_zone=current_custom_zone,
+        zones=current_zones,
         detector_weights=runtime.detector_weights,
         pose_weights=runtime.pose_weights,
         tracker_config=runtime.tracker_config,
@@ -188,6 +190,10 @@ def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id:
         scoring_mode=runtime.scoring_mode,
         kinematic_threshold=runtime.kinematic_threshold,
         kinematic_score_every_frames=runtime.kinematic_score_every_frames,
+        context_gating_enabled=runtime.context_gating_enabled,
+        context_no_object_threshold_offset=runtime.context_no_object_threshold_offset,
+        context_checkout_min_ratio=runtime.context_checkout_min_ratio,
+        context_require_merchandise_contact=runtime.context_require_merchandise_contact,
     )
 
 def start_detector(source=None, use_demo: bool = False, filename: str = ""):
@@ -339,24 +345,88 @@ async def upload_video(file: UploadFile = File(...), user: dict = Depends(requir
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 # ── Custom Zones ──────────────────────────────────────────────────────────────
+def _first_merchandise_zone_points(zones: list[dict]) -> Optional[list]:
+    for z in zones:
+        if z.get("type") == "merchandise" and len(z.get("points", [])) > 2:
+            return z["points"]
+    return None
+
+
+@app.get("/api/zones")
+async def get_custom_zones(user: dict = Depends(require_auth)):
+    return {"status": "ok", "zone": current_custom_zone, "zones": current_zones}
+
+
 @app.post("/api/zones")
 async def save_custom_zone(request: Request, user: dict = Depends(require_auth)):
-    global current_custom_zone, detector
+    global current_custom_zone, current_zones, detector
     data = await request.json()
-    new_zone = data.get("zone")
-    if new_zone and isinstance(new_zone, list):
-        current_custom_zone = new_zone
-        if detector:
-            detector.set_custom_zone(new_zone)
-    return {"status": "ok", "zone": current_custom_zone}
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Invalid zones payload")
+
+    if "zones" in data:
+        raw_zones = data.get("zones")
+        if not isinstance(raw_zones, list):
+            raise HTTPException(status_code=400, detail="'zones' must be a list")
+        for item in raw_zones:
+            if isinstance(item, dict) and item.get("type") is not None:
+                ztype = str(item.get("type")).strip().lower()
+                if ztype not in VALID_ZONE_TYPES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Unsupported zone type {ztype!r}; expected one of {VALID_ZONE_TYPES}",
+                    )
+        current_zones = normalize_zones(raw_zones)
+    elif "zone" in data:
+        new_zone = data.get("zone")
+        if not isinstance(new_zone, list):
+            raise HTTPException(status_code=400, detail="'zone' must be a list of points")
+        ztype = str(data.get("type") or "merchandise").strip().lower()
+        if ztype not in VALID_ZONE_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported zone type {ztype!r}; expected one of {VALID_ZONE_TYPES}",
+            )
+        append = bool(data.get("append", False))
+        next_idx = (len(current_zones) + 1) if append else 1
+        entry = {
+            "id": data.get("id") or f"zone-{next_idx}",
+            "type": ztype,
+            "name": data.get("name") or f"{ztype.capitalize()} {next_idx}",
+            "points": new_zone,
+        }
+        if append:
+            current_zones = normalize_zones(current_zones + [entry])
+        else:
+            current_zones = normalize_zones([entry])
+    else:
+        raise HTTPException(status_code=400, detail="Payload must include 'zones' or 'zone'")
+
+    current_custom_zone = _first_merchandise_zone_points(current_zones)
+    if detector:
+        detector.set_zones(current_zones)
+    return {"status": "ok", "zone": current_custom_zone, "zones": current_zones}
+
 
 @app.delete("/api/zones")
-async def clear_custom_zone(user: dict = Depends(require_auth)):
-    global current_custom_zone, detector
-    current_custom_zone = None
+async def clear_custom_zone(
+    zone_type: Optional[str] = None,
+    zone_id: Optional[str] = None,
+    user: dict = Depends(require_auth),
+):
+    global current_custom_zone, current_zones, detector
+    if zone_id:
+        current_zones = [z for z in current_zones if z.get("id") != zone_id]
+    elif zone_type:
+        ztype = zone_type.strip().lower()
+        current_zones = [z for z in current_zones if z.get("type") != ztype]
+    else:
+        current_zones = []
+
+    current_custom_zone = _first_merchandise_zone_points(current_zones)
     if detector:
-        detector.set_custom_zone(None)
-    return {"status": "ok"}
+        detector.set_zones(current_zones)
+    return {"status": "ok", "zone": current_custom_zone, "zones": current_zones}
 
 # ── Recordings ────────────────────────────────────────────────────────────────
 @app.get("/api/recordings")

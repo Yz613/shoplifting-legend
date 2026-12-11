@@ -342,3 +342,7 @@ class AlertManager:
     @property
     def total_count(self) -> int:
         return self._total_count
+
+    @property
+    def active_count(self) -> int:
+        return sum(1 for a in self._alerts if not a.archived)

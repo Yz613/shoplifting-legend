@@ -12,7 +12,7 @@ ARCHITECTURE_SUFFIXES = ("-pose", "-seg", "-obb", "-cls")
 
 
 def _env_bool(value: str | None, default: bool = False) -> bool:
-    if value is None:
+    if value is None or not value.strip():
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -91,6 +91,8 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    privacy_redaction_enabled: bool = True
+    privacy_redaction_mode: str = "pixelate"
 
     def as_dict(self) -> dict:
         return {
@@ -105,9 +107,12 @@ class DetectorRuntimeConfig:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "privacy_redaction_enabled": self.privacy_redaction_enabled,
+            "privacy_redaction_mode": self.privacy_redaction_mode,
         }
 
     def summary_line(self) -> str:
+        privacy_label = self.privacy_redaction_mode if self.privacy_redaction_enabled else "off"
         return (
             f"detector={self.detector_weights} "
             f"pose={self.pose_weights} "
@@ -118,7 +123,8 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
-            f"kin_every={self.kinematic_score_every_frames}"
+            f"kin_every={self.kinematic_score_every_frames} "
+            f"privacy={privacy_label}"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -146,6 +152,10 @@ def load_runtime_config(
     if scoring_mode not in {"kinematic", "heuristic"}:
         scoring_mode = "kinematic"
 
+    privacy_redaction_mode = (source.get("PRIVACY_REDACTION_MODE") or "pixelate").strip().lower()
+    if privacy_redaction_mode not in {"pixelate", "blur"}:
+        privacy_redaction_mode = "pixelate"
+
     return DetectorRuntimeConfig(
         detector_weights=detector_weights,
         pose_weights=pose_weights,
@@ -160,4 +170,6 @@ def load_runtime_config(
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),
+        privacy_redaction_enabled=_env_bool(source.get("PRIVACY_REDACTION_ENABLED"), True),
+        privacy_redaction_mode=privacy_redaction_mode,
     )

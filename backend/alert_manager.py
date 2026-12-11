@@ -1,6 +1,7 @@
 """
 Alert Manager — stores and manages triggered shoplifting alerts.
 """
+import re
 import time
 import uuid
 from collections import deque
@@ -304,22 +305,50 @@ class AlertManager:
         active = [a for a in self._alerts if not a.archived]
         return [a.to_dict() for a in active[:limit]]
 
-    def get_history(self, limit: int = 500) -> List[dict]:
-        """Fetch all alerts including archived ones for the history tab."""
+    def get_history(
+        self,
+        limit: int = 25,
+        offset: int = 0,
+        q: Optional[str] = None,
+    ) -> dict:
+        """Fetch paginated alerts (active + archived) with optional search."""
+        limit = max(1, min(100, int(limit)))
+        offset = max(0, int(offset))
+        search_q = (q or "").strip()
+
         if supabase is not None:
             try:
-                res = supabase.table("alerts").select("*").order("timestamp", desc=True).limit(limit).execute()
+                query = supabase.table("alerts").select(
+                    "id,camera_id,description,confidence,timestamp,video_url,status",
+                    count="exact",
+                )
+                if search_q:
+                    safe_q = re.sub(r"[(),*%\\]+", " ", search_q).strip()
+                    if safe_q:
+                        pattern = f"*{safe_q}*"
+                        query = query.or_(
+                            f"description.ilike.{pattern},"
+                            f"camera_id.ilike.{pattern},"
+                            f"id.ilike.{pattern},"
+                            f"status.ilike.{pattern}"
+                        )
+
+                res = (
+                    query.order("timestamp", desc=True)
+                    .range(offset, offset + limit - 1)
+                    .execute()
+                )
                 if res.data is not None:
                     formatted = []
                     for row in res.data:
                         try:
-                            # Parse ISO 8601 string back to float timestamp
-                            ts_str = row["timestamp"].replace("Z", "+00:00")
+                            ts_raw = row.get("timestamp") or ""
+                            ts_str = ts_raw.replace("Z", "+00:00")
                             ts_float = datetime.fromisoformat(ts_str).timestamp()
-                        except:
+                        except Exception:
                             ts_float = 0.0
 
-                        formatted.append({
+                        item = {
                             "id": row["id"],
                             "person_id": 0,
                             "timestamp": ts_float,
@@ -330,14 +359,50 @@ class AlertManager:
                             "description": row["description"],
                             "video_url": row["video_url"],
                             "archived": row["status"] == "archived",
-                            "frame_b64": None
-                        })
-                    return formatted
+                        }
+                        if not item["video_url"]:
+                            item["frame_b64"] = None
+                        formatted.append(item)
+
+                    total = res.count if getattr(res, "count", None) is not None else offset + len(formatted)
+                    return {
+                        "alerts": formatted,
+                        "total": total,
+                        "limit": limit,
+                        "offset": offset,
+                        "has_more": (offset + len(formatted)) < total,
+                    }
             except Exception as e:
                 print(f"[Supabase] DB History Fetch failed: {e}")
-        
-        # Fallback
-        return [a.to_dict() for a in self._alerts][:limit]
+
+        # Fallback to local memory
+        alerts_list = list(self._alerts)
+        if search_q:
+            needle = search_q.lower()
+            alerts_list = [
+                a for a in alerts_list
+                if needle in (a.description or "").lower()
+                or needle in (a.camera_id or "").lower()
+                or needle in (a.id or "").lower()
+                or needle in ("archived" if a.archived else "active")
+            ]
+
+        total = len(alerts_list)
+        page_slice = alerts_list[offset : offset + limit]
+        formatted_local = []
+        for a in page_slice:
+            item = a.to_dict()
+            if item.get("video_url"):
+                item.pop("frame_b64", None)
+            formatted_local.append(item)
+
+        return {
+            "alerts": formatted_local,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": (offset + len(formatted_local)) < total,
+        }
 
     @property
     def total_count(self) -> int:

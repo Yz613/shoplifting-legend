@@ -2,6 +2,12 @@ import React, { useRef, useState, useEffect } from 'react';
 import { StyleSheet, SafeAreaView, StatusBar, Platform, BackHandler, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
+const TRUSTED_ORIGINS = [
+  'https://shopliftguard-backend.onrender.com',
+  'https://accounts.google.com',
+  'https://*.google.com',
+];
+
 export default function App() {
   const webViewRef = useRef(null);
 
@@ -44,13 +50,13 @@ export default function App() {
         source={{ uri: currentUrl }}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         style={styles.webview}
-        originWhitelist={['*']}
+        originWhitelist={TRUSTED_ORIGINS}
         allowsInlineMediaPlayback={true}
         bounces={false}
         javaScriptEnabled={true}
         domStorageEnabled={true}
         sharedCookiesEnabled={true}
-        thirdPartyCookiesEnabled={true}
+        thirdPartyCookiesEnabled={false}
       />
     </SafeAreaView>
   );

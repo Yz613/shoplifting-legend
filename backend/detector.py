@@ -105,6 +105,8 @@ class Detector:
         scoring_mode: str = "kinematic",
         kinematic_threshold: float = 0.50,
         kinematic_score_every_frames: int = 30,
+        kinematic_zone_min_frames: Optional[int] = None,
+        kinematic_object_mode: Optional[str] = None,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -146,6 +148,25 @@ class Detector:
             self.kinematic_score_every_frames = max(1, int(kinematic_score_every_frames))
         except (TypeError, ValueError):
             self.kinematic_score_every_frames = max(1, _env_int("KINEMATIC_SCORE_EVERY_FRAMES", 30))
+        if kinematic_zone_min_frames is None:
+            self.kinematic_zone_min_frames = max(1, _env_int("DETECTOR_KINEMATIC_ZONE_MIN_FRAMES", 1))
+        else:
+            try:
+                self.kinematic_zone_min_frames = max(1, int(kinematic_zone_min_frames))
+            except (TypeError, ValueError):
+                self.kinematic_zone_min_frames = max(1, _env_int("DETECTOR_KINEMATIC_ZONE_MIN_FRAMES", 1))
+        raw_obj_mode = (
+            kinematic_object_mode
+            if kinematic_object_mode is not None
+            else os.environ.get("DETECTOR_KINEMATIC_OBJECT_MODE", "off")
+        )
+        self.kinematic_object_mode = (str(raw_obj_mode or "off")).strip().lower()
+        if self.kinematic_object_mode not in {"off", "on_trigger", "always"}:
+            print(
+                f"[Detector] Unknown DETECTOR_KINEMATIC_OBJECT_MODE={self.kinematic_object_mode!r} "
+                "— falling back to 'off'."
+            )
+            self.kinematic_object_mode = "off"
         self.detector_weights = self._normalize_weights_reference(detector_weights or model_size)
         self.pose_weights = self._normalize_weights_reference(
             pose_weights or self._default_pose_weights(self.detector_weights)
@@ -162,6 +183,8 @@ class Detector:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "kinematic_zone_min_frames": self.kinematic_zone_min_frames,
+            "kinematic_object_mode": self.kinematic_object_mode,
             "reach_empty_frames": self.reach_empty_frames,
             "hold_confirm_frames": self.hold_confirm_frames,
             "return_confirm_frames": self.return_confirm_frames,
@@ -198,6 +221,12 @@ class Detector:
         # 3rd frame (32 frames ≈ 3.8s at 25fps). Scored in a background thread
         # every kinematic_score_every_frames frames, only when full.
         self._kinematic_frames: deque = deque(maxlen=32)
+        self._kinematic_zone_contacts: deque = deque(maxlen=32)
+        self._kinematic_person_boxes: deque = deque(maxlen=32)
+        self._kinematic_stride_zone_contact: bool = False
+        self._last_frame_persons: list = []
+        self._zone_version: int = 0
+        self._last_seen_zone_version: int = 0
         self._kinematic_last_probability: Optional[float] = None
         self._kinematic_last_scores: Optional[dict] = None
         self._kinematic_scoring: bool = False
@@ -316,6 +345,55 @@ class Detector:
     def set_custom_zone(self, zone: Optional[list]):
         with self._lock:
             self.custom_zone = zone
+            self._zone_version += 1
+
+    def _is_custom_zone_active(self) -> bool:
+        with self._lock:
+            return bool(self.custom_zone and len(self.custom_zone) >= 3)
+
+    def _get_custom_zone_polygon(self, frame_shape: tuple) -> Optional[np.ndarray]:
+        with self._lock:
+            zone = list(self.custom_zone) if self.custom_zone else None
+        if not zone or len(zone) < 3:
+            return None
+        H, W = frame_shape[:2]
+        return np.array([[(p["x"] * W), (p["y"] * H)] for p in zone], np.int32)
+
+    @staticmethod
+    def _box_overlaps_polygon(pbox, zone_pts: np.ndarray) -> bool:
+        x1, y1, x2, y2 = map(float, pbox)
+        cx = (x1 + x2) * 0.5
+        cy = (y1 + y2) * 0.5
+        sample_points = (
+            (x1, y1),
+            (x2, y1),
+            (x2, y2),
+            (x1, y2),
+            (cx, cy),
+            (cx, y1),
+            (cx, y2),
+            (x1, cy),
+            (x2, cy),
+        )
+        for pt in sample_points:
+            if cv2.pointPolygonTest(zone_pts, pt, False) >= 0:
+                return True
+        for px, py in zone_pts:
+            if x1 <= float(px) <= x2 and y1 <= float(py) <= y2:
+                return True
+        return False
+
+    @classmethod
+    def _has_zone_contact(cls, persons: list, zone_pts: Optional[np.ndarray]) -> bool:
+        if zone_pts is None or not persons:
+            return False
+        for _tid, pbox, _conf, wrists, _hips, _arms, _head in persons:
+            for wx, wy in wrists:
+                if cv2.pointPolygonTest(zone_pts, (float(wx), float(wy)), False) >= 0:
+                    return True
+            if pbox is not None and cls._box_overlaps_polygon(pbox, zone_pts):
+                return True
+        return False
 
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
@@ -413,6 +491,10 @@ class Detector:
         self._frame_buffer.clear()
         self._pending_clips.clear()
         self._kinematic_frames.clear()
+        self._kinematic_zone_contacts.clear()
+        self._kinematic_person_boxes.clear()
+        self._kinematic_stride_zone_contact = False
+        self._last_frame_persons = []
         self._kinematic_last_probability = None
         self._kinematic_last_scores = None
         self._kinematic_scoring = False
@@ -463,16 +545,37 @@ class Detector:
         self.frame_count += 1
         annotated = frame.copy()
 
+        self._last_frame_persons = []
         if self.use_demo_mode or self.model is None:
             self._run_demo_detections(annotated)
         else:
             self._run_yolo_detections(frame, annotated)
 
         # Kinematic live scoring: sample every 3rd raw frame into the rolling
-        # 32-frame window, and score in a background thread when due.
+        # 32-frame window, track aligned zone-contact flags when custom_zone is
+        # active, and score in a background thread when due.
         if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
+            with self._lock:
+                current_zone_version = self._zone_version
+            if current_zone_version != self._last_seen_zone_version:
+                self._last_seen_zone_version = current_zone_version
+                self._kinematic_zone_contacts = deque(
+                    [False] * len(self._kinematic_frames),
+                    maxlen=self._kinematic_frames.maxlen,
+                )
+                self._kinematic_stride_zone_contact = False
+
+            zone_pts = self._get_custom_zone_polygon(frame.shape)
+            if zone_pts is not None and self._has_zone_contact(self._last_frame_persons, zone_pts):
+                self._kinematic_stride_zone_contact = True
+
             if self.frame_count % 3 == 0:
                 self._kinematic_frames.append(frame.copy())
+                self._kinematic_zone_contacts.append(
+                    bool(self._kinematic_stride_zone_contact) if zone_pts is not None else False
+                )
+                self._kinematic_person_boxes.append([p[1] for p in self._last_frame_persons])
+                self._kinematic_stride_zone_contact = False
             self._maybe_trigger_kinematic_score(annotated)
 
         self._fps_times.append(time.time() - t0)
@@ -528,29 +631,130 @@ class Detector:
             return
         if self.frame_count % self.kinematic_score_every_frames != 0:
             return
+        zone_active = self._is_custom_zone_active()
+        zone_contact_frames = sum(1 for hit in self._kinematic_zone_contacts if hit)
+        if zone_active and zone_contact_frames < self.kinematic_zone_min_frames:
+            return
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
             self._kinematic_scoring = True
         frames = list(self._kinematic_frames)
+        person_boxes = list(self._kinematic_person_boxes)
         snap = annotated.copy()
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
         threading.Thread(
             target=self._run_kinematic_score,
-            args=(frames, snap, person_id),
+            args=(frames, snap, person_id, zone_active, person_boxes),
             daemon=True,
         ).start()
 
-    def _run_kinematic_score(self, frames: list, snap: np.ndarray, person_id: int):
+    def _run_kinematic_score(
+        self,
+        frames: list,
+        snap: np.ndarray,
+        person_id: int,
+        zone_gated: Optional[bool] = None,
+        person_boxes: Optional[list] = None,
+    ):
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(
+                frames,
+                snap,
+                person_id,
+                zone_gated=zone_gated,
+                person_boxes=person_boxes,
+            )
         except Exception as e:
             print(f"[Detector] Kinematic scoring failed: {e}")
         finally:
             with self._kinematic_lock:
                 self._kinematic_scoring = False
 
-    def _score_kinematic_once(self, frames: list, snap: np.ndarray, person_id: int):
+    @staticmethod
+    def _object_near_person(obj_box, pbox) -> bool:
+        if _iou(obj_box, pbox) > 0.0:
+            return True
+        px1, py1, px2, py2 = map(float, pbox)
+        p_w = max(1.0, px2 - px1)
+        p_h = max(1.0, py2 - py1)
+        pad_x = max(40.0, 0.35 * p_w)
+        pad_y = max(40.0, 0.25 * p_h)
+        expanded = (px1 - pad_x, py1 - pad_y, px2 + pad_x, py2 + pad_y)
+        return _iou(obj_box, expanded) > 0.0
+
+    def _verify_kinematic_objects(
+        self,
+        frames: list,
+        person_boxes: Optional[list] = None,
+    ) -> tuple[bool, list[str]]:
+        """Run model_bag.predict() on sampled frames from a triggered window."""
+        if not frames or self.model_bag is None:
+            return False, []
+
+        n = len(frames)
+        sample_count = min(4, n)
+        sample_indices = sorted({min(n - 1, int(idx)) for idx in np.linspace(0, n - 1, sample_count)})
+        has_any_person_boxes = bool(person_boxes and any(bool(boxes) for boxes in person_boxes))
+        fallback_boxes = []
+        if has_any_person_boxes:
+            for boxes in reversed(person_boxes):
+                if boxes:
+                    fallback_boxes = boxes
+                    break
+
+        target_classes = sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES))
+        matched_categories: set[str] = set()
+
+        for idx in sample_indices:
+            results = self.model_bag.predict(
+                frames[idx],
+                conf=min(0.20, self.confidence - 0.1),
+                iou=0.45,
+                classes=target_classes,
+                verbose=False,
+                device=getattr(self, "device", "cpu"),
+                half=getattr(self, "use_half", False),
+                imgsz=self.detector_imgsz,
+            )
+            if not results or results[0].boxes is None:
+                continue
+
+            frame_pboxes = []
+            if person_boxes and idx < len(person_boxes) and person_boxes[idx]:
+                frame_pboxes = person_boxes[idx]
+            elif has_any_person_boxes:
+                frame_pboxes = fallback_boxes
+
+            boxes = results[0].boxes
+            for i in range(len(boxes)):
+                cls_id = int(boxes.cls[i])
+                obj_box = boxes.xyxy[i].tolist()
+                if cls_id in BAG_CLASSES:
+                    category = "bag"
+                elif cls_id in SOURCE_FIXTURE_CLASSES:
+                    category = "fixture"
+                elif cls_id in HAND_ITEM_CLASSES:
+                    category = "item"
+                else:
+                    continue
+
+                if not frame_pboxes or any(self._object_near_person(obj_box, pb) for pb in frame_pboxes):
+                    matched_categories.add(category)
+
+            if matched_categories:
+                return True, sorted(matched_categories)
+
+        return False, []
+
+    def _score_kinematic_once(
+        self,
+        frames: list,
+        snap: np.ndarray,
+        person_id: int,
+        zone_gated: Optional[bool] = None,
+        person_boxes: Optional[list] = None,
+    ):
         """Score one 32-frame window; fire one alert if it clears threshold.
 
         Attribution compromise: the ensemble scores the whole window, not a
@@ -560,6 +764,8 @@ class Detector:
         """
         if self._kinematic_classifier is None:
             return
+        if zone_gated is None:
+            zone_gated = self._is_custom_zone_active()
         scores = self._kinematic_classifier.predict_frames(
             frames, threshold=self.kinematic_threshold
         )
@@ -568,6 +774,25 @@ class Detector:
             self._kinematic_last_scores = scores
         if not scores["is_shoplifting"]:
             return
+
+        verified_objects: list[str] = []
+        if self.kinematic_object_mode == "on_trigger":
+            verified, verified_objects = self._verify_kinematic_objects(
+                frames, person_boxes=person_boxes
+            )
+            if not verified:
+                return
+
+        context_tags: list[str] = []
+        if zone_gated:
+            context_tags.append("zone-gated")
+        if self.kinematic_object_mode == "on_trigger":
+            obj_label = "/".join(verified_objects) if verified_objects else "verified"
+            context_tags.append(f"obj-verified:{obj_label}")
+        elif self.kinematic_object_mode == "always":
+            context_tags.append("obj-tracking:always")
+        context_suffix = f" [{' | '.join(context_tags)}]" if context_tags else ""
+
         alert = self.alert_manager.try_add_alert(
             person_id=person_id,
             confidence=float(scores["probability"]),
@@ -575,6 +800,7 @@ class Detector:
             description=(
                 f"Kinematic ensemble: shoplifting p={scores['probability']:.2f} "
                 f"(nn={scores['nn_probability']:.2f}, tree={scores['tree_probability']:.2f})"
+                f"{context_suffix}"
             ),
             frame=snap,
         )
@@ -598,16 +824,27 @@ class Detector:
             return
         if len(self._kinematic_frames) < 32:
             return
+        zone_active = self._is_custom_zone_active()
+        zone_contact_frames = sum(1 for hit in self._kinematic_zone_contacts if hit)
+        if zone_active and zone_contact_frames < self.kinematic_zone_min_frames:
+            return
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
         frames = list(self._kinematic_frames)
+        person_boxes = list(self._kinematic_person_boxes)
         snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
         if snap is None:
             return
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
         try:
-            self._score_kinematic_once(frames, snap, person_id)
+            self._score_kinematic_once(
+                frames,
+                snap,
+                person_id,
+                zone_gated=zone_active,
+                person_boxes=person_boxes,
+            )
         except Exception as e:
             print(f"[Detector] Final kinematic scoring failed: {e}")
 
@@ -646,18 +883,24 @@ class Detector:
             imgsz=self.pose_imgsz,
         )
 
-        results_bags = self.model_bag.track(
-            frame,
-            persist=True,
-            tracker=self.tracker_config,
-            conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
-            iou=0.45,
-            classes=sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES)),
-            verbose=False,
-            device=self.device,
-            half=self.use_half,
-            imgsz=self.detector_imgsz,
+        run_bag_tracking = (
+            self.scoring_mode != "kinematic"
+            or self.kinematic_object_mode == "always"
         )
+        results_bags = None
+        if run_bag_tracking and self.model_bag is not None:
+            results_bags = self.model_bag.track(
+                frame,
+                persist=True,
+                tracker=self.tracker_config,
+                conf=min(0.20, self.confidence - 0.1), # Lower threshold to catch small items
+                iou=0.45,
+                classes=sorted(list(BAG_CLASSES | SOURCE_FIXTURE_CLASSES | HAND_ITEM_CLASSES)),
+                verbose=False,
+                device=self.device,
+                half=self.use_half,
+                imgsz=self.detector_imgsz,
+            )
 
         bags = []
         hand_items = []
@@ -714,6 +957,7 @@ class Detector:
                 persons.append((tid, xyxy, conf, wrists, hips, arms, head))
 
         self.active_persons = len(persons)
+        self._last_frame_persons = persons
 
         # Most recent active tracked person, for kinematic alert attribution
         # (the ensemble scores the whole window, not a single person).
@@ -1193,6 +1437,19 @@ class Detector:
             self._person_colors[track_id] = (int(b), int(g), int(r))
         return self._person_colors[track_id]
 
+    def _hud_scoring_text(self) -> str:
+        if getattr(self, "scoring_mode", None) == "kinematic":
+            prob = getattr(self, "_kinematic_last_probability", None)
+            prob_txt = f"{prob:.2f}" if prob is not None else "--"
+            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}"
+            if self._is_custom_zone_active():
+                scoring_txt += "  Zone: ON"
+            obj_mode = getattr(self, "kinematic_object_mode", "off")
+            if obj_mode != "off":
+                scoring_txt += f"  Obj: {obj_mode}"
+            return scoring_txt
+        return f"Scoring: {getattr(self, 'scoring_mode', 'heuristic')}"
+
     def _draw_hud(self, frame: np.ndarray):
         H, W = frame.shape[:2]
         ov = frame.copy()
@@ -1208,11 +1465,6 @@ class Detector:
         cv2.putText(frame, self.camera_id, (W-88, 24),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, (175, 175, 175), 1)
         # Live scoring mode + last kinematic probability (if any).
-        if getattr(self, "scoring_mode", None) == "kinematic":
-            prob = getattr(self, "_kinematic_last_probability", None)
-            prob_txt = f"{prob:.2f}" if prob is not None else "--"
-            scoring_txt = f"Scoring: kinematic  Last p: {prob_txt}"
-        else:
-            scoring_txt = f"Scoring: {getattr(self, 'scoring_mode', 'heuristic')}"
+        scoring_txt = self._hud_scoring_text()
         cv2.putText(frame, scoring_txt, (8, 56),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 218, 115), 1)

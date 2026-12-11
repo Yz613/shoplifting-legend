@@ -91,6 +91,8 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    kinematic_zone_min_frames: int = 1
+    kinematic_object_mode: str = "off"
 
     def as_dict(self) -> dict:
         return {
@@ -105,6 +107,8 @@ class DetectorRuntimeConfig:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "kinematic_zone_min_frames": self.kinematic_zone_min_frames,
+            "kinematic_object_mode": self.kinematic_object_mode,
         }
 
     def summary_line(self) -> str:
@@ -118,7 +122,9 @@ class DetectorRuntimeConfig:
             f"benchmark={self.benchmark_mode} "
             f"scoring={self.scoring_mode} "
             f"kin_thr={self.kinematic_threshold:.2f} "
-            f"kin_every={self.kinematic_score_every_frames}"
+            f"kin_every={self.kinematic_score_every_frames} "
+            f"kin_zone_min={self.kinematic_zone_min_frames} "
+            f"kin_obj={self.kinematic_object_mode}"
         )
 
     def with_overrides(self, **kwargs) -> "DetectorRuntimeConfig":
@@ -146,6 +152,10 @@ def load_runtime_config(
     if scoring_mode not in {"kinematic", "heuristic"}:
         scoring_mode = "kinematic"
 
+    kinematic_object_mode = (source.get("DETECTOR_KINEMATIC_OBJECT_MODE") or "off").strip().lower()
+    if kinematic_object_mode not in {"off", "on_trigger", "always"}:
+        kinematic_object_mode = "off"
+
     return DetectorRuntimeConfig(
         detector_weights=detector_weights,
         pose_weights=pose_weights,
@@ -160,4 +170,8 @@ def load_runtime_config(
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),
+        kinematic_zone_min_frames=max(
+            1, _env_int_unclamped(source.get("DETECTOR_KINEMATIC_ZONE_MIN_FRAMES"), 1)
+        ),
+        kinematic_object_mode=kinematic_object_mode,
     )

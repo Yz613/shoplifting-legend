@@ -1,3 +1,10 @@
+# Render free-tier deployment manifest (CPU-only, ephemeral disk, idle spin-down).
+# This tier is intended for lightweight cloud demos and control-plane hosting
+# with DEMO_MODE=true.
+#
+# For live `kinematic` video inference, deploy on a dedicated compute tier
+# (minimum 2-4 vCPU / 4 GB RAM, or an NVIDIA GPU host) or run on-premises using
+# `docker-compose.yml` with DEMO_MODE=false.
 services:
   - type: web
     name: shopliftguard-backend
@@ -6,6 +13,8 @@ services:
     repo: https://github.com/Yz613/shoplifting-legend
     healthCheckPath: /health
     envVars:
+      - key: DEMO_MODE
+        value: "true"
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET

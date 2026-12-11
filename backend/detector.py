@@ -13,7 +13,10 @@ from typing import Optional, Generator
 import os
 import cv2
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     from ultralytics import YOLO
@@ -23,9 +26,11 @@ except ImportError:
 
 try:
     from .alert_manager import AlertManager
+    from .zone_store import normalize_zone_record
 except ImportError:
     # Fallback for direct script execution from backend/ cwd.
     from alert_manager import AlertManager
+    from zone_store import normalize_zone_record
 
 # ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS  = 0
@@ -86,6 +91,36 @@ def _iou(a, b) -> float:
 def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
 
+
+def _draw_dashed_polygon(
+    img: np.ndarray,
+    pts: np.ndarray,
+    color: tuple[int, int, int],
+    thickness: int = 2,
+    dash_len: int = 10,
+    gap_len: int = 6,
+) -> None:
+    """Draw a closed dashed polygon outline on ``img`` in-place."""
+    n = len(pts)
+    if n < 2:
+        return
+    step = float(dash_len + gap_len)
+    for i in range(n):
+        p1 = pts[i].astype(np.float32)
+        p2 = pts[(i + 1) % n].astype(np.float32)
+        vec = p2 - p1
+        dist = float(np.hypot(vec[0], vec[1]))
+        if dist < 1e-3:
+            continue
+        direction = vec / dist
+        pos = 0.0
+        while pos < dist:
+            end = min(pos + dash_len, dist)
+            s = p1 + direction * pos
+            e = p1 + direction * end
+            cv2.line(img, (int(round(s[0])), int(round(s[1]))), (int(round(e[0])), int(round(e[1]))), color, thickness, cv2.LINE_AA)
+            pos += step
+
 class Detector:
     def __init__(
         self,
@@ -96,6 +131,7 @@ class Detector:
         use_demo_mode: bool = False,
         recording_path: Optional[str] = None,  # if set, save annotated MP4 here
         custom_zone: Optional[list] = None,
+        zones: Optional[list[dict]] = None,
         detector_weights: Optional[str] = None,
         pose_weights: Optional[str] = None,
         tracker_config: str = "botsort.yaml",
@@ -112,6 +148,18 @@ class Detector:
         self.use_demo_mode  = use_demo_mode
         self.recording_path = recording_path
         self.custom_zone = custom_zone
+        self._zones: list[dict] = []
+        self._zones_version: int = 0
+        self._mask_cache_shape: Optional[tuple[int, int]] = None
+        self._mask_cache_version: int = -1
+        self._inv_exclusion_mask: Optional[np.ndarray] = None
+        self._cached_exclusion_polys: list[tuple[str, np.ndarray]] = []
+        self._cached_merchandise_polys: list[tuple[str, np.ndarray]] = []
+        self._lock = threading.Lock()
+        if zones is not None:
+            self.set_zones(zones)
+        elif custom_zone:
+            self.set_custom_zone(custom_zone)
         self.tracker_config = tracker_config
         self.detector_imgsz = detector_imgsz
         self.pose_imgsz = pose_imgsz
@@ -211,14 +259,13 @@ class Detector:
         self.fps_display    = 0.0
         self._fps_times: deque = deque(maxlen=30)
 
-        self._lock           = threading.Lock()
         self._running        = False
         self._demo_alerts_sent: set[int] = set()
         self._annotated_frame: Optional[np.ndarray] = None
         self._video_writer:   Optional[cv2.VideoWriter] = None
 
         # Load model
-        if YOLO_AVAILABLE and not use_demo_mode:
+        if YOLO_AVAILABLE and torch is not None and not use_demo_mode:
             print(
                 "[Detector] Loading "
                 f"detector={self.detector_weights} pose={self.pose_weights} "
@@ -313,20 +360,164 @@ class Detector:
 
     # ── Public ────────────────────────────────────────────────────────────────
 
-    def set_custom_zone(self, zone: Optional[list]):
+    def set_zones(self, zones: Optional[list[dict]]):
+        """Replace all active zones and invalidate cached rasterized masks."""
+        normalized: list[dict] = []
+        for idx, z in enumerate(zones or [], start=1):
+            try:
+                normalized.append(normalize_zone_record(z, fallback_index=idx))
+            except ValueError:
+                continue
+
         with self._lock:
-            self.custom_zone = zone
+            self._zones = normalized
+            self._zones_version += 1
+            self._mask_cache_version = -1
+            # Maintain backward-compatible custom_zone attribute pointing to first enabled merchandise zone
+            first_merch = next(
+                (z["points"] for z in normalized if z["type"] == "merchandise" and z["enabled"]),
+                None,
+            )
+            self.custom_zone = first_merch
+
+    def get_zones(self) -> list[dict]:
+        with self._lock:
+            return [
+                {
+                    "id": z["id"],
+                    "name": z["name"],
+                    "type": z["type"],
+                    "enabled": z["enabled"],
+                    "points": [{"x": p["x"], "y": p["y"]} for p in z["points"]],
+                }
+                for z in self._zones
+            ]
+
+    def set_custom_zone(self, zone: Optional[list]):
+        """Backward-compatible single merchandise zone setter (preserves exclusion zones)."""
+        with self._lock:
+            preserved = [z for z in self._zones if z["type"] == "exclusion"]
+            if zone and isinstance(zone, list) and len(zone) >= 3:
+                try:
+                    merch = normalize_zone_record(
+                        {"name": "Shelf Zone", "type": "merchandise", "enabled": True, "points": zone},
+                        fallback_index=1,
+                    )
+                    preserved.append(merch)
+                except ValueError:
+                    pass
+            self._zones = preserved
+            self._zones_version += 1
+            self._mask_cache_version = -1
+            self.custom_zone = zone if (zone and len(zone) >= 3) else None
+
+    def _ensure_zone_cache(self, height: int, width: int):
+        """Return cached (inv_exclusion_mask, exclusion_polys, merchandise_polys) for (height, width)."""
+        with self._lock:
+            if (
+                self._mask_cache_shape == (height, width)
+                and self._mask_cache_version == self._zones_version
+            ):
+                return (
+                    self._inv_exclusion_mask,
+                    self._cached_exclusion_polys,
+                    self._cached_merchandise_polys,
+                )
+
+            excl_polys: list[tuple[str, np.ndarray]] = []
+            merch_polys: list[tuple[str, np.ndarray]] = []
+            for z in self._zones:
+                if not z.get("enabled", True):
+                    continue
+                pts_raw = z.get("points") or []
+                if len(pts_raw) < 3:
+                    continue
+                pts = np.array(
+                    [
+                        [
+                            max(0, min(width - 1, int(round(p["x"] * width)))),
+                            max(0, min(height - 1, int(round(p["y"] * height)))),
+                        ]
+                        for p in pts_raw
+                    ],
+                    dtype=np.int32,
+                )
+                if z["type"] == "exclusion":
+                    excl_polys.append((z["name"], pts))
+                elif z["type"] == "merchandise":
+                    merch_polys.append((z["name"], pts))
+
+            if excl_polys:
+                inv_mask = np.full((height, width), 255, dtype=np.uint8)
+                cv2.fillPoly(inv_mask, [pts for _, pts in excl_polys], 0)
+            else:
+                inv_mask = None
+
+            self._inv_exclusion_mask = inv_mask
+            self._cached_exclusion_polys = excl_polys
+            self._cached_merchandise_polys = merch_polys
+            self._mask_cache_shape = (height, width)
+            self._mask_cache_version = self._zones_version
+            return inv_mask, excl_polys, merch_polys
+
+    def _apply_exclusion_mask(self, frame: np.ndarray) -> np.ndarray:
+        """Apply solid opaque black redaction for all enabled exclusion zones before inference."""
+        H, W = frame.shape[:2]
+        inv_mask, _, _ = self._ensure_zone_cache(H, W)
+        if inv_mask is None:
+            return frame
+        return cv2.bitwise_and(frame, frame, mask=inv_mask)
+
+    def _draw_zone_overlays(self, annotated: np.ndarray) -> None:
+        """Draw exclusion zone fills/labels and dashed shelf zone outlines on annotated frames."""
+        H, W = annotated.shape[:2]
+        inv_mask, excl_polys, merch_polys = self._ensure_zone_cache(H, W)
+
+        # Re-enforce solid black fill over exclusion polygons so no detection box or demo overlay bleeds in.
+        if inv_mask is not None:
+            annotated[inv_mask == 0] = 0
+
+        for name, pts in excl_polys:
+            cv2.polylines(annotated, [pts], isClosed=True, color=(55, 65, 81), thickness=1, lineType=cv2.LINE_AA)
+            cx = int(np.mean(pts[:, 0]))
+            cy = int(np.mean(pts[:, 1]))
+            label = f"MASKED: {name}" if name else "MASKED"
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+            tx = max(4, min(W - tw - 4, cx - tw // 2))
+            ty = max(th + 4, min(H - 4, cy + th // 2))
+            cv2.putText(
+                annotated,
+                label,
+                (tx, ty),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (148, 163, 184),
+                1,
+                cv2.LINE_AA,
+            )
+
+        for name, pts in merch_polys:
+            _draw_dashed_polygon(annotated, pts, color=(217, 70, 239), thickness=2, dash_len=10, gap_len=6)
+            if name:
+                x_min = int(np.min(pts[:, 0]))
+                y_min = int(np.min(pts[:, 1]))
+                (tw, th), _ = cv2.getTextSize(name, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+                tx = max(4, min(W - tw - 4, x_min + 4))
+                ty = max(th + 6, y_min - 6)
+                cv2.putText(
+                    annotated,
+                    name,
+                    (tx, ty),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.44,
+                    (240, 171, 252),
+                    1,
+                    cv2.LINE_AA,
+                )
 
     def get_annotated_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
             frame = self._annotated_frame
-            # Draw the custom zone onto the stream so the user can verify it's active
-            if frame is not None and self.custom_zone and len(self.custom_zone) > 2:
-                frame = frame.copy()
-                H, W = frame.shape[:2]
-                pts = np.array([[(p['x']*W), (p['y']*H)] for p in self.custom_zone], np.int32)
-                cv2.polylines(frame, [pts], isClosed=True, color=(217, 70, 239), thickness=2)
-                
         if frame is None:
             return None
         _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
@@ -461,18 +652,22 @@ class Detector:
     def _process_frame(self, frame: np.ndarray) -> np.ndarray:
         t0 = time.time()
         self.frame_count += 1
-        annotated = frame.copy()
+
+        # Pre-inference privacy redaction: irreversibly zero all pixels inside
+        # active exclusion zones before any model, buffer, stream, or recording sees them.
+        masked_frame = self._apply_exclusion_mask(frame)
+        annotated = masked_frame.copy()
 
         if self.use_demo_mode or self.model is None:
             self._run_demo_detections(annotated)
         else:
-            self._run_yolo_detections(frame, annotated)
+            self._run_yolo_detections(masked_frame, annotated)
 
-        # Kinematic live scoring: sample every 3rd raw frame into the rolling
+        # Kinematic live scoring: sample every 3rd masked frame into the rolling
         # 32-frame window, and score in a background thread when due.
         if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
             if self.frame_count % 3 == 0:
-                self._kinematic_frames.append(frame.copy())
+                self._kinematic_frames.append(masked_frame.copy())
             self._maybe_trigger_kinematic_score(annotated)
 
         self._fps_times.append(time.time() - t0)
@@ -481,6 +676,7 @@ class Detector:
                 1.0 / (sum(self._fps_times) / len(self._fps_times)), 1
             )
 
+        self._draw_zone_overlays(annotated)
         self._draw_hud(annotated)
         if not self.benchmark_mode:
             self._frame_buffer.append(annotated.copy())
@@ -834,15 +1030,19 @@ class Detector:
         source_touch = False
         holding_now = False
 
-        # Custom zone can be used as a "source zone" (shelves/freezers/racks).
-        zone_pts = None
-        if getattr(self, "custom_zone", None) and len(self.custom_zone) > 2:
-            H, W = snap.shape[:2]
-            zone_pts = np.array([[(p["x"] * W), (p["y"] * H)] for p in self.custom_zone], np.int32)
+        # Merchandise (shelf) zones act as explicit "source zones" (shelves/freezers/racks).
+        H, W = snap.shape[:2]
+        _, _, merch_polys = self._ensure_zone_cache(H, W)
+        # Fallback if a caller directly mutated self.custom_zone without set_zones/set_custom_zone
+        if not merch_polys and getattr(self, "custom_zone", None) and len(self.custom_zone) > 2:
+            legacy_pts = np.array([[(p["x"] * W), (p["y"] * H)] for p in self.custom_zone], np.int32)
+            merch_polys = [("Shelf Zone", legacy_pts)]
 
         for wx, wy in wrists:
-            if zone_pts is not None and cv2.pointPolygonTest(zone_pts, (wx, wy), False) >= 0:
-                source_touch = True
+            for _, zone_pts in merch_polys:
+                if cv2.pointPolygonTest(zone_pts, (wx, wy), False) >= 0:
+                    source_touch = True
+                    break
 
             for _, _, fixture_box in source_fixtures:
                 if wrist_in_box(wx, wy, fixture_box, pad=16):

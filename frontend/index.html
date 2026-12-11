@@ -176,10 +176,13 @@
                     </div>
                 </div>
                 <div class="flex items-center gap-4">
-                    <div class="flex gap-2">
-                        <button id="btn-draw-zone" onclick="toggleZoneDrawMode()"
-                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone
+                    <div class="flex gap-2 items-center">
+                        <button id="btn-zones-drawer" onclick="toggleZonesDrawer()"
+                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-[14px]">layers</span>
+                            <span>Zones</span>
+                            <span id="zones-count-badge"
+                                class="bg-fuchsia-500/30 text-fuchsia-200 text-[10px] px-1.5 py-0.5 rounded-full font-mono leading-none">0</span>
                         </button>
                         <button onclick="triggerUpload()"
                             class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
@@ -252,13 +255,13 @@
                         <img id="video-stream" src=""
                             class="absolute inset-0 w-full h-full object-contain hidden z-10" />
 
-                        <!-- Zone Drawing Canvas -->
+                        <!-- Zone Drawing & Outline Overlay Canvas -->
                         <canvas id="zone-canvas"
-                            class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
+                            class="absolute inset-0 w-full h-full z-[14] pointer-events-none hidden cursor-crosshair"></canvas>
 
                         <!-- Alert video player (takes over main feed) -->
                         <video id="main-alert-video" src=""
-                            class="absolute inset-0 w-full h-full object-contain hidden z-15" controls autoplay
+                            class="absolute inset-0 w-full h-full object-contain hidden z-[15]" controls autoplay
                             loop></video>
 
                         <!-- Overlay button to back out of alert review -->
@@ -295,6 +298,111 @@
 
                     </div>
                 </div>
+
+                <!-- Docked Collapsible Zone Manager Drawer -->
+                <aside id="zone-manager-drawer"
+                    class="hidden w-80 border-l border-primary/10 bg-panel-dark flex-col shrink-0">
+                    <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
+                        <div class="flex items-center gap-2">
+                            <span class="material-symbols-outlined text-fuchsia-400 text-lg">layers</span>
+                            <h2 class="font-bold text-xs tracking-widest uppercase text-slate-200">Zone Manager</h2>
+                        </div>
+                        <button onclick="toggleZonesDrawer(false)" class="text-slate-400 hover:text-white"
+                            title="Close Zone Manager">
+                            <span class="material-symbols-outlined text-base">close</span>
+                        </button>
+                    </div>
+
+                    <div class="p-4 border-b border-primary/10 space-y-3 shrink-0">
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                                Zone Type
+                            </label>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button id="mode-exclusion-btn" type="button" onclick="setDraftZoneType('exclusion')"
+                                    class="px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors bg-rose-950/60 border-rose-500 text-rose-200">
+                                    <span class="material-symbols-outlined text-[15px]">visibility_off</span>
+                                    <span>Privacy Mask</span>
+                                </button>
+                                <button id="mode-merchandise-btn" type="button" onclick="setDraftZoneType('merchandise')"
+                                    class="px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors bg-slate-800/70 border-slate-700 text-slate-400 hover:text-slate-200">
+                                    <span class="material-symbols-outlined text-[15px]">inventory_2</span>
+                                    <span>Shelf Zone</span>
+                                </button>
+                            </div>
+                            <p id="zone-mode-hint" class="text-[11px] text-slate-400 mt-1.5 leading-snug">
+                                Solid black mask applied before inference, live stream, and recordings.
+                            </p>
+                        </div>
+
+                        <div>
+                            <label for="zone-name-input"
+                                class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                Zone Label
+                            </label>
+                            <input id="zone-name-input" type="text" maxlength="80"
+                                placeholder="e.g. Checkout PIN Pad"
+                                class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:ring-1 focus:ring-primary focus:border-primary" />
+                        </div>
+
+                        <div id="zone-draw-idle-controls">
+                            <button id="btn-start-draw" type="button" onclick="startZoneDrawing()"
+                                class="w-full py-2 bg-primary hover:bg-primary/90 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors">
+                                <span class="material-symbols-outlined text-sm">draw</span>
+                                <span>Draw New Polygon</span>
+                            </button>
+                        </div>
+
+                        <div id="zone-draw-active-controls" class="hidden space-y-2">
+                            <div
+                                class="bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 text-[11px] text-amber-200 flex items-center justify-between">
+                                <span>Click video to add points</span>
+                                <span id="draft-vertex-count" class="font-mono font-bold">0 pts</span>
+                            </div>
+                            <div class="grid grid-cols-3 gap-1.5">
+                                <button id="btn-undo-vertex" type="button" onclick="undoLastVertex()" disabled
+                                    class="py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-600 text-slate-200 rounded text-xs font-semibold flex items-center justify-center gap-1">
+                                    <span class="material-symbols-outlined text-[14px]">undo</span>Undo
+                                </button>
+                                <button id="btn-save-zone" type="button" onclick="saveDraftZone()" disabled
+                                    class="py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded text-xs font-bold flex items-center justify-center gap-1">
+                                    <span class="material-symbols-outlined text-[14px]">check</span>Save
+                                </button>
+                                <button id="btn-cancel-draw" type="button" onclick="cancelZoneDrawing()"
+                                    class="py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 rounded text-xs font-semibold">
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="pt-1 flex items-center justify-between border-t border-slate-800/80">
+                            <label for="toggle-zone-outlines"
+                                class="text-xs text-slate-300 flex items-center gap-2 cursor-pointer select-none">
+                                <input id="toggle-zone-outlines" type="checkbox" checked
+                                    onchange="toggleZoneOutlines(this.checked)"
+                                    class="rounded bg-slate-900 border-slate-600 text-primary focus:ring-primary" />
+                                <span>Show zone outlines</span>
+                            </label>
+                            <span class="text-[10px] text-slate-500">Masks stay active</span>
+                        </div>
+                    </div>
+
+                    <div class="px-4 py-2.5 border-b border-primary/10 flex items-center justify-between shrink-0">
+                        <span id="zones-list-heading"
+                            class="text-[10px] font-bold uppercase tracking-widest text-slate-400">Saved Zones (0)</span>
+                        <button id="btn-clear-zones" type="button" onclick="clearAllZones()"
+                            class="text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-rose-400 transition-colors disabled:opacity-40"
+                            disabled>
+                            Clear All
+                        </button>
+                    </div>
+
+                    <div id="zones-list" class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2">
+                        <div class="text-center text-slate-500 text-xs py-8 px-4">
+                            No zones configured yet. Add a Privacy Mask or Shelf Zone above.
+                        </div>
+                    </div>
+                </aside>
 
                 <!-- Right Sidebar: Alerts -->
                 <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
@@ -451,7 +559,7 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        window.API_URL = localStorage.getItem('API_URL') || (window.location.origin && window.location.origin !== 'null' ? window.location.origin : 'http://localhost:8000');
         let ws = null;
 
         // --- NAVIGATION LOGIC ---
@@ -569,7 +677,8 @@
             if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
             if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
             if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+                const analyticsTotal = document.getElementById('analytics-total');
+                if (analyticsTotal) analyticsTotal.textContent = data.total_alerts;
             }
             if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
         }
@@ -852,128 +961,463 @@
             }).catch(() => { });
         }
 
-        // --- ZONE DRAWING LOGIC ---
+        // --- MULTI-ZONE MANAGER LOGIC ---
+        let savedZones = [];
+        let zonesDrawerOpen = false;
         let isDrawingZone = false;
-        let zonePoints = [];
+        let draftZoneType = 'exclusion';
+        let draftPoints = []; // Normalized {x, y} in [0, 1] relative to rendered video frame
+        let showZoneOutlines = true;
 
-        function toggleZoneDrawMode() {
-            const btn = document.getElementById('btn-draw-zone');
-            const canvas = document.getElementById('zone-canvas');
-            const videoEmpty = document.getElementById('video-empty');
+        function toggleZonesDrawer(forceState) {
+            const drawer = document.getElementById('zone-manager-drawer');
+            const btn = document.getElementById('btn-zones-drawer');
+            zonesDrawerOpen = typeof forceState === 'boolean' ? forceState : !zonesDrawerOpen;
 
-            // Cannot draw if no video is active
-            if (!videoEmpty.classList.contains('hidden') && !isDrawingZone) {
-                alert("Please start a video feed first before drawing a zone.");
-                return;
-            }
-
-            isDrawingZone = !isDrawingZone;
-
-            if (isDrawingZone) {
-                // Enter Drawing Mode
+            if (zonesDrawerOpen) {
+                drawer.classList.remove('hidden');
+                drawer.classList.add('flex');
                 btn.classList.replace('bg-fuchsia-900/40', 'bg-fuchsia-600');
                 btn.classList.replace('text-fuchsia-300', 'text-white');
-                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">check</span>Save Zone');
-
-                canvas.classList.remove('hidden', 'pointer-events-none');
-
-                // Match canvas internal resolution to the display size of the bounding box
-                const rect = canvas.getBoundingClientRect();
-                canvas.width = rect.width;
-                canvas.height = rect.height;
-
-                zonePoints = []; // reset
-                drawZonePolygon();
-
+                loadZones();
             } else {
-                // Save and Exit Mode
+                if (isDrawingZone) cancelZoneDrawing();
+                drawer.classList.add('hidden');
+                drawer.classList.remove('flex');
                 btn.classList.replace('bg-fuchsia-600', 'bg-fuchsia-900/40');
                 btn.classList.replace('text-white', 'text-fuchsia-300');
-                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone');
+            }
+            requestAnimationFrame(syncZoneCanvasSize);
+        }
 
-                canvas.classList.add('pointer-events-none');
+        function setDraftZoneType(type) {
+            draftZoneType = type === 'merchandise' ? 'merchandise' : 'exclusion';
+            const exclBtn = document.getElementById('mode-exclusion-btn');
+            const merchBtn = document.getElementById('mode-merchandise-btn');
+            const hint = document.getElementById('zone-mode-hint');
+            const nameInput = document.getElementById('zone-name-input');
 
-                // Send points to backend if there's an actual polygon (>2 points)
-                if (zonePoints.length > 2) {
-                    // Send normalized coordinates (0.0 to 1.0) so they scale independent of video resolution
-                    const normalizedPoints = zonePoints.map(p => ({
-                        x: p.x / canvas.width,
-                        y: p.y / canvas.height
-                    }));
+            if (draftZoneType === 'exclusion') {
+                exclBtn.className = 'px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors bg-rose-950/60 border-rose-500 text-rose-200';
+                merchBtn.className = 'px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors bg-slate-800/70 border-slate-700 text-slate-400 hover:text-slate-200';
+                hint.textContent = 'Solid black mask applied before inference, live stream, and recordings.';
+                nameInput.placeholder = 'e.g. Checkout PIN Pad';
+            } else {
+                merchBtn.className = 'px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors bg-fuchsia-950/60 border-fuchsia-500 text-fuchsia-200';
+                exclBtn.className = 'px-2.5 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors bg-slate-800/70 border-slate-700 text-slate-400 hover:text-slate-200';
+                hint.textContent = 'Monitored merchandise area used for shelf-reach detection.';
+                nameInput.placeholder = 'e.g. Electronics Display Rack';
+            }
+            renderZoneCanvas();
+        }
 
-                    fetch(window.API_URL + '/api/zones', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ zone: normalizedPoints })
-                    }).then(r => r.json()).then(data => {
-                        console.log("Zone saved successfully", data);
-                        // Briefly show a success indicator on the HUD
-                        const hudSource = document.getElementById('hud-source');
-                        const origText = hudSource.textContent;
-                        hudSource.textContent = "ZONE SAVED ✅";
-                        setTimeout(() => { hudSource.textContent = origText; }, 2000);
-                        canvas.classList.add('hidden'); // Clear the overlay after saving
-                    }).catch(e => {
-                        alert("Failed to save zone configuration.");
-                        console.error(e);
-                    });
+        function isVideoFeedActive() {
+            const videoEmpty = document.getElementById('video-empty');
+            const alertVideo = document.getElementById('main-alert-video');
+            return videoEmpty.classList.contains('hidden') && alertVideo.classList.contains('hidden');
+        }
+
+        function getRenderedVideoRect() {
+            const canvas = document.getElementById('zone-canvas');
+            const boxW = canvas.width || canvas.getBoundingClientRect().width;
+            const boxH = canvas.height || canvas.getBoundingClientRect().height;
+            if (!boxW || !boxH) {
+                return { offsetX: 0, offsetY: 0, width: 0, height: 0 };
+            }
+
+            const webcamCanvas = document.getElementById('webcam-canvas');
+            const imgEl = document.getElementById('video-stream');
+            let natW = 0;
+            let natH = 0;
+
+            if (webcamCanvas && !webcamCanvas.classList.contains('hidden')) {
+                natW = webcamCanvas.width;
+                natH = webcamCanvas.height;
+            } else if (imgEl && !imgEl.classList.contains('hidden')) {
+                natW = imgEl.naturalWidth;
+                natH = imgEl.naturalHeight;
+            }
+
+            if (natW > 0 && natH > 0) {
+                const containerAspect = boxW / boxH;
+                const mediaAspect = natW / natH;
+                if (mediaAspect > containerAspect) {
+                    const renderW = boxW;
+                    const renderH = boxW / mediaAspect;
+                    return { offsetX: 0, offsetY: (boxH - renderH) / 2, width: renderW, height: renderH };
                 } else {
-                    // Cleared/Cancelled
-                    fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
-                    canvas.classList.add('hidden');
+                    const renderH = boxH;
+                    const renderW = boxH * mediaAspect;
+                    return { offsetX: (boxW - renderW) / 2, offsetY: 0, width: renderW, height: renderH };
                 }
+            }
+            return { offsetX: 0, offsetY: 0, width: boxW, height: boxH };
+        }
+
+        function syncZoneCanvasSize() {
+            const canvas = document.getElementById('zone-canvas');
+            const container = document.getElementById('video-container');
+            if (!canvas || !container) return;
+            const rect = container.getBoundingClientRect();
+            const targetW = Math.max(1, Math.round(rect.width));
+            const targetH = Math.max(1, Math.round(rect.height));
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+                canvas.width = targetW;
+                canvas.height = targetH;
+            }
+            renderZoneCanvas();
+        }
+
+        function updateDraftControls() {
+            const idleControls = document.getElementById('zone-draw-idle-controls');
+            const activeControls = document.getElementById('zone-draw-active-controls');
+            const countEl = document.getElementById('draft-vertex-count');
+            const undoBtn = document.getElementById('btn-undo-vertex');
+            const saveBtn = document.getElementById('btn-save-zone');
+
+            if (isDrawingZone) {
+                idleControls.classList.add('hidden');
+                activeControls.classList.remove('hidden');
+                countEl.textContent = `${draftPoints.length} pt${draftPoints.length === 1 ? '' : 's'}`;
+                undoBtn.disabled = draftPoints.length === 0;
+                saveBtn.disabled = draftPoints.length < 3;
+            } else {
+                idleControls.classList.remove('hidden');
+                activeControls.classList.add('hidden');
             }
         }
 
-        // Handle canvas clicks
+        function startZoneDrawing() {
+            if (!isVideoFeedActive()) {
+                alert('Please start a video feed first before drawing a zone.');
+                return;
+            }
+            isDrawingZone = true;
+            draftPoints = [];
+            updateDraftControls();
+            syncZoneCanvasSize();
+        }
+
+        function undoLastVertex() {
+            if (!isDrawingZone || draftPoints.length === 0) return;
+            draftPoints.pop();
+            updateDraftControls();
+            renderZoneCanvas();
+        }
+
+        function cancelZoneDrawing() {
+            isDrawingZone = false;
+            draftPoints = [];
+            updateDraftControls();
+            renderZoneCanvas();
+        }
+
+        function toggleZoneOutlines(enabled) {
+            showZoneOutlines = Boolean(enabled);
+            renderZoneCanvas();
+        }
+
+        async function loadZones() {
+            try {
+                const res = await fetch(window.API_URL + '/api/zones');
+                if (!res.ok) return;
+                const data = await res.json();
+                savedZones = Array.isArray(data.zones) ? data.zones : [];
+                renderZonesList();
+                syncZoneCanvasSize();
+            } catch (err) {
+                console.error('Failed to load zones', err);
+            }
+        }
+
+        async function saveDraftZone() {
+            if (!isDrawingZone || draftPoints.length < 3) return;
+            const nameInput = document.getElementById('zone-name-input');
+            const saveBtn = document.getElementById('btn-save-zone');
+            const zoneName = nameInput.value.trim();
+
+            saveBtn.disabled = true;
+            try {
+                const res = await fetch(window.API_URL + '/api/zones', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name: zoneName,
+                        type: draftZoneType,
+                        enabled: true,
+                        points: draftPoints
+                    })
+                });
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    throw new Error(errData.detail || 'Failed to save zone');
+                }
+                const data = await res.json();
+                savedZones = Array.isArray(data.zones) ? data.zones : savedZones;
+                nameInput.value = '';
+                isDrawingZone = false;
+                draftPoints = [];
+                updateDraftControls();
+                renderZonesList();
+                syncZoneCanvasSize();
+
+                const hudSource = document.getElementById('hud-source');
+                if (hudSource) {
+                    const origText = hudSource.textContent;
+                    hudSource.textContent = draftZoneType === 'exclusion' ? 'PRIVACY MASK SAVED' : 'SHELF ZONE SAVED';
+                    setTimeout(() => { hudSource.textContent = origText; }, 2000);
+                }
+            } catch (err) {
+                alert(err.message || 'Failed to save zone configuration.');
+                console.error(err);
+                updateDraftControls();
+            }
+        }
+
+        async function deleteZone(zoneId) {
+            try {
+                const res = await fetch(window.API_URL + '/api/zones/' + encodeURIComponent(zoneId), {
+                    method: 'DELETE'
+                });
+                if (!res.ok) throw new Error('Failed to delete zone');
+                const data = await res.json();
+                savedZones = Array.isArray(data.zones) ? data.zones : savedZones.filter(z => z.id !== zoneId);
+                renderZonesList();
+                renderZoneCanvas();
+            } catch (err) {
+                alert('Failed to delete zone.');
+                console.error(err);
+            }
+        }
+
+        async function clearAllZones() {
+            if (savedZones.length === 0) return;
+            if (!confirm('Remove all saved privacy masks and shelf zones?')) return;
+            try {
+                const res = await fetch(window.API_URL + '/api/zones', { method: 'DELETE' });
+                if (!res.ok) throw new Error('Failed to clear zones');
+                savedZones = [];
+                renderZonesList();
+                renderZoneCanvas();
+            } catch (err) {
+                alert('Failed to clear zones.');
+                console.error(err);
+            }
+        }
+
+        function renderZonesList() {
+            const list = document.getElementById('zones-list');
+            const badge = document.getElementById('zones-count-badge');
+            const heading = document.getElementById('zones-list-heading');
+            const clearBtn = document.getElementById('btn-clear-zones');
+
+            badge.textContent = String(savedZones.length);
+            heading.textContent = `Saved Zones (${savedZones.length})`;
+            clearBtn.disabled = savedZones.length === 0;
+
+            list.replaceChildren();
+            if (savedZones.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'text-center text-slate-500 text-xs py-8 px-4';
+                empty.textContent = 'No zones configured yet. Add a Privacy Mask or Shelf Zone above.';
+                list.appendChild(empty);
+                return;
+            }
+
+            savedZones.forEach(zone => {
+                const isExclusion = zone.type === 'exclusion';
+                const item = document.createElement('div');
+                item.className = 'p-2.5 rounded-lg border bg-background-dark/80 flex items-center justify-between gap-2 ' +
+                    (isExclusion ? 'border-rose-500/30' : 'border-fuchsia-500/30');
+                item.dataset.zoneId = zone.id;
+
+                const info = document.createElement('div');
+                info.className = 'min-w-0 flex-1';
+
+                const topRow = document.createElement('div');
+                topRow.className = 'flex items-center gap-1.5';
+
+                const typeBadge = document.createElement('span');
+                typeBadge.className = isExclusion
+                    ? 'text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 shrink-0'
+                    : 'text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/40 shrink-0';
+                typeBadge.textContent = isExclusion ? 'PRIVACY MASK' : 'SHELF ZONE';
+
+                const nameEl = document.createElement('p');
+                nameEl.className = 'text-xs font-semibold text-slate-100 truncate';
+                nameEl.textContent = zone.name || (isExclusion ? 'Privacy Mask' : 'Shelf Zone');
+                nameEl.title = nameEl.textContent;
+
+                topRow.appendChild(typeBadge);
+                topRow.appendChild(nameEl);
+
+                const meta = document.createElement('p');
+                meta.className = 'text-[10px] text-slate-500 font-mono mt-1';
+                const ptCount = Array.isArray(zone.points) ? zone.points.length : 0;
+                meta.textContent = `${ptCount} vertices • ${zone.enabled === false ? 'Disabled' : 'Active'}`;
+
+                info.appendChild(topRow);
+                info.appendChild(meta);
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'p-1.5 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors shrink-0';
+                delBtn.title = 'Delete zone';
+                delBtn.setAttribute('aria-label', `Delete ${nameEl.textContent}`);
+                delBtn.onclick = () => deleteZone(zone.id);
+
+                const icon = document.createElement('span');
+                icon.className = 'material-symbols-outlined text-base';
+                icon.textContent = 'delete';
+                delBtn.appendChild(icon);
+
+                item.appendChild(info);
+                item.appendChild(delBtn);
+                list.appendChild(item);
+            });
+        }
+
+        function renderZoneCanvas() {
+            const canvas = document.getElementById('zone-canvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            const active = isVideoFeedActive();
+            const shouldShow = active && (isDrawingZone || (showZoneOutlines && savedZones.length > 0));
+            canvas.classList.toggle('hidden', !shouldShow);
+            canvas.classList.toggle('pointer-events-none', !isDrawingZone);
+
+            if (!shouldShow) return;
+
+            const vRect = getRenderedVideoRect();
+            if (vRect.width <= 0 || vRect.height <= 0) return;
+
+            const toCanvasPt = (p) => ({
+                x: vRect.offsetX + p.x * vRect.width,
+                y: vRect.offsetY + p.y * vRect.height
+            });
+
+            // 1) Draw saved zone outlines when enabled
+            if (showZoneOutlines) {
+                savedZones.forEach(zone => {
+                    if (zone.enabled === false || !Array.isArray(zone.points) || zone.points.length < 3) return;
+                    const pts = zone.points.map(toCanvasPt);
+                    const isExclusion = zone.type === 'exclusion';
+
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.moveTo(pts[0].x, pts[0].y);
+                    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+                    ctx.closePath();
+
+                    if (isExclusion) {
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+                        ctx.fill();
+                        ctx.strokeStyle = 'rgba(244, 63, 94, 0.85)';
+                        ctx.lineWidth = 1.5;
+                        ctx.setLineDash([4, 4]);
+                        ctx.stroke();
+                    } else {
+                        ctx.fillStyle = 'rgba(217, 70, 239, 0.10)';
+                        ctx.fill();
+                        ctx.strokeStyle = '#d946ef';
+                        ctx.lineWidth = 2;
+                        ctx.setLineDash([6, 4]);
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                });
+            }
+
+            // 2) Draw active draft polygon
+            if (isDrawingZone && draftPoints.length > 0) {
+                const pts = draftPoints.map(toCanvasPt);
+                const isExclusion = draftZoneType === 'exclusion';
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+                if (pts.length > 2) {
+                    ctx.closePath();
+                    ctx.fillStyle = isExclusion ? 'rgba(0, 0, 0, 0.65)' : 'rgba(217, 70, 239, 0.22)';
+                    ctx.fill();
+                }
+
+                ctx.strokeStyle = isExclusion ? '#f43f5e' : '#d946ef';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([6, 4]);
+                ctx.stroke();
+
+                ctx.setLineDash([]);
+                pts.forEach((p, idx) => {
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, idx === pts.length - 1 ? 5 : 4, 0, Math.PI * 2);
+                    ctx.fillStyle = isExclusion ? '#fda4af' : '#f0abfc';
+                    ctx.fill();
+                    ctx.strokeStyle = isExclusion ? '#f43f5e' : '#d946ef';
+                    ctx.stroke();
+                });
+                ctx.restore();
+            }
+        }
+
+        // Handle pointer clicks on #zone-canvas mapped against the object-contain rendered video rect
         document.getElementById('zone-canvas').addEventListener('click', (e) => {
             if (!isDrawingZone) return;
             const canvas = document.getElementById('zone-canvas');
             const rect = canvas.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
+            const scaleX = canvas.width / (rect.width || 1);
+            const scaleY = canvas.height / (rect.height || 1);
+            const cx = (e.clientX - rect.left) * scaleX;
+            const cy = (e.clientY - rect.top) * scaleY;
 
-            zonePoints.push({ x, y });
-            drawZonePolygon();
+            const vRect = getRenderedVideoRect();
+            if (vRect.width <= 0 || vRect.height <= 0) return;
+
+            // Ignore clicks in letterbox/pillarbox margins outside the rendered video frame
+            const tol = 2;
+            if (
+                cx < vRect.offsetX - tol ||
+                cx > vRect.offsetX + vRect.width + tol ||
+                cy < vRect.offsetY - tol ||
+                cy > vRect.offsetY + vRect.height + tol
+            ) {
+                return;
+            }
+
+            const nx = Math.max(0, Math.min(1, (cx - vRect.offsetX) / vRect.width));
+            const ny = Math.max(0, Math.min(1, (cy - vRect.offsetY) / vRect.height));
+            draftPoints.push({ x: Number(nx.toFixed(6)), y: Number(ny.toFixed(6)) });
+            updateDraftControls();
+            renderZoneCanvas();
         });
 
-        function drawZonePolygon() {
-            const canvas = document.getElementById('zone-canvas');
-            const ctx = canvas.getContext('2d');
-
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-            if (zonePoints.length === 0) return;
-
-            // Draw points & lines
-            ctx.beginPath();
-            ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
-            for (let i = 1; i < zonePoints.length; i++) {
-                ctx.lineTo(zonePoints[i].x, zonePoints[i].y);
+        document.addEventListener('keydown', (e) => {
+            if (!isDrawingZone) return;
+            const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea') return;
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+                e.preventDefault();
+                undoLastVertex();
+            } else if (e.key === 'Backspace') {
+                e.preventDefault();
+                undoLastVertex();
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelZoneDrawing();
             }
+        });
 
-            // Close the polygon physically while drawing so it's clear
-            if (zonePoints.length > 2) {
-                ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
-                ctx.fillStyle = 'rgba(217, 70, 239, 0.2)'; // Fuchsia tint
-                ctx.fill();
+        window.addEventListener('resize', syncZoneCanvasSize);
+        if (typeof ResizeObserver !== 'undefined') {
+            const videoContainer = document.getElementById('video-container');
+            if (videoContainer) {
+                new ResizeObserver(() => syncZoneCanvasSize()).observe(videoContainer);
             }
-
-            ctx.strokeStyle = '#d946ef'; // Fuchsia line
-            ctx.lineWidth = 2;
-            ctx.setLineDash([5, 5]);
-            ctx.stroke();
-
-            // Draw anchor dots
-            ctx.setLineDash([]);
-            zonePoints.forEach(p => {
-                ctx.beginPath();
-                ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-                ctx.fillStyle = '#f0abfc';
-                ctx.fill();
-                ctx.stroke();
-            });
         }
+        document.getElementById('video-stream').addEventListener('load', syncZoneCanvasSize);
 
         // --- SOURCE SWITCHING ---
         function triggerUpload() { document.getElementById('upload-input').click(); }
@@ -1115,6 +1559,7 @@
             img.src = window.API_URL + '/video_feed?t=' + Date.now();
             img.classList.remove('hidden');
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
+            requestAnimationFrame(syncZoneCanvasSize);
         }
 
         function connectColab() {
@@ -1129,6 +1574,7 @@
 
         // --- INIT ---
         connectWS();
+        loadZones();
         fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
             if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
         }).catch(() => { });

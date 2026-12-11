@@ -37,6 +37,47 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(config.detector_weights, "yolo26s.pt")
         self.assertEqual(config.pose_weights, "yolo26s-pose.pt")
 
+    def test_kinematic_zone_and_object_mode_defaults(self):
+        config = load_runtime_config({})
+        self.assertEqual(config.kinematic_zone_min_frames, 1)
+        self.assertEqual(config.kinematic_object_mode, "off")
+        as_dict = config.as_dict()
+        self.assertEqual(as_dict["kinematic_zone_min_frames"], 1)
+        self.assertEqual(as_dict["kinematic_object_mode"], "off")
+
+    def test_kinematic_zone_and_object_mode_overrides_and_validation(self):
+        config = load_runtime_config(
+            {
+                "DETECTOR_KINEMATIC_ZONE_MIN_FRAMES": "4",
+                "DETECTOR_KINEMATIC_OBJECT_MODE": "ON_TRIGGER",
+            }
+        )
+        self.assertEqual(config.kinematic_zone_min_frames, 4)
+        self.assertEqual(config.kinematic_object_mode, "on_trigger")
+        self.assertIn("kin_zone_min=4", config.summary_line())
+        self.assertIn("kin_obj=on_trigger", config.summary_line())
+
+        always_cfg = load_runtime_config({"DETECTOR_KINEMATIC_OBJECT_MODE": "always"})
+        self.assertEqual(always_cfg.kinematic_object_mode, "always")
+
+        invalid_cfg = load_runtime_config(
+            {
+                "DETECTOR_KINEMATIC_ZONE_MIN_FRAMES": "0",
+                "DETECTOR_KINEMATIC_OBJECT_MODE": "bogus",
+            }
+        )
+        self.assertEqual(invalid_cfg.kinematic_zone_min_frames, 1)
+        self.assertEqual(invalid_cfg.kinematic_object_mode, "off")
+
+        non_int_cfg = load_runtime_config(
+            {
+                "DETECTOR_KINEMATIC_ZONE_MIN_FRAMES": "not-an-int",
+                "DETECTOR_KINEMATIC_OBJECT_MODE": "",
+            }
+        )
+        self.assertEqual(non_int_cfg.kinematic_zone_min_frames, 1)
+        self.assertEqual(non_int_cfg.kinematic_object_mode, "off")
+
 
 if __name__ == "__main__":
     unittest.main()

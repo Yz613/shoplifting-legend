@@ -401,7 +401,7 @@ async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=31536000",
+        "Cache-Control": "private, no-store",
     })
 
 # ── WebSocket ──────────────────────────────────────────────────────────────────

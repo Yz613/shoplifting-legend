@@ -44,6 +44,14 @@ except ImportError:
 # We use a thread pool to avoid blocking the main async FastAPI event loop when sending synchronous SMTP/Twilio HTTP requests.
 _executor = ThreadPoolExecutor(max_workers=5)
 
+def build_dashboard_review_notice() -> str:
+    """Return a sign-in notice for outbound alerts without exposing direct video links."""
+    app_base_url = (os.environ.get("APP_BASE_URL") or "").strip().rstrip("/")
+    if app_base_url:
+        return f"Sign in to the dashboard to review this alert: {app_base_url}"
+    return "Sign in to the dashboard to review this alert."
+
+
 class NotificationService:
     @staticmethod
     def _send_sms_sync(body: str) -> bool:
@@ -92,6 +100,7 @@ class NotificationService:
         Asynchronously formats and sends the alert to all configured channels.
         Pushes blocking network I/O into the executor thread pool.
         """
+        del video_url  # Never embed direct video links in outbound email/SMS bodies.
         camera = alert_dict.get('camera_id', 'Unknown Camera')
         confidence = alert_dict.get('confidence', 0.0)
         desc = alert_dict.get('description', 'Suspicious activity detected.')
@@ -103,10 +112,7 @@ class NotificationService:
         body += f"Location: {camera}\n"
         body += f"Action: {desc}\n"
         body += f"Confidence: {int(confidence * 100)}%\n"
-        
-        if video_url:
-            body += f"\nReview Incident Video:\n{video_url}\n"
-        
+        body += f"\n{build_dashboard_review_notice()}\n"
         body += "\nPlease review immediately."
 
         # Fire and forget both network requests on background threads

@@ -10,6 +10,7 @@ ensemble combining:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -130,44 +131,73 @@ def _crop_motion(gray_curr: np.ndarray, gray_prev: Optional[np.ndarray], box: Tu
     return float(np.mean(diff) / 255.0)
 
 
-def _sequence_from_frames(
-    frames: list,
-    pose_model: YOLO,
+@dataclass(frozen=True)
+class KinematicObservation:
+    """Immutable per-frame pose detections and grayscale image for kinematic scoring."""
+
+    boxes_xyxy: np.ndarray
+    kpts_xy: np.ndarray
+    kpts_cf: np.ndarray
+    n_people: int
+    gray: np.ndarray
+
+
+def observation_from_pose_result(res: Any, gray: np.ndarray) -> KinematicObservation:
+    """Extract detached numpy pose arrays from an ultralytics Results object."""
+    if res is None:
+        boxes = np.zeros((0, 4), dtype=np.float32)
+        kpts_xy = np.zeros((0, 17, 2), dtype=np.float32)
+        kpts_cf = np.zeros((0, 17), dtype=np.float32)
+        n_people = 0
+    else:
+        boxes = (
+            res.boxes.xyxy.cpu().numpy().copy()
+            if res.boxes is not None and len(res.boxes) > 0
+            else np.zeros((0, 4), dtype=np.float32)
+        )
+        kpts_xy = (
+            res.keypoints.xy.cpu().numpy().copy()
+            if res.keypoints is not None and len(res.keypoints) > 0
+            else np.zeros((0, 17, 2), dtype=np.float32)
+        )
+        kpts_cf = (
+            res.keypoints.conf.cpu().numpy().copy()
+            if (res.keypoints is not None and res.keypoints.conf is not None and len(res.keypoints.conf) > 0)
+            else np.ones((len(kpts_xy), 17), dtype=np.float32)
+        )
+        n_people = int(len(res.boxes)) if res.boxes is not None else 0
+    return KinematicObservation(
+        boxes_xyxy=boxes,
+        kpts_xy=kpts_xy,
+        kpts_cf=kpts_cf,
+        n_people=n_people,
+        gray=gray,
+    )
+
+
+def _sequence_from_observations(
+    observations: list[KinematicObservation],
     n_frames: int = 32,
-    imgsz: int = 384,
 ) -> np.ndarray:
-    """Build a (n_frames, 72) kinematic sequence from in-memory BGR frames.
+    """Build a (n_frames, 72) kinematic sequence from pre-extracted pose observations.
 
-    Shared by extract_video_sequence (video file) and extract_frames_sequence
-    (live frames). If more than n_frames are supplied, take n_frames evenly
-    spaced across them; if fewer, the last valid frame is repeated (see below).
+    Each entry in ``observations`` provides per-frame ``(boxes_xyxy, kpts_xy,
+    kpts_cf, n_people)`` and a precomputed grayscale frame, avoiding redundant
+    pose inference and BGR->GRAY conversion in live streaming mode.
     """
-    if not frames:
+    if not observations:
         return np.zeros((n_frames, SEQ_DIM), dtype=np.float32)
-    if len(frames) > n_frames:
-        idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
-        frames = [frames[int(i)] for i in idxs]
-
-
-    # Run pose inference in mini-batches for speed
-    results = []
-    batch_size = 8
-    for i in range(0, len(frames), batch_size):
-        batch = frames[i : i + batch_size]
-        res = pose_model.predict(batch, imgsz=imgsz, conf=0.20, verbose=False)
-        results.extend(res)
+    if len(observations) > n_frames:
+        idxs = np.linspace(0, len(observations) - 1, n_frames).round().astype(int)
+        observations = [observations[int(i)] for i in idxs]
 
     # Track persons across frames with simple IoU + center proximity matching
     # and pick the most active / consistently visible shopper.
     tracks: list[Dict[str, Any]] = []
-    for t, res in enumerate(results):
-        boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None and len(res.boxes) > 0 else np.zeros((0, 4))
-        kpts_xy = res.keypoints.xy.cpu().numpy() if res.keypoints is not None and len(res.keypoints) > 0 else np.zeros((0, 17, 2))
-        kpts_cf = (
-            res.keypoints.conf.cpu().numpy()
-            if (res.keypoints is not None and res.keypoints.conf is not None and len(res.keypoints.conf) > 0)
-            else np.ones((len(kpts_xy), 17), dtype=np.float32)
-        )
+    for t, obs in enumerate(observations):
+        boxes = obs.boxes_xyxy
+        kpts_xy = obs.kpts_xy
+        kpts_cf = obs.kpts_cf
         n_det = min(len(boxes), len(kpts_xy))
         used_tracks = set()
         for d in range(n_det):
@@ -204,40 +234,39 @@ def _sequence_from_frames(
         best_tr = None
         best_val = -1.0
         for tr in tracks:
-            obs = tr["obs"]
-            if len(obs) < 2:
-                score = float(len(obs)) * 0.1
+            obs_map = tr["obs"]
+            if len(obs_map) < 2:
+                score = float(len(obs_map)) * 0.1
             else:
-                ts = sorted(obs.keys())
+                ts = sorted(obs_map.keys())
                 wrist_motion = 0.0
                 areas = []
                 for idx in range(len(ts)):
-                    b, kxy, kcf = obs[ts[idx]]
+                    b, kxy, kcf = obs_map[ts[idx]]
                     h_box = max(1.0, b[3] - b[1])
                     areas.append((b[2] - b[0]) * h_box)
                     if idx > 0:
-                        _, pkxy, pkcf = obs[ts[idx - 1]]
+                        _, pkxy, pkcf = obs_map[ts[idx - 1]]
                         for wj in (L_WRIST, R_WRIST):
                             if kcf[wj] > 0.2 and pkcf[wj] > 0.2:
                                 wrist_motion += float(np.linalg.norm(kxy[wj] - pkxy[wj])) / h_box
                 mean_area = float(np.mean(areas)) if areas else 0.0
-                score = len(obs) * (1.0 + 0.6 * wrist_motion) * (1.0 + 0.15 * np.log1p(mean_area / 1000.0))
+                score = len(obs_map) * (1.0 + 0.6 * wrist_motion) * (1.0 + 0.15 * np.log1p(mean_area / 1000.0))
             if score > best_val:
                 best_val = score
                 best_tr = tr
         if best_tr is not None:
             chosen_obs = best_tr["obs"]
 
-    # Precompute grayscale frames for motion energy
-    grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
-    h_img, w_img = grays[0].shape
+    h_img, w_img = observations[0].gray.shape
 
     base = np.zeros((n_frames, BASE_DIM), dtype=np.float32)
     last_valid = None
     prev_box = None
 
-    for t in range(len(frames)):
-        gray_prev = grays[t - 1] if t > 0 else None
+    for t in range(len(observations)):
+        gray_curr = observations[t].gray
+        gray_prev = observations[t - 1].gray if t > 0 else None
         if t not in chosen_obs:
             if last_valid is not None:
                 base[t] = last_valid * 0.92  # gentle decay when briefly occluded
@@ -298,10 +327,10 @@ def _sequence_from_frames(
 
         # Local motion energy around left wrist, right wrist, torso, and full person crop
         rad = max(8, int(0.35 * torso_h))
-        l_wmot = _crop_motion(grays[t], gray_prev, (int(lw[0] - rad), int(lw[1] - rad), int(lw[0] + rad), int(lw[1] + rad))) if kcf[L_WRIST] > 0.15 else 0.0
-        r_wmot = _crop_motion(grays[t], gray_prev, (int(rw[0] - rad), int(rw[1] - rad), int(rw[0] + rad), int(rw[1] + rad))) if kcf[R_WRIST] > 0.15 else 0.0
-        torso_mot = _crop_motion(grays[t], gray_prev, (int(t_x1), int(t_y1), int(t_x2), int(t_y2)))
-        person_mot = _crop_motion(grays[t], gray_prev, (int(bx1), int(by1), int(bx2), int(by2)))
+        l_wmot = _crop_motion(gray_curr, gray_prev, (int(lw[0] - rad), int(lw[1] - rad), int(lw[0] + rad), int(lw[1] + rad))) if kcf[L_WRIST] > 0.15 else 0.0
+        r_wmot = _crop_motion(gray_curr, gray_prev, (int(rw[0] - rad), int(rw[1] - rad), int(rw[0] + rad), int(rw[1] + rad))) if kcf[R_WRIST] > 0.15 else 0.0
+        torso_mot = _crop_motion(gray_curr, gray_prev, (int(t_x1), int(t_y1), int(t_x2), int(t_y2)))
+        person_mot = _crop_motion(gray_curr, gray_prev, (int(bx1), int(by1), int(bx2), int(by2)))
 
         # Inter-wrist distance, head yaw proxy, torso lean, shoulder width ratio
         inter_wrist = float(np.linalg.norm(lw - rw)) / torso_h if (kcf[L_WRIST] > 0.15 and kcf[R_WRIST] > 0.15) else 1.0
@@ -320,7 +349,7 @@ def _sequence_from_frames(
             center_speed = 0.0
         prev_box = box
 
-        n_people = float(len(results[t].boxes)) if results[t].boxes is not None else 0.0
+        n_people = float(observations[t].n_people)
         mean_kcf = float(np.mean(kcf))
 
         vec = np.array(
@@ -368,14 +397,47 @@ def _sequence_from_frames(
         last_valid = vec
 
     # Pad if video had fewer than n_frames
-    if len(frames) < n_frames and last_valid is not None:
-        for t in range(len(frames), n_frames):
+    if len(observations) < n_frames and last_valid is not None:
+        for t in range(len(observations), n_frames):
             base[t] = last_valid
 
     deltas = np.zeros_like(base)
     deltas[1:] = base[1:] - base[:-1]
     seq = np.concatenate([base, deltas], axis=1).astype(np.float32)
     return np.nan_to_num(seq, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def _sequence_from_frames(
+    frames: list,
+    pose_model: YOLO,
+    n_frames: int = 32,
+    imgsz: int = 384,
+) -> np.ndarray:
+    """Build a (n_frames, 72) kinematic sequence from in-memory BGR frames.
+
+    Shared by extract_video_sequence (video file) and extract_frames_sequence
+    (live frames). If more than n_frames are supplied, take n_frames evenly
+    spaced across them; if fewer, the last valid frame is repeated (see below).
+    """
+    if not frames:
+        return np.zeros((n_frames, SEQ_DIM), dtype=np.float32)
+    if len(frames) > n_frames:
+        idxs = np.linspace(0, len(frames) - 1, n_frames).round().astype(int)
+        frames = [frames[int(i)] for i in idxs]
+
+    # Run pose inference in mini-batches for speed
+    results = []
+    batch_size = 8
+    for i in range(0, len(frames), batch_size):
+        batch = frames[i : i + batch_size]
+        res = pose_model.predict(batch, imgsz=imgsz, conf=0.20, verbose=False)
+        results.extend(res)
+
+    observations = [
+        observation_from_pose_result(res, cv2.cvtColor(f, cv2.COLOR_BGR2GRAY))
+        for res, f in zip(results, frames)
+    ]
+    return _sequence_from_observations(observations, n_frames=n_frames)
 
 
 def extract_video_sequence(
@@ -621,11 +683,12 @@ class KinematicShopliftingClassifier:
         nn_weight: float = 0.50,
         imgsz: int = 384,
         n_frames: int = 32,
+        load_pose_model: bool = True,
     ):
         self.nn_weight = float(nn_weight)
         self.imgsz = int(imgsz)
         self.n_frames = int(n_frames)
-        self.pose_model = YOLO(pose_weights)
+        self.pose_model = YOLO(pose_weights) if load_pose_model else None
 
         ckpt = torch.load(nn_checkpoint_path, map_location="cpu", weights_only=False)
         self.nn_folds = []
@@ -679,6 +742,11 @@ class KinematicShopliftingClassifier:
         }
 
     def predict_video(self, video_path: str, threshold: float = 0.50) -> Dict[str, Any]:
+        if self.pose_model is None:
+            raise RuntimeError(
+                "KinematicShopliftingClassifier was initialized with load_pose_model=False; "
+                "cannot run pose inference in predict_video(). Use predict_observations() instead."
+            )
         seq = extract_video_sequence(
             video_path=video_path,
             pose_model=self.pose_model,
@@ -695,11 +763,32 @@ class KinematicShopliftingClassifier:
         """Score a list of in-memory BGR frames; same result dict as
         predict_video (probability, nn_probability, tree_probability,
         is_shoplifting, threshold), without a video_path entry."""
+        if self.pose_model is None:
+            raise RuntimeError(
+                "KinematicShopliftingClassifier was initialized with load_pose_model=False; "
+                "cannot run pose inference in predict_frames(). Use predict_observations() instead."
+            )
         seq = extract_frames_sequence(
             frames,
             pose_model=self.pose_model,
             n_frames=self.n_frames,
             imgsz=self.imgsz,
+        )
+        scores = self.predict_proba_from_sequence(seq)
+        scores["is_shoplifting"] = bool(scores["probability"] >= threshold)
+        scores["threshold"] = float(threshold)
+        return scores
+
+    def predict_observations(
+        self,
+        observations: list[KinematicObservation],
+        threshold: float = 0.50,
+    ) -> Dict[str, Any]:
+        """Score pre-extracted pose observations + grayscale frames without
+        re-running pose inference; same result dict as predict_frames."""
+        seq = _sequence_from_observations(
+            list(observations),
+            n_frames=self.n_frames,
         )
         scores = self.predict_proba_from_sequence(seq)
         scores["is_shoplifting"] = bool(scores["probability"] >= threshold)

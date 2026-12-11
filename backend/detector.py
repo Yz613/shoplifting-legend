@@ -13,7 +13,11 @@ from typing import Optional, Generator
 import os
 import cv2
 import numpy as np
-import torch
+
+try:
+    import torch
+except ImportError:
+    torch = None
 
 try:
     from ultralytics import YOLO
@@ -85,6 +89,96 @@ def _iou(a, b) -> float:
 
 def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
+
+
+# ── Pose-based face blurring helpers ──────────────────────────────────────────
+HEAD_KEYPOINT_INDICES = (0, 1, 2, 3, 4)  # COCO: nose, left_eye, right_eye, left_ear, right_ear
+
+
+def compute_head_region(
+    person_box,
+    head_keypoints: Optional[list] = None,
+    frame_shape: tuple = (0, 0),
+) -> Optional[tuple[int, int, int, int]]:
+    """Derive a head bounding box (x1, y1, x2, y2) from YOLO-pose head keypoints.
+
+    Falls back to the upper 25% of the person bounding box when head keypoints
+    are occluded or unavailable.
+    """
+    if not person_box or len(person_box) < 4 or len(frame_shape) < 2:
+        return None
+    H, W = int(frame_shape[0]), int(frame_shape[1])
+    if H <= 0 or W <= 0:
+        return None
+
+    px1 = max(0.0, min(float(W), float(person_box[0])))
+    py1 = max(0.0, min(float(H), float(person_box[1])))
+    px2 = max(0.0, min(float(W), float(person_box[2])))
+    py2 = max(0.0, min(float(H), float(person_box[3])))
+    pw = px2 - px1
+    ph = py2 - py1
+    if pw < 2.0 or ph < 2.0:
+        return None
+
+    valid_pts = []
+    if head_keypoints:
+        for pt in head_keypoints:
+            if pt is None or len(pt) < 2:
+                continue
+            kx, ky = float(pt[0]), float(pt[1])
+            if kx > 0.0 and ky > 0.0 and 0.0 <= kx <= W and 0.0 <= ky <= H:
+                valid_pts.append((kx, ky))
+
+    if valid_pts:
+        xs = [p[0] for p in valid_pts]
+        ys = [p[1] for p in valid_pts]
+        kx1, kx2 = min(xs), max(xs)
+        ky1, ky2 = min(ys), max(ys)
+        cx = (kx1 + kx2) * 0.5
+        cy = (ky1 + ky2) * 0.5
+
+        half_w = max((kx2 - kx1) * 0.85 + 8.0, pw * 0.24, ph * 0.08)
+        half_h = max((ky2 - ky1) * 0.95 + 8.0, half_w * 1.15, ph * 0.10)
+
+        hx1 = int(max(0.0, max(px1 - pw * 0.05, cx - half_w)))
+        hx2 = int(min(float(W), min(px2 + pw * 0.05, cx + half_w)))
+        hy1 = int(max(0.0, max(py1 - ph * 0.05, cy - half_h)))
+        hy2 = int(min(float(H), min(py2, cy + half_h)))
+    else:
+        # Fallback when head keypoints are occluded: upper portion of person bbox.
+        inset_x = pw * 0.15 if pw >= 20.0 else 0.0
+        hx1 = int(max(0.0, px1 + inset_x))
+        hx2 = int(min(float(W), px2 - inset_x))
+        hy1 = int(max(0.0, py1))
+        hy2 = int(min(float(H), py1 + ph * 0.25))
+
+    if hx2 <= hx1 or hy2 <= hy1:
+        return None
+    return (hx1, hy1, hx2, hy2)
+
+
+def blur_head_regions(frame: np.ndarray, regions: list[tuple[int, int, int, int]]) -> np.ndarray:
+    """Apply Gaussian blur in-place to each (x1, y1, x2, y2) head ROI on `frame`."""
+    if frame is None or not regions:
+        return frame
+    H, W = frame.shape[:2]
+    for region in regions:
+        if not region or len(region) < 4:
+            continue
+        x1 = max(0, min(W, int(region[0])))
+        y1 = max(0, min(H, int(region[1])))
+        x2 = max(0, min(W, int(region[2])))
+        y2 = max(0, min(H, int(region[3])))
+        rw = x2 - x1
+        rh = y2 - y1
+        if rw < 2 or rh < 2:
+            continue
+        roi = frame[y1:y2, x1:x2]
+        k = min(99, max(15, int(min(rw, rh) * 0.45) | 1))
+        if k % 2 == 0:
+            k += 1
+        frame[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
+    return frame
 
 class Detector:
     def __init__(
@@ -226,10 +320,10 @@ class Detector:
                 f"pose_imgsz={self.pose_imgsz} benchmark={self.benchmark_mode} …"
             )
             
-            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            if torch is not None and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
                 self.device = "mps"
                 self.use_half = True
-            elif torch.cuda.is_available():
+            elif torch is not None and torch.cuda.is_available():
                 self.device = "cuda"
                 self.use_half = True
             else:
@@ -688,9 +782,18 @@ class Detector:
                 hips = []
                 arms = []
                 head = None
+                head_kpts = []
                 if keypoints is not None and keypoints.xy is not None:
                     kpts = keypoints.xy[i]
+                    kpt_confs = None
+                    if getattr(keypoints, "conf", None) is not None and i < len(keypoints.conf):
+                        kpt_confs = keypoints.conf[i]
                     if len(kpts) > 12: # YOLO pose has 17 keypoints
+                        for h_idx in HEAD_KEYPOINT_INDICES:
+                            pt = kpts[h_idx].tolist()
+                            pt_conf = float(kpt_confs[h_idx]) if kpt_confs is not None else 1.0
+                            if pt[0] > 0 and pt[1] > 0 and pt_conf >= 0.2:
+                                head_kpts.append(pt)
                         nose = kpts[0].tolist()
                         ls = kpts[5].tolist()
                         rs = kpts[6].tolist()
@@ -711,7 +814,17 @@ class Detector:
                         
                         if ls[0] > 0 and le[0] > 0 and lw[0] > 0: arms.append((ls, le, lw))
                         if rs[0] > 0 and re[0] > 0 and rw[0] > 0: arms.append((rs, re, rw))
-                persons.append((tid, xyxy, conf, wrists, hips, arms, head))
+                persons.append((tid, xyxy, conf, wrists, hips, arms, head, head_kpts))
+
+        # Blur all detected customer faces on `annotated` BEFORE thumbnails,
+        # recordings, live stream, or alert clip buffering. Raw `frame` stays
+        # unblurred strictly in volatile memory for YOLO & kinematic scoring.
+        head_regions = []
+        for _tid, pbox, _conf, _wrists, _hips, _arms, _head, head_kpts in persons:
+            region = compute_head_region(pbox, head_kpts, annotated.shape[:2])
+            if region is not None:
+                head_regions.append(region)
+        blur_head_regions(annotated, head_regions)
 
         self.active_persons = len(persons)
 
@@ -724,7 +837,7 @@ class Detector:
         active_tids = {p[0] for p in persons if p[0] is not None}
         self._cleanup_track_state(active_tids)
 
-        for tid, pbox, conf, wrists, hips, arms, head in persons:
+        for tid, pbox, conf, wrists, hips, arms, head, _head_kpts in persons:
             color = self._color(tid or 0)
             
             is_susp  = self._evaluate_suspicious(
@@ -1108,6 +1221,15 @@ class Detector:
         bags = [(1, bag_box)]
 
         self.active_persons = len(persons)
+
+        # Blur demo head regions before any thumbnails or clips are captured.
+        demo_head_regions = []
+        for p in persons:
+            px1, py1, px2, py2 = p["x"], p["y"], p["x"] + p["w"], p["y"] + p["h"]
+            region = compute_head_region((px1, py1, px2, py2), None, annotated.shape[:2])
+            if region is not None:
+                demo_head_regions.append(region)
+        blur_head_regions(annotated, demo_head_regions)
 
         for p in persons:
             x1, y1, x2, y2 = p["x"], p["y"], p["x"]+p["w"], p["y"]+p["h"]

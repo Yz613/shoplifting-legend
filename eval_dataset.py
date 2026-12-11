@@ -56,8 +56,18 @@ def run_evaluation():
     runtime = load_runtime_config(env=eval_env)
 
     kinematic_clf = None
+    multimodal_clf = None
     kinematic_thr = float(os.environ.get("KINEMATIC_THRESHOLD", "0.50"))
-    if eval_mode == "kinematic":
+    if eval_mode == "multimodal":
+        from backend.multimodal_classifier import MultimodalShopliftingClassifier
+        multimodal_clf = MultimodalShopliftingClassifier(
+            bundle_path=os.environ.get("MULTIMODAL_BUNDLE", "models/multimodal_90_ensemble.joblib"),
+            pose_weights=os.environ.get("KINEMATIC_POSE_WEIGHTS", "yolo11n-pose.pt"),
+            mode=os.environ.get("MULTIMODAL_MODE", "accuracy"),
+        )
+        detector = None
+        print(f"Evaluation mode: multimodal 90% ensemble (threshold={kinematic_thr:.2f})")
+    elif eval_mode == "kinematic":
         from backend.kinematic_classifier import KinematicShopliftingClassifier
         kinematic_clf = KinematicShopliftingClassifier(
             nn_checkpoint_path=os.environ.get("KINEMATIC_NN_CKPT", "models/kinematic_sequence_nn.pt"),
@@ -88,6 +98,8 @@ def run_evaluation():
         print(f"Evaluation runtime: {runtime.summary_line()}")
 
     def _predict(vid: str) -> bool:
+        if multimodal_clf is not None:
+            return bool(multimodal_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
         if kinematic_clf is not None:
             return bool(kinematic_clf.predict_video(vid, threshold=kinematic_thr)["is_shoplifting"])
         return evaluate_video(vid, detector=detector)

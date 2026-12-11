@@ -1,0 +1,145 @@
+{
+  "cv": {
+    "person_crop_convnext_tiny": {
+      "accuracy": 0.8681318681318682,
+      "precision": 0.8777777777777778,
+      "recall": 0.8586956521739131,
+      "f1": 0.8681318681318682,
+      "roc_auc": 0.9318840579710145,
+      "tp": 79,
+      "fn": 13,
+      "fp": 11,
+      "tn": 79
+    },
+    "person_crop_mc3_18_3dcnn": {
+      "accuracy": 0.8736263736263736,
+      "precision": 0.8876404494382022,
+      "recall": 0.8586956521739131,
+      "f1": 0.8729281767955801,
+      "roc_auc": 0.9367149758454106,
+      "tp": 79,
+      "fn": 13,
+      "fp": 10,
+      "tn": 80
+    },
+    "pose_multiwindow_trees": {
+      "accuracy": 0.7912087912087912,
+      "precision": 0.78125,
+      "recall": 0.8152173913043478,
+      "f1": 0.7978723404255319,
+      "roc_auc": 0.8672705314009662,
+      "tp": 75,
+      "fn": 17,
+      "fp": 21,
+      "tn": 69
+    },
+    "joint_early_fusion": {
+      "accuracy": 0.8956043956043956,
+      "precision": 0.9101123595505618,
+      "recall": 0.8804347826086957,
+      "f1": 0.8950276243093923,
+      "roc_auc": 0.9334541062801932,
+      "tp": 81,
+      "fn": 11,
+      "fp": 8,
+      "tn": 82
+    },
+    "grand_multimodal_ensemble": {
+      "accuracy": 0.9065934065934066,
+      "precision": 0.9213483146067416,
+      "recall": 0.8913043478260869,
+      "f1": 0.9060773480662984,
+      "roc_auc": 0.9393719806763284,
+      "tp": 82,
+      "fn": 10,
+      "fp": 7,
+      "tn": 83
+    },
+    "domain_robust_blend": {
+      "accuracy": 0.8571428571428571,
+      "precision": 0.84375,
+      "recall": 0.8804347826086957,
+      "f1": 0.8617021276595744,
+      "roc_auc": 0.9327294685990338,
+      "tp": 81,
+      "fn": 11,
+      "fp": 15,
+      "tn": 75
+    },
+    "runtime_seconds": 31.0
+  },
+  "external": {
+    "person_crop_convnext_tiny": {
+      "accuracy": 0.625,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285714,
+      "roc_auc": 0.5625,
+      "tp": 2,
+      "fn": 2,
+      "fp": 1,
+      "tn": 3
+    },
+    "person_crop_mc3_18_3dcnn": {
+      "accuracy": 0.625,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285714,
+      "roc_auc": 0.75,
+      "tp": 2,
+      "fn": 2,
+      "fp": 1,
+      "tn": 3
+    },
+    "pose_multiwindow_trees": {
+      "accuracy": 0.875,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "roc_auc": 0.75,
+      "tp": 3,
+      "fn": 1,
+      "fp": 0,
+      "tn": 4
+    },
+    "joint_early_fusion": {
+      "accuracy": 0.75,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "roc_auc": 0.625,
+      "tp": 2,
+      "fn": 2,
+      "fp": 0,
+      "tn": 4
+    },
+    "grand_multimodal_ensemble": {
+      "accuracy": 0.75,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "roc_auc": 0.6875,
+      "tp": 2,
+      "fn": 2,
+      "fp": 0,
+      "tn": 4
+    },
+    "domain_robust_blend": {
+      "accuracy": 0.75,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "roc_auc": 0.6875,
+      "tp": 2,
+      "fn": 2,
+      "fp": 0,
+      "tn": 4
+    }
+  },
+  "blend_weights": {
+    "vis": 0.3,
+    "mc3": 0.25,
+    "pose": 0.15,
+    "joint": 0.3
+  }
+}

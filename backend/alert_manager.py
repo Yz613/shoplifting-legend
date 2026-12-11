@@ -10,7 +10,7 @@ import base64
 import numpy as np
 import cv2
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -30,6 +30,9 @@ except ImportError:
     from notifier import NotificationService
 
 
+VALID_DECISIONS = ("pending", "confirmed_theft", "false_positive", "dismissed")
+TRIAGE_DECISIONS = ("confirmed_theft", "false_positive", "dismissed")
+
 
 @dataclass
 class Alert:
@@ -42,10 +45,15 @@ class Alert:
     frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
     video_url: Optional[str] = None  # URL to the 6-second MP4 clip
     archived: bool = False
+    decision: str = "pending"
+    notes: str = ""
+    triaged_by: Optional[str] = None
+    triaged_at: Optional[str] = None
 
     def to_dict(self):
         d = asdict(self)
         d["timestamp_str"] = time.strftime("%H:%M:%S", time.localtime(self.timestamp))
+        d["timestamp_iso"] = datetime.fromtimestamp(self.timestamp, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         d["time_ago"] = _time_ago(self.timestamp)
         return d
 
@@ -119,7 +127,11 @@ class AlertManager:
                     "confidence": alert.confidence,
                     "timestamp": timestamp_iso,
                     "video_url": None,
-                    "status": "active"
+                    "status": "active",
+                    "decision": alert.decision,
+                    "notes": alert.notes,
+                    "triaged_by": alert.triaged_by,
+                    "triaged_at": alert.triaged_at,
                 }).execute()
                 print(f"[Supabase] Inserted alert row {alert.id}")
             except Exception as e:
@@ -165,6 +177,7 @@ class AlertManager:
             # Call the synchronous methods directly — no asyncio needed
             NotificationService._send_email_sync(subject, body)
             NotificationService._send_sms_sync(body)
+            NotificationService._send_expo_push_sync(alert.to_dict())
         except Exception as e:
             import traceback
             print(f"[AlertManager] Notification error: {e}")
@@ -236,6 +249,54 @@ class AlertManager:
                         print(f"[AlertManager] Error dispatching outbound hooks: {e}")
                 break
 
+    def triage_alert(
+        self,
+        alert_id: str,
+        decision: str,
+        notes: str = "",
+        triaged_by: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Record a triage decision and optional notes for a single alert."""
+        if decision not in TRIAGE_DECISIONS:
+            raise ValueError(f"Invalid triage decision: {decision}")
+
+        triaged_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        clean_notes = (notes or "").strip()
+
+        supabase_updated = False
+        if self.side_effects_enabled and supabase is not None:
+            try:
+                supabase.table("alerts").update({
+                    "status": "archived",
+                    "decision": decision,
+                    "notes": clean_notes,
+                    "triaged_by": triaged_by,
+                    "triaged_at": triaged_at,
+                }).eq("id", alert_id).execute()
+                supabase_updated = True
+            except Exception as e:
+                print(f"[Supabase] DB Triage Update failed: {e}")
+
+        for a in self._alerts:
+            if a.id == alert_id:
+                a.decision = decision
+                a.notes = clean_notes
+                a.triaged_by = triaged_by
+                a.triaged_at = triaged_at
+                a.archived = True
+                return a.to_dict()
+
+        if supabase_updated:
+            return {
+                "id": alert_id,
+                "decision": decision,
+                "notes": clean_notes,
+                "triaged_by": triaged_by,
+                "triaged_at": triaged_at,
+                "archived": True,
+            }
+        return None
+
     def archive_alert(self, alert_id: str) -> bool:
         """Marks a single alert as archived."""
         if self.side_effects_enabled and supabase is not None:
@@ -285,15 +346,20 @@ class AlertManager:
 
                         formatted.append({
                             "id": row["id"],
-                            "person_id": 0, # Placeholder
+                            "person_id": row.get("person_id", 0),
                             "timestamp": ts_float,
                             "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
+                            "timestamp_iso": datetime.fromtimestamp(ts_float, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts_float else "",
                             "time_ago": _time_ago(ts_float),
                             "confidence": row["confidence"],
                             "camera_id": row["camera_id"],
                             "description": row["description"],
                             "video_url": row["video_url"],
                             "archived": False,
+                            "decision": row.get("decision") or "pending",
+                            "notes": row.get("notes") or "",
+                            "triaged_by": row.get("triaged_by"),
+                            "triaged_at": row.get("triaged_at"),
                             "frame_b64": None
                         })
                     return formatted
@@ -304,11 +370,86 @@ class AlertManager:
         active = [a for a in self._alerts if not a.archived]
         return [a.to_dict() for a in active[:limit]]
 
-    def get_history(self, limit: int = 500) -> List[dict]:
-        """Fetch all alerts including archived ones for the history tab."""
+    @staticmethod
+    def _parse_filter_timestamp(value: Optional[str], end_of_day: bool = False) -> Optional[float]:
+        if not value:
+            return None
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            if len(raw) == 10:  # YYYY-MM-DD
+                dt = datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                if end_of_day:
+                    dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+                return dt.timestamp()
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            return None
+
+    @classmethod
+    def _filter_alert_dicts(
+        cls,
+        alerts: List[dict],
+        camera_id: Optional[str] = None,
+        decision: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        q: Optional[str] = None,
+    ) -> List[dict]:
+        cam_filter = camera_id.strip().lower() if camera_id and camera_id.strip() else None
+        dec_filter = decision.strip().lower() if decision and decision.strip() else None
+        q_filter = q.strip().lower() if q and q.strip() else None
+        from_ts = cls._parse_filter_timestamp(date_from, end_of_day=False)
+        to_ts = cls._parse_filter_timestamp(date_to, end_of_day=True)
+
+        filtered = []
+        for item in alerts:
+            if cam_filter and (item.get("camera_id") or "").lower() != cam_filter:
+                continue
+            item_decision = (item.get("decision") or ("dismissed" if item.get("archived") else "pending")).lower()
+            if dec_filter and item_decision != dec_filter:
+                continue
+            item_ts = float(item.get("timestamp") or 0.0)
+            if from_ts is not None and item_ts < from_ts:
+                continue
+            if to_ts is not None and item_ts > to_ts:
+                continue
+            if q_filter:
+                haystack = " ".join([
+                    str(item.get("description") or ""),
+                    str(item.get("camera_id") or ""),
+                    str(item.get("notes") or ""),
+                    str(item.get("triaged_by") or ""),
+                    str(item_decision),
+                    str(item.get("id") or ""),
+                ]).lower()
+                if q_filter not in haystack:
+                    continue
+            filtered.append(item)
+        return filtered
+
+    def get_history(
+        self,
+        limit: int = 500,
+        camera_id: Optional[str] = None,
+        decision: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        q: Optional[str] = None,
+    ) -> List[dict]:
+        """Fetch all alerts including archived/triaged ones for the history tab with optional filters."""
         if supabase is not None:
             try:
-                res = supabase.table("alerts").select("*").order("timestamp", desc=True).limit(limit).execute()
+                query = supabase.table("alerts").select("*")
+                if camera_id and camera_id.strip():
+                    query = query.eq("camera_id", camera_id.strip())
+                if decision and decision.strip():
+                    query = query.eq("decision", decision.strip())
+                res = query.order("timestamp", desc=True).limit(limit).execute()
                 if res.data is not None:
                     formatted = []
                     for row in res.data:
@@ -316,28 +457,50 @@ class AlertManager:
                             # Parse ISO 8601 string back to float timestamp
                             ts_str = row["timestamp"].replace("Z", "+00:00")
                             ts_float = datetime.fromisoformat(ts_str).timestamp()
-                        except:
+                        except Exception:
                             ts_float = 0.0
 
+                        is_archived = row.get("status") == "archived"
+                        row_decision = row.get("decision") or ("dismissed" if is_archived else "pending")
                         formatted.append({
                             "id": row["id"],
-                            "person_id": 0,
+                            "person_id": row.get("person_id", 0),
                             "timestamp": ts_float,
                             "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
+                            "timestamp_iso": datetime.fromtimestamp(ts_float, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts_float else "",
                             "time_ago": _time_ago(ts_float),
                             "confidence": row["confidence"],
                             "camera_id": row["camera_id"],
                             "description": row["description"],
                             "video_url": row["video_url"],
-                            "archived": row["status"] == "archived",
+                            "archived": is_archived,
+                            "decision": row_decision,
+                            "notes": row.get("notes") or "",
+                            "triaged_by": row.get("triaged_by"),
+                            "triaged_at": row.get("triaged_at"),
                             "frame_b64": None
                         })
-                    return formatted
+                    return self._filter_alert_dicts(
+                        formatted,
+                        camera_id=camera_id,
+                        decision=decision,
+                        date_from=date_from,
+                        date_to=date_to,
+                        q=q,
+                    )[:limit]
             except Exception as e:
                 print(f"[Supabase] DB History Fetch failed: {e}")
-        
-        # Fallback
-        return [a.to_dict() for a in self._alerts][:limit]
+
+        # Fallback to in-memory alerts
+        all_dicts = [a.to_dict() for a in self._alerts]
+        return self._filter_alert_dicts(
+            all_dicts,
+            camera_id=camera_id,
+            decision=decision,
+            date_from=date_from,
+            date_to=date_to,
+            q=q,
+        )[:limit]
 
     @property
     def total_count(self) -> int:

@@ -8,21 +8,29 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, field_validator
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .detector import Detector
+    from .notifier import NotificationService
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from detector import Detector
+    from notifier import NotificationService
+    from runtime_config import load_runtime_config
 
 load_dotenv()
 
@@ -256,14 +264,91 @@ async def video_feed(request: Request):
     )
 
 # ── Alerts + Stats ────────────────────────────────────────────────────────────
+class TriageRequest(BaseModel):
+    decision: Literal["confirmed_theft", "false_positive", "dismissed"]
+    notes: Optional[str] = ""
+
+
+class PushTokenRequest(BaseModel):
+    token: str
+    platform: Optional[str] = None
+    device_name: Optional[str] = None
+
+    @field_validator("token")
+    @classmethod
+    def validate_expo_token(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if not cleaned or not (
+            cleaned.startswith("ExponentPushToken[") or cleaned.startswith("ExpoPushToken[")
+        ):
+            raise ValueError("Invalid Expo push token format")
+        return cleaned
+
+
 @app.get("/api/alerts")
 async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
     return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
 
 @app.get("/api/alerts/history")
-async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
-    # Canonical history endpoint: includes both active + archived alerts.
-    return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
+async def get_history(
+    limit: int = 500,
+    camera_id: Optional[str] = None,
+    decision: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    q: Optional[str] = None,
+    user: dict = Depends(require_auth),
+):
+    # Canonical history endpoint: includes both active + archived/triaged alerts with optional filters.
+    alerts = alert_manager.get_history(
+        limit=limit,
+        camera_id=camera_id,
+        decision=decision,
+        date_from=date_from,
+        date_to=date_to,
+        q=q,
+    )
+    return JSONResponse({"alerts": alerts, "total": len(alerts)})
+
+@app.patch("/api/alerts/{alert_id}/triage")
+async def triage_alert(alert_id: str, payload: TriageRequest, user: dict = Depends(require_auth)):
+    triaged_by = user.get("email") or user.get("name") or "unknown"
+    updated = alert_manager.triage_alert(
+        alert_id=alert_id,
+        decision=payload.decision,
+        notes=payload.notes or "",
+        triaged_by=triaged_by,
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+
+    _schedule_broadcast({
+        "type": "alert_triaged",
+        "alert_id": alert_id,
+        "decision": updated["decision"],
+        "notes": updated["notes"],
+        "triaged_by": updated["triaged_by"],
+        "triaged_at": updated["triaged_at"],
+        "alert": updated,
+    })
+    return JSONResponse({
+        "id": alert_id,
+        "decision": updated["decision"],
+        "notes": updated["notes"],
+        "triaged_by": updated["triaged_by"],
+        "triaged_at": updated["triaged_at"],
+        "alert": updated,
+    })
+
+@app.post("/api/push-tokens")
+async def register_push_token(payload: PushTokenRequest, user: dict = Depends(require_auth)):
+    record = NotificationService.register_push_token(
+        token=payload.token,
+        user_email=user.get("email"),
+        platform=payload.platform,
+        device_name=payload.device_name,
+    )
+    return JSONResponse({"status": "ok", "registered": True, "token": record["token"]})
 
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):

@@ -147,7 +147,12 @@
             </button>
 
         </nav>
-        <div class="mt-auto">
+        <div class="mt-auto flex flex-col items-center gap-4">
+            <button onclick="logout()"
+                class="text-slate-400 dark:text-slate-500 hover:text-alert-red p-2 transition-colors"
+                title="Sign Out" aria-label="Sign Out">
+                <span class="material-symbols-outlined">logout</span>
+            </button>
             <div
                 class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center overflow-hidden">
                 <img class="w-full h-full object-cover"
@@ -454,6 +459,30 @@
         window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
         let ws = null;
 
+        function getCsrfToken() {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            return meta ? (meta.getAttribute('content') || '') : '';
+        }
+
+        function csrfHeaders(extraHeaders = {}) {
+            const token = getCsrfToken();
+            return token ? { ...extraHeaders, 'X-CSRF-Token': token } : { ...extraHeaders };
+        }
+
+        async function logout() {
+            try {
+                const r = await fetch('/logout', {
+                    method: 'POST',
+                    headers: csrfHeaders(),
+                });
+                if (r.ok || r.redirected) {
+                    window.location.href = '/login';
+                }
+            } catch (e) {
+                console.error('Logout failed', e);
+            }
+        }
+
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
             // Update buttons visually
@@ -669,7 +698,10 @@
                 }
 
                 // Ping backend to archive
-                await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
+                await fetch(window.API_URL + `/api/alerts/${id}/archive`, {
+                    method: 'POST',
+                    headers: csrfHeaders(),
+                });
             } catch (e) { console.error('Archive failed', e); }
         }
 
@@ -677,7 +709,10 @@
             if (activeAlerts.size === 0) return;
             if (!confirm("Clear and archive all active threats?")) return;
             try {
-                await fetch(window.API_URL + '/api/alerts/clear', { method: 'POST' });
+                await fetch(window.API_URL + '/api/alerts/clear', {
+                    method: 'POST',
+                    headers: csrfHeaders(),
+                });
             } catch (e) { console.error(e); }
         }
 
@@ -903,7 +938,7 @@
 
                     fetch(window.API_URL + '/api/zones', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: csrfHeaders({ 'Content-Type': 'application/json' }),
                         body: JSON.stringify({ zone: normalizedPoints })
                     }).then(r => r.json()).then(data => {
                         console.log("Zone saved successfully", data);
@@ -919,7 +954,10 @@
                     });
                 } else {
                     // Cleared/Cancelled
-                    fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
+                    fetch(window.API_URL + '/api/zones', {
+                        method: 'DELETE',
+                        headers: csrfHeaders(),
+                    }).catch(() => { });
                     canvas.classList.add('hidden');
                 }
             }
@@ -985,7 +1023,11 @@
                 document.getElementById('hud-source').textContent = "UPLOADING...";
                 document.getElementById('hud-elements').classList.remove('hidden');
                 document.getElementById('video-empty').classList.add('hidden');
-                const r = await fetch(window.API_URL + '/api/upload', { method: 'POST', body: fd });
+                const r = await fetch(window.API_URL + '/api/upload', {
+                    method: 'POST',
+                    headers: csrfHeaders(),
+                    body: fd,
+                });
                 if (!r.ok) {
                     const errText = await r.text();
                     alert('Upload failed: ' + errText);
@@ -998,7 +1040,10 @@
             }
         }
         async function switchToDemo() {
-            await fetch(window.API_URL + '/api/source/demo', { method: 'POST' });
+            await fetch(window.API_URL + '/api/source/demo', {
+                method: 'POST',
+                headers: csrfHeaders(),
+            });
             startStream('DEMO_FEED');
         }
         let _webcamWs = null;

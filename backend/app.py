@@ -3,12 +3,16 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import hmac
+import html
 import os
+import secrets
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -67,7 +71,7 @@ UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
 
-# ── Auth Dependency ───────────────────────────────────────────────────────────
+# ── Auth & Security Helpers ───────────────────────────────────────────────────
 def get_user(request: Request):
     user = request.session.get('user')
     return user
@@ -77,6 +81,97 @@ def require_auth(request: Request):
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     return user
+
+def _ensure_csrf_token(request: Request) -> str:
+    token = request.session.get("csrf_token")
+    if not isinstance(token, str) or not token:
+        token = secrets.token_urlsafe(32)
+        request.session["csrf_token"] = token
+    return token
+
+def require_csrf(request: Request):
+    session_token = request.session.get("csrf_token")
+    header_token = request.headers.get("x-csrf-token")
+    if (
+        not isinstance(session_token, str)
+        or not session_token
+        or not isinstance(header_token, str)
+        or not header_token
+        or not hmac.compare_digest(session_token, header_token)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or missing CSRF token",
+        )
+
+def _normalize_origin(origin: Optional[str]) -> Optional[str]:
+    if not origin or not isinstance(origin, str):
+        return None
+    raw = origin.strip().rstrip("/")
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = 80 if scheme == "http" else 443
+    if port is None or port == default_port:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+def _allowed_ws_origins(ws: WebSocket) -> set[str]:
+    allowed: set[str] = set()
+    forwarded_proto = ws.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if forwarded_proto in ("https", "wss"):
+        scheme = "https"
+    elif forwarded_proto in ("http", "ws"):
+        scheme = "http"
+    else:
+        ws_scheme = ws.url.scheme.lower()
+        scheme = "https" if ws_scheme in ("wss", "https") else "http"
+
+    candidate_hosts: list[str] = []
+    forwarded_host = ws.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    if forwarded_host:
+        candidate_hosts.append(forwarded_host)
+    header_host = ws.headers.get("host", "").strip()
+    if header_host:
+        candidate_hosts.append(header_host)
+    if not candidate_hosts and ws.url.netloc:
+        candidate_hosts.append(ws.url.netloc)
+
+    for host in candidate_hosts:
+        normalized = _normalize_origin(f"{scheme}://{host}")
+        if normalized:
+            allowed.add(normalized)
+
+    extra_origins = os.environ.get("ALLOWED_ORIGINS", "")
+    for entry in extra_origins.split(","):
+        normalized = _normalize_origin(entry)
+        if normalized:
+            allowed.add(normalized)
+
+    return allowed
+
+def _is_allowed_ws_origin(ws: WebSocket) -> bool:
+    origin = _normalize_origin(ws.headers.get("origin"))
+    if not origin:
+        return False
+    return origin in _allowed_ws_origins(ws)
 
 # ── Auth Endpoints ────────────────────────────────────────────────────────────
 @app.get("/login")
@@ -93,16 +188,18 @@ async def auth(request: Request):
         user = token.get('userinfo')
         if user:
             request.session['user'] = dict(user)
+            request.session['csrf_token'] = secrets.token_urlsafe(32)
         return RedirectResponse(url='/')
     except Exception as e:
         print("Auth error:", e)
         # Instead of silently failing, show the error to the user
         return HTMLResponse(f"<h3>Authentication Failed</h3><p>{str(e)}</p><br><a href='/login'>Try Again</a>")
 
-@app.get("/logout")
-async def logout(request: Request):
+@app.post("/logout")
+async def logout(request: Request, _: None = Depends(require_csrf)):
     request.session.pop('user', None)
-    return RedirectResponse(url='/')
+    request.session.pop('csrf_token', None)
+    return RedirectResponse(url='/', status_code=status.HTTP_303_SEE_OTHER)
 
 
 # ── WebSocket broadcast ───────────────────────────────────────────────────────
@@ -227,9 +324,14 @@ async def index(request: Request):
     if not user:
         return RedirectResponse(url='/login')
     
+    csrf_token = _ensure_csrf_token(request)
     p = FRONTEND_DIR / "index.html"
     if p.exists():
-        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>")
+        injected = (
+            f'<meta name="csrf-token" content="{html.escape(csrf_token, quote=True)}" />'
+            f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>"
+        )
+        html_content = p.read_text().replace("</head>", injected, 1)
         return HTMLResponse(html_content)
     return HTMLResponse("<h1>Not found</h1>", 404)
 
@@ -266,14 +368,14 @@ async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
     return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
 
 @app.post("/api/alerts/clear")
-async def clear_alerts(user: dict = Depends(require_auth)):
+async def clear_alerts(user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     count = alert_manager.archive_all()
     # Also broadcast an event so all connected clients clear their screen instantly
     _schedule_broadcast({"type": "alerts_cleared"})
     return JSONResponse({"archived": count})
 
 @app.post("/api/alerts/{alert_id}/archive")
-async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
+async def archive_alert(alert_id: str, user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     success = alert_manager.archive_alert(alert_id)
     if success:
         # Broadcast sync refresh to all watchers
@@ -301,21 +403,21 @@ async def get_detector_config(user: dict = Depends(require_auth)):
 
 # ── Source switching ───────────────────────────────────────────────────────────
 @app.post("/api/source/webcam")
-async def use_webcam(user: dict = Depends(require_auth)):
+async def use_webcam(user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     global current_source_label
     current_source_label = "WEBCAM"
     start_detector(source=0, use_demo=False, filename="webcam")
     return {"status": "ok"}
 
 @app.post("/api/source/demo")
-async def use_demo(user: dict = Depends(require_auth)):
+async def use_demo(user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     global current_source_label
     current_source_label = "DEMO"
     start_detector(use_demo=True)
     return {"status": "ok"}
 
 @app.post("/api/upload")
-async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth)):
+async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     global current_source_label
     import shutil
     try:
@@ -340,7 +442,7 @@ async def upload_video(file: UploadFile = File(...), user: dict = Depends(requir
 
 # ── Custom Zones ──────────────────────────────────────────────────────────────
 @app.post("/api/zones")
-async def save_custom_zone(request: Request, user: dict = Depends(require_auth)):
+async def save_custom_zone(request: Request, user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     global current_custom_zone, detector
     data = await request.json()
     new_zone = data.get("zone")
@@ -351,7 +453,7 @@ async def save_custom_zone(request: Request, user: dict = Depends(require_auth))
     return {"status": "ok", "zone": current_custom_zone}
 
 @app.delete("/api/zones")
-async def clear_custom_zone(user: dict = Depends(require_auth)):
+async def clear_custom_zone(user: dict = Depends(require_auth), _: None = Depends(require_csrf)):
     global current_custom_zone, detector
     current_custom_zone = None
     if detector:
@@ -407,6 +509,10 @@ async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
 # ── WebSocket ──────────────────────────────────────────────────────────────────
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    if not _is_allowed_ws_origin(ws):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
     # Depending on the client, WebSocket headers might not pass cookies easily,
     # but browser JS does pass cookies! So we can check session here too.
     user = ws.session.get('user')
@@ -449,6 +555,10 @@ async def ws_stream(ws: WebSocket):
     Server processes each frame through the detector and sends back
     an annotated JPEG as a binary message.
     """
+    if not _is_allowed_ws_origin(ws):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
     user = ws.session.get("user")
     if not user:
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)

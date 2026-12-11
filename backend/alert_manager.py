@@ -2,6 +2,7 @@
 Alert Manager — stores and manages triggered shoplifting alerts.
 """
 import time
+import threading
 import uuid
 from collections import deque
 from dataclasses import dataclass, field, asdict
@@ -42,9 +43,13 @@ class Alert:
     frame_b64: Optional[str] = None  # base64-encoded JPEG snapshot
     video_url: Optional[str] = None  # URL to the 6-second MP4 clip
     archived: bool = False
+    email_sent: bool = False
+    sms_sent: bool = False
 
     def to_dict(self):
         d = asdict(self)
+        d.pop("email_sent", None)
+        d.pop("sms_sent", None)
         d["timestamp_str"] = time.strftime("%H:%M:%S", time.localtime(self.timestamp))
         d["time_ago"] = _time_ago(self.timestamp)
         return d
@@ -61,7 +66,12 @@ def _time_ago(ts: float) -> str:
 
 
 class AlertManager:
-    def __init__(self, max_alerts: int = 200, side_effects_enabled: bool = True):
+    def __init__(
+        self,
+        max_alerts: int = 200,
+        side_effects_enabled: bool = True,
+        email_fallback_delay_seconds: float = 15.0,
+    ):
         self._alerts: deque[Alert] = deque(maxlen=max_alerts)
         self._total_count = 0
         self._callbacks = []  # async callbacks for WebSocket push
@@ -69,6 +79,9 @@ class AlertManager:
         self._last_alert_time: dict[int, float] = {}
         self.cooldown_seconds = 60  # increased to prevent rapid repeat alerts
         self.side_effects_enabled = side_effects_enabled
+        self.email_fallback_delay_seconds = email_fallback_delay_seconds
+        self._notification_lock = threading.Lock()
+        self._email_fallback_timers: dict[str, threading.Timer] = {}
 
     def register_callback(self, cb):
         self._callbacks.append(cb)
@@ -132,42 +145,91 @@ class AlertManager:
             except Exception:
                 pass
 
-        # Send SMS & Email immediately (don't wait for video clip)
+        # Send SMS immediately once and schedule fallback email until video clip is ready
         if self.side_effects_enabled:
-            import threading
-            threading.Thread(
-                target=self._send_notification_sync,
-                args=(alert,),
-                daemon=True
-            ).start()
+            self._dispatch_sms_async(alert)
+            self._schedule_email_fallback(alert)
 
         return alert
 
-    def _send_notification_sync(self, alert: "Alert"):
-        """Fire-and-forget email+SMS on a background thread — fully synchronous."""
+    def _dispatch_sms_async(self, alert: "Alert"):
+        """Dispatch SMS at most once per alert on a background daemon thread."""
+        with self._notification_lock:
+            if alert.sms_sent:
+                return
+            alert.sms_sent = True
+
+        threading.Thread(
+            target=self._send_sms_notification,
+            args=(alert,),
+            daemon=True,
+        ).start()
+
+    def _send_sms_notification(self, alert: "Alert"):
         try:
-            camera = alert.camera_id
-            confidence = alert.confidence
-            desc = alert.description
-
-            subject = f"🚨 HIGH ALERT: {camera} - SentryAI 🚨"
-
-            body = f"SENTRY-AI LOSS PREVENTION ALERT\n"
-            body += f"Location: {camera}\n"
-            body += f"Action: {desc}\n"
-            body += f"Confidence: {int(confidence * 100)}%\n"
-
-            if alert.video_url:
-                body += f"\nReview Incident Video:\n{alert.video_url}\n"
-
-            body += "\nPlease review immediately."
-
-            # Call the synchronous methods directly — no asyncio needed
-            NotificationService._send_email_sync(subject, body)
+            _, body = NotificationService.format_alert_message(
+                alert.to_dict(),
+                video_url=None,
+            )
             NotificationService._send_sms_sync(body)
         except Exception as e:
             import traceback
-            print(f"[AlertManager] Notification error: {e}")
+            print(f"[AlertManager] SMS notification error: {e}")
+            traceback.print_exc()
+
+    def _schedule_email_fallback(self, alert: "Alert"):
+        """Schedule a fallback email in case notify_video_ready never arrives."""
+        timer = threading.Timer(
+            self.email_fallback_delay_seconds,
+            self._send_email_fallback,
+            args=(alert,),
+        )
+        timer.daemon = True
+        with self._notification_lock:
+            if alert.email_sent:
+                return
+            existing = self._email_fallback_timers.pop(alert.id, None)
+            if existing is not None:
+                existing.cancel()
+            self._email_fallback_timers[alert.id] = timer
+        timer.start()
+
+    def _send_email_fallback(self, alert: "Alert"):
+        """Fallback timer callback: send email once without a video link."""
+        with self._notification_lock:
+            self._email_fallback_timers.pop(alert.id, None)
+            if alert.email_sent:
+                return
+            alert.email_sent = True
+
+        self._send_email_notification(alert, video_url=None)
+
+    def _dispatch_email_async(self, alert: "Alert", video_url: Optional[str]):
+        """Cancel any fallback timer and dispatch email at most once per alert."""
+        with self._notification_lock:
+            timer = self._email_fallback_timers.pop(alert.id, None)
+            if timer is not None:
+                timer.cancel()
+            if alert.email_sent:
+                return
+            alert.email_sent = True
+
+        threading.Thread(
+            target=self._send_email_notification,
+            args=(alert, video_url),
+            daemon=True,
+        ).start()
+
+    def _send_email_notification(self, alert: "Alert", video_url: Optional[str]):
+        try:
+            subject, body = NotificationService.format_alert_message(
+                alert.to_dict(),
+                video_url=video_url,
+            )
+            NotificationService._send_email_sync(subject, body)
+        except Exception as e:
+            import traceback
+            print(f"[AlertManager] Email notification error: {e}")
             traceback.print_exc()
 
     def notify_video_ready(self, alert_id: str, video_filename: str):
@@ -214,24 +276,10 @@ class AlertManager:
                     except Exception as e:
                         print(f"[AlertManager] Error dispatching ws broadcast: {e}")
                 
-                # 5. Dispatch follow-up Email with video link
+                # 5. Cancel fallback timer and dispatch Email once with resolved video link
                 if self.side_effects_enabled:
                     try:
-                        subject = f"📹 Incident Video Ready: {a.camera_id} - SentryAI"
-                        body = f"SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
-                        body += f"Description: {a.description}\n"
-                        body += f"Confidence: {int(a.confidence * 100)}%\n"
-                        body += f"\nReview Video:\n{a.video_url}\n"
-                        body += "\nPlease review immediately."
-
-                        import threading
-                        threading.Thread(
-                            target=lambda: (
-                                NotificationService._send_email_sync(subject, body),
-                                NotificationService._send_sms_sync(body),
-                            ),
-                            daemon=True,
-                        ).start()
+                        self._dispatch_email_async(a, a.video_url)
                     except Exception as e:
                         print(f"[AlertManager] Error dispatching outbound hooks: {e}")
                 break

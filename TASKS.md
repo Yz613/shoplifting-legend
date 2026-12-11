@@ -8,11 +8,12 @@ Run in this order:
 
 Task 3 is intentionally deferred and does not block Task 4.
 
-## Current Status (Updated 2026-03-08)
+## Current Status (Updated 2026-12-11)
 - Task 1: Completed
 - Task 2: Completed
+- Task 3: Completed
 - Task 4: Completed
-- Task 3/5/6: Pending
+- Task 5/6: Pending
 
 ---
 
@@ -64,19 +65,22 @@ Task 3 is intentionally deferred and does not block Task 4.
   - Required vs optional env vars are unambiguous.
   - Workflow docs cover demo/upload/webcam paths.
 
-### Task 3 - Notification Transport Hardening (Deferred)
+### Task 3 - Notification Transport Hardening
+- Status: `Completed (2026-12-11)`
 - Priority: `P1`
 - Complexity: `Medium`
 - Why it exists:
-  - SMTP transport defaults may conflict (`SMTP_SSL` usage with port `587` default).
-  - Alert delivery reliability is environment-sensitive and currently under-documented.
+  - SMTP transport defaults conflicted (`SMTP_SSL` usage with port `587` default).
+  - Outbound alerts were dispatched twice per incident, embedded relative `/alerts/{video_filename}` paths, and used stale `SentryAI` branding.
 - Scope:
-  - Normalize SMTP transport strategy (SSL on 465 or STARTTLS on 587).
-  - Add clear logging/errors for misconfiguration.
-  - Update notifier test guidance.
+  - Normalize SMTP transport strategy via `SMTP_SECURITY` (`auto`, `starttls`, `ssl`) with SSL on `465` and STARTTLS on `587`, plus safe `SMTP_PORT` validation and socket timeout.
+  - Add clear logging/errors for misconfiguration without crashing startup.
+  - Centralize `ShopliftGuard AI` alert formatting with `PUBLIC_BASE_URL` link resolution and dashboard fallback.
+  - Deduplicate SMS and email dispatch per alert with a fallback email timer and unit tests (`tests/test_notifier_and_alerts.py`).
 - Acceptance criteria:
-  - Deterministic email behavior under documented SMTP config.
+  - Deterministic email behavior under documented SMTP config (`465` SSL and `587` STARTTLS).
   - Explicit error output when config is invalid.
+  - At most one SMS and one email sent per alert with standardized branding and valid external links.
 
 ### Task 4 - Full Regression Benchmark and Report Refresh
 - Status: `Completed (2026-03-08)`

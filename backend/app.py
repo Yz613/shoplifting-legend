@@ -3,9 +3,11 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import logging
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -66,6 +68,46 @@ ALERTS_DIR     = Path(__file__).parent / "alerts"
 UPLOADS_DIR.mkdir(exist_ok=True)
 RECORDINGS_DIR.mkdir(exist_ok=True)
 ALERTS_DIR.mkdir(exist_ok=True)
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KiB
+DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
+
+
+def _load_max_upload_bytes() -> int:
+    raw = os.environ.get("MAX_UPLOAD_BYTES")
+    if not raw:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    try:
+        value = int(raw)
+        return value if value > 0 else DEFAULT_MAX_UPLOAD_BYTES
+    except ValueError:
+        return DEFAULT_MAX_UPLOAD_BYTES
+
+
+MAX_UPLOAD_BYTES = _load_max_upload_bytes()
+
+
+def _validate_video_upload(file: UploadFile) -> str:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename.")
+
+    raw_name = Path(file.filename).name.strip()
+    if not raw_name or raw_name in {".", ".."}:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+
+    stem = Path(raw_name).stem.strip(".")
+    ext = Path(raw_name).suffix.lower()
+    if not stem or ext not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported video file extension.")
+
+    content_type = (file.content_type or "").lower()
+    if not content_type.startswith("video/"):
+        raise HTTPException(status_code=400, detail="Unsupported media type.")
+
+    return ext
 
 # ── Auth Dependency ───────────────────────────────────────────────────────────
 def get_user(request: Request):
@@ -317,26 +359,47 @@ async def use_demo(user: dict = Depends(require_auth)):
 @app.post("/api/upload")
 async def upload_video(file: UploadFile = File(...), user: dict = Depends(require_auth)):
     global current_source_label
-    import shutil
+    save_path: Optional[Path] = None
     try:
-        # Sanitize filename
-        safe_name = "".join(c for c in file.filename if c.isalnum() or c in "._- ")
-        if not safe_name: safe_name = "upload.mp4"
-        
-        save_path = UPLOADS_DIR / safe_name
-        
-        # Stream the upload instead of `await file.read()` which causes OOM on small instances
-        with open(save_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
+        ext = _validate_video_upload(file)
+        safe_name = f"{uuid.uuid4().hex}{ext}"
+
+        uploads_root = UPLOADS_DIR.resolve()
+        uploads_root.mkdir(parents=True, exist_ok=True)
+        save_path = (uploads_root / safe_name).resolve()
+        if not save_path.is_relative_to(uploads_root):
+            raise HTTPException(status_code=400, detail="Invalid upload path.")
+
+        # Stream in bounded chunks instead of reading unbounded data into memory or disk
+        total_bytes = 0
+        try:
+            with open(save_path, "wb") as buffer:
+                while True:
+                    chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Uploaded file exceeds the maximum allowed size.",
+                        )
+                    buffer.write(chunk)
+        except Exception:
+            save_path.unlink(missing_ok=True)
+            raise
+
         current_source_label = safe_name
         start_detector(source=str(save_path), use_demo=False, filename=safe_name)
         return {"status": "ok", "filename": safe_name}
-        
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Video upload failed")
+        raise HTTPException(status_code=500, detail="Upload failed.")
+    finally:
+        await file.close()
 
 # ── Custom Zones ──────────────────────────────────────────────────────────────
 @app.post("/api/zones")

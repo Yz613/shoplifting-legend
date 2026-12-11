@@ -294,12 +294,21 @@ def main() -> None:
             "dropout": 0.30,
             "n_frames": args.n_frames,
             "imgsz": args.imgsz,
+            "pose_weights": args.pose_weights,
             "nn_weight": args.nn_weight,
             "folds": nn_folds,
         },
         nn_path,
     )
-    joblib.dump({"folds": tree_folds, "feature_dim": int(X_tab.shape[1])}, tree_path, compress=3)
+    joblib.dump(
+        {
+            "folds": tree_folds,
+            "feature_dim": int(X_tab.shape[1]),
+            "pose_weights": args.pose_weights,
+        },
+        tree_path,
+        compress=3,
+    )
     metrics_path.write_text(json.dumps(report, indent=2))
 
     print("\n=== Strict 5-Fold Stratified CV Results (seed=42) ===")

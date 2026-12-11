@@ -121,328 +121,376 @@
     class="bg-background-light dark:bg-background-dark text-slate-900 dark:text-slate-100 font-display flex h-screen w-full">
 
     <!-- Global Left Navigation Sidebar -->
-    <aside class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
+    <aside aria-label="Primary Sidebar"
+        class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
         <div
             class="size-10 bg-primary rounded-lg flex items-center justify-center text-white shadow-lg shadow-primary/20">
-            <span class="material-symbols-outlined">shield</span>
+            <span aria-hidden="true" class="material-symbols-outlined">shield</span>
         </div>
-        <nav class="flex flex-col gap-6">
-            <button onclick="navSwitch('view-live')" id="nav-live"
-                class="nav-btn text-primary p-2 bg-primary/10 rounded-lg transition-colors relative"
+        <nav aria-label="Main Navigation" class="flex flex-col gap-6">
+            <button type="button" onclick="navSwitch('view-live')" id="nav-live"
+                aria-label="Live Monitor" aria-current="page"
+                class="nav-btn text-primary p-2 bg-primary/15 ring-1 ring-primary/50 rounded-lg transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-panel-dark"
                 title="Live Monitor">
-                <span class="material-symbols-outlined">dashboard</span>
+                <span aria-hidden="true" class="material-symbols-outlined">dashboard</span>
                 <span id="nav-badge"
                     class="absolute -top-1 -right-1 flex h-3 w-3 rounded-full bg-alert-red hidden"></span>
             </button>
-            <button onclick="navSwitch('view-incident')" id="nav-incident"
-                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors relative"
+            <button type="button" onclick="navSwitch('view-incident')" id="nav-incident"
+                aria-label="Incident Review"
+                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary hover:bg-slate-800/60 p-2 rounded-lg transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-panel-dark"
                 title="Incident Review">
-                <span class="material-symbols-outlined">videocam</span>
+                <span aria-hidden="true" class="material-symbols-outlined">videocam</span>
             </button>
 
-            <button onclick="navSwitch('view-history')" id="nav-history"
-                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors"
+            <button type="button" onclick="navSwitch('view-history')" id="nav-history"
+                aria-label="Alert History"
+                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary hover:bg-slate-800/60 p-2 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-panel-dark"
                 title="Alert History">
-                <span class="material-symbols-outlined">history</span>
+                <span aria-hidden="true" class="material-symbols-outlined">history</span>
             </button>
 
         </nav>
         <div class="mt-auto">
             <div
                 class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center overflow-hidden">
-                <img class="w-full h-full object-cover"
+                <img class="w-full h-full object-cover" alt="Operator avatar"
                     src="https://lh3.googleusercontent.com/aida-public/AB6AXuAGLQ9gWhBHZZevNo4JmKagMlEARB7KWJFp5AHqHl8Y1m8Z2_66xFUb5NMp9uToShBxs5F-hq13z0FFmxT6GMMlAvLkykoVRi9htGp1oYbOjfOHnA1WU6PwL7_vWw8doFteHZXiwgLnXy5COTBPdBaAO0UlpX4zE2knnqT1KUehdX6HjCWulW6PdtU1Myv-7FaSqZyh6L5E2ARtsca9TCGXOMhRaKahwzJww0kI3-krHXPWzxnDxuctStbnpruRCjiaG8mdx8tt4Agq" />
             </div>
         </div>
     </aside>
 
-    <!-- App Content Area -->
-    <div class="flex-1 flex overflow-hidden relative">
+    <!-- Main Workspace Shell -->
+    <div class="flex-1 flex flex-col min-w-0 overflow-hidden relative bg-background-dark">
 
-        <!-- ==========================================
-             VIEW: LIVE DASHBOARD 
-             ========================================== -->
-        <div id="view-live" class="app-view active flex-col w-full h-full">
-            <header
-                class="h-16 flex items-center justify-between px-6 border-b border-primary/10 bg-panel-dark shrink-0">
-                <div class="flex items-center gap-4">
-                    <h1 class="text-lg font-bold tracking-tight uppercase">SENTRY<span class="text-primary">AI</span>
-                        MONITORING</h1>
-                    <div class="h-4 w-px bg-slate-700"></div>
-                    <div class="flex items-center gap-2 text-sm text-slate-400">
-                        <span id="system-status-dot"
-                            class="size-2 bg-emerald-500 rounded-full shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
-                        <span id="system-status-text">System Status: Optimal</span>
-                    </div>
+        <!-- Shared 64px Global Header Bar -->
+        <header id="global-header"
+            class="h-16 shrink-0 flex items-center justify-between gap-4 px-6 border-b border-primary/10 bg-panel-dark z-30">
+            <!-- Left side: Brand title, active view label, compact truncated status badge -->
+            <div class="flex items-center gap-3.5 min-w-0 flex-1 overflow-hidden">
+                <h1 class="text-base font-bold tracking-wide uppercase whitespace-nowrap shrink-0">SENTRY<span
+                        class="text-primary">AI</span></h1>
+                <span aria-hidden="true" class="h-4 w-px bg-slate-700 shrink-0"></span>
+                <span id="header-view-title"
+                    class="text-sm font-medium text-slate-200 whitespace-nowrap shrink-0">Live Monitor</span>
+                <div id="system-status-badge"
+                    class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-800/70 border border-slate-700/70 min-w-0 max-w-[210px] ml-1">
+                    <span id="system-status-dot"
+                        class="size-2 bg-emerald-500 rounded-full shadow-[0_0_8px_rgba(16,185,129,0.8)] shrink-0"></span>
+                    <span id="system-status-text"
+                        class="text-xs font-medium text-slate-300 whitespace-nowrap truncate min-w-0">System Status:
+                        Optimal</span>
                 </div>
-                <div class="flex items-center gap-4">
-                    <div class="flex gap-2">
-                        <button id="btn-draw-zone" onclick="toggleZoneDrawMode()"
-                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone
+            </div>
+
+            <!-- Right side: Contextual view actions + shared Terminal ID -->
+            <div class="flex items-center gap-2.5 shrink-0">
+                <!-- Live Monitor Contextual Actions -->
+                <div id="header-actions-live" class="flex items-center gap-2.5">
+                    <button type="button" id="btn-draw-zone" onclick="toggleZoneDrawMode()"
+                        class="h-8 px-3 rounded-md bg-fuchsia-900/40 hover:bg-fuchsia-800/60 border border-fuchsia-500/60 text-fuchsia-300 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                        <span aria-hidden="true" class="material-symbols-outlined text-[15px]">draw</span>Draw Zone
+                    </button>
+
+                    <!-- Grouped Feed Source Selector -->
+                    <div class="relative" data-purpose="feed-source-dropdown">
+                        <button type="button" id="feed-source-btn" aria-haspopup="menu" aria-expanded="false"
+                            aria-controls="feed-source-menu"
+                            class="h-8 px-3 rounded-md bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                            <span aria-hidden="true"
+                                class="material-symbols-outlined text-[15px] text-slate-400">videocam</span>
+                            <span>Feed Source</span>
+                            <span aria-hidden="true"
+                                class="material-symbols-outlined text-[16px] text-slate-400">expand_more</span>
                         </button>
-                        <button onclick="triggerUpload()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">upload</span>Upload
-                        </button>
-                        <button onclick="switchToWebcam()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            Webcam
-                        </button>
-                        <button onclick="switchToDemo()"
-                            class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            Demo
-                        </button>
-                        <button onclick="connectColab()"
-                            class="bg-blue-900/40 hover:bg-blue-800 border border-blue-500 text-blue-300 px-3 py-1 rounded text-xs font-bold transition-colors ml-2">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">cloud</span>Colab GPU
-                        </button>
-                    </div>
-                    <div class="text-right ml-4">
-                        <p class="text-xs text-slate-400">Terminal ID</p>
-                        <p class="text-xs font-mono font-bold">ALPHA-SEC-09</p>
-                    </div>
-                </div>
-            </header>
-
-            <div class="flex-1 flex overflow-hidden">
-                <!-- Center Feed Section -->
-                <div class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto custom-scrollbar">
-
-                    <!-- Live Stats Bar -->
-                    <div class="grid grid-cols-4 gap-4 shrink-0">
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">groups</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Persons
-                                </p>
-                                <p class="text-2xl font-bold" id="stat-persons">0</p>
-                            </div>
-                        </div>
-                        <div class="bg-alert-red/10 border border-alert-red/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-alert-red text-3xl">warning</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Alerts
-                                </p>
-                                <p class="text-2xl font-bold text-alert-red" id="stat-alerts">0</p>
-                            </div>
-                        </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">memory</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Stream FPS</p>
-                                <p class="text-2xl font-bold text-primary" id="stat-fps">—</p>
-                            </div>
-                        </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-amber-500 text-3xl">motion_photos_auto</span>
-                            <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Frames Analyzed
-                                </p>
-                                <p class="text-xl font-bold text-amber-500" id="stat-frames">0</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Video Feed Display -->
-                    <div id="video-container"
-                        class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary/20 shadow-2xl group min-h-[400px]">
-
-                        <!-- The actual image feed from the backend -->
-                        <img id="video-stream" src=""
-                            class="absolute inset-0 w-full h-full object-contain hidden z-10" />
-
-                        <!-- Zone Drawing Canvas -->
-                        <canvas id="zone-canvas"
-                            class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
-
-                        <!-- Alert video player (takes over main feed) -->
-                        <video id="main-alert-video" src=""
-                            class="absolute inset-0 w-full h-full object-contain hidden z-15" controls autoplay
-                            loop></video>
-
-                        <!-- Overlay button to back out of alert review -->
-                        <div id="return-live-btn" class="absolute top-4 right-4 z-20 hidden">
-                            <button onclick="resumeLiveFeed()"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded font-bold shadow-lg flex items-center gap-2 transition-colors">
-                                <span class="material-symbols-outlined text-sm">close</span> Resume Live Feed
+                        <div id="feed-source-menu" role="menu" aria-labelledby="feed-source-btn"
+                            class="hidden absolute right-0 mt-1.5 w-44 rounded-lg bg-panel-dark border border-primary/20 shadow-xl py-1 z-50">
+                            <button type="button" role="menuitem" onclick="closeFeedSourceMenu(); triggerUpload();"
+                                class="w-full text-left px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 flex items-center gap-2 transition-colors">
+                                <span aria-hidden="true"
+                                    class="material-symbols-outlined text-[15px] text-slate-400">upload</span>
+                                <span>Upload</span>
+                            </button>
+                            <button type="button" role="menuitem" onclick="closeFeedSourceMenu(); switchToWebcam();"
+                                class="w-full text-left px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 flex items-center gap-2 transition-colors">
+                                <span aria-hidden="true"
+                                    class="material-symbols-outlined text-[15px] text-slate-400">videocam</span>
+                                <span>Webcam</span>
+                            </button>
+                            <button type="button" role="menuitem" onclick="closeFeedSourceMenu(); switchToDemo();"
+                                class="w-full text-left px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 flex items-center gap-2 transition-colors">
+                                <span aria-hidden="true"
+                                    class="material-symbols-outlined text-[15px] text-slate-400">smart_display</span>
+                                <span>Demo</span>
                             </button>
                         </div>
-
-                        <!-- Empty State Overlay -->
-                        <div id="video-empty"
-                            class="absolute inset-0 flex flex-col items-center justify-center bg-panel-dark z-20">
-                            <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">videocam_off</span>
-                            <h2 class="text-lg font-bold text-slate-300">No Video Source Active</h2>
-                            <p class="text-sm text-slate-500 mt-2 max-w-md text-center">Click an option in the top right
-                                to start the surveillance feed.</p>
-                        </div>
-
-                        <!-- HUD Elements -->
-                        <div class="absolute top-6 left-6 flex flex-col gap-2 z-30 hidden" id="hud-elements">
-                            <div
-                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-emerald-500 text-emerald-500 inline-flex items-center w-max">
-                                <span
-                                    class="size-2 bg-emerald-500 rounded-full mr-2 shadow-[0_0_5px_currentColor]"></span>
-                                <span id="hud-source">LIVE // WAITING</span>
-                            </div>
-                            <!-- Flash Banner Banner -->
-                            <div id="hud-alert-banner"
-                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-alert-red text-alert-red tracking-widest uppercase transition-opacity duration-300 opacity-0 w-max">
-                                ⚠ THREAT DETECTED
-                            </div>
-                        </div>
-
-                    </div>
-                </div>
-
-                <!-- Right Sidebar: Alerts -->
-                <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
-                    <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
-                        <div class="flex items-center gap-2">
-                            <h2 class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
-                            <span id="sidebar-alert-badge"
-                                class="bg-alert-red text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
-                                PENDING</span>
-                        </div>
-                        <button onclick="clearAlerts()" class="text-slate-500 hover:text-white"
-                            title="Clear All Active Alerts"><span
-                                class="material-symbols-outlined text-base">delete_sweep</span></button>
                     </div>
 
-                    <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
-                        <!-- Dynamic Alert Cards go here -->
-                        <div id="alerts-empty"
-                            class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
-                            <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
-                            <p class="text-sm">All clear. Monitoring active.</p>
-                        </div>
-                    </div>
-
-                    <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0">
-                        <button onclick="navSwitch('view-history')"
-                            class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
-                            <span class="material-symbols-outlined text-sm">history</span>
-                            Complete Alert History
-                        </button>
-                    </div>
-                </aside>
-            </div>
-        </div>
-
-        <!-- ==========================================
-             VIEW: INCIDENT / RECORDING REVIEW 
-             ========================================== -->
-        <div id="view-incident" class="app-view flex-col w-full h-full bg-slate-900">
-            <header class="h-16 flex items-center px-6 border-b border-slate-800 bg-background-dark shrink-0">
-                <div class="flex items-center gap-4 text-primary w-80 shrink-0">
-                    <span class="material-symbols-outlined text-2xl">shield_with_heart</span>
-                    <h2 class="text-white text-base font-bold tracking-tight uppercase">Incident Review</h2>
-                </div>
-                <div class="flex-1 flex px-6">
-                    <button onclick="navSwitch('view-live')"
-                        class="text-sm font-medium text-slate-400 hover:text-white flex items-center gap-1 transition-colors">
-                        <span class="material-symbols-outlined text-sm">arrow_back</span> Back to Live
+                    <button type="button" onclick="connectColab()"
+                        class="h-8 px-3 rounded-md bg-blue-900/40 hover:bg-blue-800/60 border border-blue-500/60 text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                        <span aria-hidden="true" class="material-symbols-outlined text-[15px]">cloud</span>Colab GPU
                     </button>
                 </div>
-            </header>
 
-            <div class="flex flex-1 overflow-hidden">
-                <!-- Left Sidebar: Recording List -->
-                <aside class="w-80 border-r border-slate-800 bg-background-dark flex flex-col overflow-hidden shrink-0">
-                    <div class="p-4 border-b border-slate-800 flex items-center justify-between">
-                        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h3>
-                        <button onclick="fetchRecordings()" title="Refresh"
-                            class="text-slate-500 hover:text-primary"><span
-                                class="material-symbols-outlined text-sm">refresh</span></button>
-                    </div>
-                    <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
-                        <!-- Populated by JS -->
-                    </div>
-                </aside>
+                <!-- Incident Review Contextual Actions -->
+                <div id="header-actions-incident" class="hidden items-center gap-2.5">
+                    <button type="button" onclick="fetchRecordings()"
+                        class="h-8 px-3 rounded-md bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                        <span aria-hidden="true" class="material-symbols-outlined text-[15px]">refresh</span>Refresh
+                        Clips
+                    </button>
+                </div>
 
-                <!-- Main Player Area -->
-                <main class="flex-1 flex flex-col p-6 overflow-hidden">
-                    <div class="mb-4 flex items-center gap-2 text-sm">
-                        <span class="text-slate-500">Recordings</span>
-                        <span class="material-symbols-outlined text-sm text-slate-600">chevron_right</span>
-                        <span id="player-title" class="text-white font-medium">Select a recording from the
-                            left...</span>
+                <!-- Alert History Contextual Actions -->
+                <div id="header-actions-history" class="hidden items-center gap-2.5">
+                    <div class="relative w-64">
+                        <span aria-hidden="true"
+                            class="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[18px] pointer-events-none">search</span>
+                        <input type="text" id="history-search-input" aria-label="Search archived alerts"
+                            placeholder="Search archived alerts..."
+                            class="w-full bg-background-dark border border-slate-700 rounded-md h-8 pl-9 pr-3 text-xs text-white focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-slate-500"
+                            onkeyup="filterHistory(this.value)">
                     </div>
+                </div>
 
-                    <div
-                        class="flex-1 rounded-2xl bg-black overflow-hidden shadow-2xl relative border border-slate-800 flex flex-col">
-                        <video id="incident-video" controls class="w-full h-full object-contain"></video>
-                        <div id="incident-empty"
-                            class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-10">
-                            <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">video_library</span>
-                            <p class="text-slate-500">No video selected</p>
+                <!-- Shared Terminal ID -->
+                <div
+                    class="pl-3 ml-1 border-l border-slate-700/80 flex flex-col items-end leading-tight whitespace-nowrap shrink-0">
+                    <span class="text-[10px] font-medium text-slate-400">Terminal ID</span>
+                    <span class="text-xs font-mono font-bold text-white tracking-wider">ALPHA-SEC-09</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- App Content Area -->
+        <div class="flex-1 flex min-h-0 overflow-hidden relative bg-background-dark">
+
+            <!-- ==========================================
+                 VIEW: LIVE DASHBOARD 
+                 ========================================== -->
+            <div id="view-live" class="app-view active flex-col w-full h-full bg-background-dark">
+
+                <div class="flex-1 flex overflow-hidden">
+                    <!-- Center Feed Section -->
+                    <div class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto custom-scrollbar">
+
+                        <!-- Live Stats Bar -->
+                        <div class="grid grid-cols-4 gap-4 shrink-0">
+                            <div class="bg-panel-dark border border-primary/20 p-4 rounded-xl flex items-center gap-4">
+                                <span class="material-symbols-outlined text-primary text-3xl">groups</span>
+                                <div>
+                                    <p class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Active
+                                        Persons
+                                    </p>
+                                    <p class="text-2xl font-bold" id="stat-persons">0</p>
+                                </div>
+                            </div>
+                            <div
+                                class="bg-panel-dark border border-alert-red/30 p-4 rounded-xl flex items-center gap-4">
+                                <span class="material-symbols-outlined text-alert-red text-3xl">warning</span>
+                                <div>
+                                    <p class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Active
+                                        Alerts
+                                    </p>
+                                    <p class="text-2xl font-bold text-alert-red" id="stat-alerts">0</p>
+                                </div>
+                            </div>
+                            <div class="bg-panel-dark border border-primary/20 p-4 rounded-xl flex items-center gap-4">
+                                <span class="material-symbols-outlined text-primary text-3xl">memory</span>
+                                <div>
+                                    <p class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Stream FPS
+                                    </p>
+                                    <p class="text-2xl font-bold text-primary" id="stat-fps">—</p>
+                                </div>
+                            </div>
+                            <div class="bg-panel-dark border border-primary/20 p-4 rounded-xl flex items-center gap-4">
+                                <span
+                                    class="material-symbols-outlined text-amber-500 text-3xl">motion_photos_auto</span>
+                                <div>
+                                    <p class="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Frames
+                                        Analyzed
+                                    </p>
+                                    <p class="text-xl font-bold text-amber-500" id="stat-frames">0</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Video Feed Display -->
+                        <div id="video-container"
+                            class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary/20 shadow-2xl group min-h-[400px]">
+
+                            <!-- The actual image feed from the backend -->
+                            <img id="video-stream" src=""
+                                class="absolute inset-0 w-full h-full object-contain hidden z-10" />
+
+                            <!-- Zone Drawing Canvas -->
+                            <canvas id="zone-canvas"
+                                class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
+
+                            <!-- Alert video player (takes over main feed) -->
+                            <video id="main-alert-video" src=""
+                                class="absolute inset-0 w-full h-full object-contain hidden z-15" controls autoplay
+                                loop></video>
+
+                            <!-- Overlay button to back out of alert review -->
+                            <div id="return-live-btn" class="absolute top-4 right-4 z-20 hidden">
+                                <button onclick="resumeLiveFeed()"
+                                    class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded font-bold shadow-lg flex items-center gap-2 transition-colors">
+                                    <span class="material-symbols-outlined text-sm">close</span> Resume Live Feed
+                                </button>
+                            </div>
+
+                            <!-- Empty State Overlay -->
+                            <div id="video-empty"
+                                class="absolute inset-0 flex flex-col items-center justify-center bg-panel-dark z-20">
+                                <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">videocam_off</span>
+                                <h2 class="text-lg font-bold text-slate-300">No Video Source Active</h2>
+                                <p class="text-sm text-slate-500 mt-2 max-w-md text-center">Click an option in the top
+                                    right
+                                    to start the surveillance feed.</p>
+                            </div>
+
+                            <!-- HUD Elements -->
+                            <div class="absolute top-6 left-6 flex flex-col gap-2 z-30 hidden" id="hud-elements">
+                                <div
+                                    class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-emerald-500 text-emerald-500 inline-flex items-center w-max">
+                                    <span
+                                        class="size-2 bg-emerald-500 rounded-full mr-2 shadow-[0_0_5px_currentColor]"></span>
+                                    <span id="hud-source">LIVE // WAITING</span>
+                                </div>
+                                <!-- Flash Banner Banner -->
+                                <div id="hud-alert-banner"
+                                    class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-alert-red text-alert-red tracking-widest uppercase transition-opacity duration-300 opacity-0 w-max">
+                                    ⚠ THREAT DETECTED
+                                </div>
+                            </div>
+
                         </div>
                     </div>
 
-                    <div
-                        class="mt-6 p-4 rounded-xl bg-slate-800/50 border border-slate-700 flex justify-between items-center">
-                        <div>
-                            <p class="text-xs text-slate-400 uppercase font-bold">Actions</p>
-                            <p class="text-sm text-slate-300">Share or download this incident clip for law enforcement.
-                            </p>
+                    <!-- Right Sidebar: Alerts -->
+                    <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
+                        <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
+                            <div class="flex items-center gap-2">
+                                <h2 class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
+                                <span id="sidebar-alert-badge"
+                                    class="bg-alert-red text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
+                                    PENDING</span>
+                            </div>
+                            <button onclick="clearAlerts()" class="text-slate-500 hover:text-white"
+                                title="Clear All Active Alerts"><span
+                                    class="material-symbols-outlined text-base">delete_sweep</span></button>
                         </div>
-                        <div class="flex gap-3">
-                            <button
-                                onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
-                                <span class="material-symbols-outlined text-sm">download</span> Download Clip
+
+                        <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
+                            <!-- Dynamic Alert Cards go here -->
+                            <div id="alerts-empty"
+                                class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                                <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
+                                <p class="text-sm">All clear. Monitoring active.</p>
+                            </div>
+                        </div>
+
+                        <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0">
+                            <button onclick="navSwitch('view-history')"
+                                class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
+                                <span class="material-symbols-outlined text-sm">history</span>
+                                Complete Alert History
                             </button>
                         </div>
-                    </div>
-                </main>
+                    </aside>
+                </div>
             </div>
-        </div>
 
-        <!-- ==========================================
-             VIEW: HISTORY LOGS 
-             ========================================== -->
-        <div id="view-history"
-            class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
-            <header
-                class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
-                <div class="flex flex-col gap-1">
-                    <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
-                    <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
-                </div>
-                <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
-                    <input type="text" id="history-search-input" placeholder="Search archived alerts..."
-                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
-                        onkeyup="filterHistory(this.value)">
-                </div>
-            </header>
-
-            <div class="p-10 max-w-7xl mx-auto w-full">
-                <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
-                    <table class="w-full text-left border-collapse">
-                        <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
-                            <tr>
-                                <th class="px-6 py-4">Thumbnail</th>
-                                <th class="px-6 py-4">Detection Event</th>
-                                <th class="px-6 py-4">Location</th>
-                                <th class="px-6 py-4">Decision</th>
-                                <th class="px-6 py-4 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
+            <!-- ==========================================
+                 VIEW: INCIDENT / RECORDING REVIEW 
+                 ========================================== -->
+            <div id="view-incident" class="app-view flex-col w-full h-full bg-background-dark">
+                <div class="flex flex-1 overflow-hidden">
+                    <!-- Left Sidebar: Recording List -->
+                    <aside
+                        class="w-80 border-r border-primary/10 bg-panel-dark flex flex-col overflow-hidden shrink-0">
+                        <div class="p-4 border-b border-primary/10 flex items-center justify-between">
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h3>
+                            <button type="button" onclick="fetchRecordings()" title="Refresh"
+                                aria-label="Refresh saved video clips" class="text-slate-500 hover:text-primary"><span
+                                    aria-hidden="true"
+                                    class="material-symbols-outlined text-sm">refresh</span></button>
+                        </div>
+                        <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
                             <!-- Populated by JS -->
-                            <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
-                            </tr>
-                        </tbody>
-                    </table>
+                        </div>
+                    </aside>
+
+                    <!-- Main Player Area -->
+                    <main class="flex-1 flex flex-col p-6 overflow-hidden bg-background-dark">
+                        <div class="mb-4 flex items-center gap-2 text-sm">
+                            <span class="text-slate-500">Recordings</span>
+                            <span class="material-symbols-outlined text-sm text-slate-600">chevron_right</span>
+                            <span id="player-title" class="text-white font-medium">Select a recording from the
+                                left...</span>
+                        </div>
+
+                        <div
+                            class="flex-1 rounded-2xl bg-black overflow-hidden shadow-2xl relative border border-primary/15 flex flex-col">
+                            <video id="incident-video" controls class="w-full h-full object-contain"></video>
+                            <div id="incident-empty"
+                                class="absolute inset-0 flex flex-col items-center justify-center bg-panel-dark z-10">
+                                <span
+                                    class="material-symbols-outlined text-6xl text-slate-700 mb-4">video_library</span>
+                                <p class="text-slate-500">No video selected</p>
+                            </div>
+                        </div>
+
+                        <div
+                            class="mt-6 p-4 rounded-xl bg-panel-dark border border-primary/15 flex justify-between items-center">
+                            <div>
+                                <p class="text-xs text-slate-400 uppercase font-bold">Actions</p>
+                                <p class="text-sm text-slate-300">Share or download this incident clip for law
+                                    enforcement.
+                                </p>
+                            </div>
+                            <div class="flex gap-3">
+                                <button type="button"
+                                    onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
+                                    class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
+                                    <span class="material-symbols-outlined text-sm">download</span> Download Clip
+                                </button>
+                            </div>
+                        </div>
+                    </main>
                 </div>
             </div>
+
+            <!-- ==========================================
+                 VIEW: HISTORY LOGS 
+                 ========================================== -->
+            <div id="view-history"
+                class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
+                <div class="p-6 max-w-7xl mx-auto w-full">
+                    <div class="border border-primary/15 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
+                        <table class="w-full text-left border-collapse">
+                            <thead class="bg-slate-800/70 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
+                                <tr>
+                                    <th class="px-6 py-4">Thumbnail</th>
+                                    <th class="px-6 py-4">Detection Event</th>
+                                    <th class="px-6 py-4">Location</th>
+                                    <th class="px-6 py-4">Decision</th>
+                                    <th class="px-6 py-4 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
+                                <!-- Populated by JS -->
+                                <tr>
+                                    <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
         </div>
-
-
-
     </div>
 
     <!-- Hidden file input for uploads -->
@@ -454,29 +502,148 @@
         window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
         let ws = null;
 
-        // --- NAVIGATION LOGIC ---
-        function navSwitch(viewId) {
-            // Update buttons visually
-            document.querySelectorAll('.nav-btn').forEach(btn => {
-                btn.classList.remove('text-primary', 'bg-primary/10');
-                btn.classList.add('text-slate-400');
-            });
-            const clickedLink = document.querySelector(`button[onclick="navSwitch('${viewId}')"]`);
-            if (clickedLink) {
-                clickedLink.classList.remove('text-slate-400');
-                clickedLink.classList.add('text-primary', 'bg-primary/10');
+        // --- NAVIGATION & HASH ROUTING LOGIC ---
+        const VIEW_CONFIG = {
+            'view-live': {
+                slug: 'live',
+                title: 'Live Monitor',
+                navId: 'nav-live',
+                actionsId: 'header-actions-live',
+            },
+            'view-incident': {
+                slug: 'incident',
+                title: 'Incident Review',
+                navId: 'nav-incident',
+                actionsId: 'header-actions-incident',
+            },
+            'view-history': {
+                slug: 'history',
+                title: 'Alert History',
+                navId: 'nav-history',
+                actionsId: 'header-actions-history',
+            },
+        };
+
+        const SLUG_TO_VIEW = {
+            'live': 'view-live',
+            'incident': 'view-incident',
+            'history': 'view-history',
+        };
+
+        let currentViewId = null;
+
+        function closeFeedSourceMenu() {
+            const btn = document.getElementById('feed-source-btn');
+            const menu = document.getElementById('feed-source-menu');
+            if (menu && !menu.classList.contains('hidden')) {
+                menu.classList.add('hidden');
             }
+            if (btn) {
+                btn.setAttribute('aria-expanded', 'false');
+            }
+        }
+
+        (function initFeedSourceDropdown() {
+            const btn = document.getElementById('feed-source-btn');
+            const menu = document.getElementById('feed-source-menu');
+            if (!btn || !menu) return;
+
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const isHidden = menu.classList.contains('hidden');
+                menu.classList.toggle('hidden', !isHidden);
+                btn.setAttribute('aria-expanded', String(isHidden));
+            });
+
+            document.addEventListener('click', (e) => {
+                if (!menu.contains(e.target) && !btn.contains(e.target)) {
+                    closeFeedSourceMenu();
+                }
+            });
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    closeFeedSourceMenu();
+                }
+            });
+        })();
+
+        function getViewIdFromHash() {
+            const raw = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
+            return SLUG_TO_VIEW[raw] || 'view-live';
+        }
+
+        function navSwitch(viewId, options = {}) {
+            const resolvedViewId = VIEW_CONFIG[viewId] ? viewId : (SLUG_TO_VIEW[viewId] || 'view-live');
+            const config = VIEW_CONFIG[resolvedViewId];
+
+            closeFeedSourceMenu();
+
+            // Update sidebar buttons visually & ARIA state
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                btn.classList.remove('text-primary', 'bg-primary/15', 'ring-1', 'ring-primary/50');
+                btn.classList.add('text-slate-400', 'dark:text-slate-500');
+                btn.removeAttribute('aria-current');
+            });
+            const activeNavBtn = document.getElementById(config.navId);
+            if (activeNavBtn) {
+                activeNavBtn.classList.remove('text-slate-400', 'dark:text-slate-500');
+                activeNavBtn.classList.add('text-primary', 'bg-primary/15', 'ring-1', 'ring-primary/50');
+                activeNavBtn.setAttribute('aria-current', 'page');
+            }
+
+            // Update shared header title and contextual action slot
+            const headerTitle = document.getElementById('header-view-title');
+            if (headerTitle) {
+                headerTitle.textContent = config.title;
+            }
+            Object.values(VIEW_CONFIG).forEach(v => {
+                const slot = document.getElementById(v.actionsId);
+                if (!slot) return;
+                if (v.actionsId === config.actionsId) {
+                    slot.classList.remove('hidden');
+                    slot.classList.add('flex');
+                } else {
+                    slot.classList.add('hidden');
+                    slot.classList.remove('flex');
+                }
+            });
+
             // Hide all views, show selected
             document.querySelectorAll('.app-view').forEach(view => {
                 view.classList.remove('active');
             });
-            document.getElementById(viewId).classList.add('active');
+            const targetView = document.getElementById(resolvedViewId);
+            if (targetView) {
+                targetView.classList.add('active');
+            }
+
+            currentViewId = resolvedViewId;
+
+            // Sync URL hash for desktop Back/Forward and Android WebView goBack()
+            if (!options.skipHashUpdate) {
+                const targetHash = '#' + config.slug;
+                if (window.location.hash !== targetHash) {
+                    if (options.replace) {
+                        window.history.replaceState(null, '', targetHash);
+                    } else {
+                        window.location.hash = targetHash;
+                    }
+                }
+            }
 
             // View-specific initialization
-            if (viewId === 'view-history') loadHistory();
-            if (viewId === 'view-incident') fetchRecordings();
-            if (viewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
+            if (resolvedViewId === 'view-history') loadHistory();
+            if (resolvedViewId === 'view-incident') fetchRecordings();
+            if (resolvedViewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
         }
+
+        window.addEventListener('hashchange', () => {
+            const targetViewId = getViewIdFromHash();
+            if (targetViewId !== currentViewId) {
+                navSwitch(targetViewId, { skipHashUpdate: true });
+            }
+        });
 
         // --- BACKEND INTEGRATION ---
         let activeAlerts = new Map(); // Store active alerts to avoid duplicates
@@ -508,8 +675,10 @@
 
             ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
             ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
+                const dot = document.getElementById('system-status-dot');
+                dot.classList.replace('bg-alert-red', 'bg-emerald-500');
+                dot.style.backgroundColor = '';
+                dot.style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
                 document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
             };
             ws.onclose = () => {
@@ -1128,6 +1297,13 @@
         }
 
         // --- INIT ---
+        (function hydrateInitialRoute() {
+            const initialViewId = getViewIdFromHash();
+            const rawHash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
+            const hasValidHash = Boolean(SLUG_TO_VIEW[rawHash]);
+            navSwitch(initialViewId, { replace: !hasValidHash });
+        })();
+
         connectWS();
         fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
             if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));

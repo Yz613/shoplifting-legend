@@ -3,7 +3,9 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import math
 import os
+import stat
 import threading
 import time
 from datetime import datetime
@@ -359,28 +361,90 @@ async def clear_custom_zone(user: dict = Depends(require_auth)):
     return {"status": "ok"}
 
 # ── Recordings ────────────────────────────────────────────────────────────────
-@app.get("/api/recordings")
-async def list_recordings(user: dict = Depends(require_auth)):
+_recordings_duration_cache: dict[str, tuple[int, int, int]] = {}
+_recordings_duration_cache_lock = threading.Lock()
+
+
+def _probe_video_duration(path: str) -> int:
+    cap = None
+    try:
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            return 0
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        if (
+            fps is None
+            or frames is None
+            or not math.isfinite(fps)
+            or not math.isfinite(frames)
+            or fps <= 0
+            or frames <= 0
+        ):
+            return 0
+        return int(frames / fps)
+    except Exception:
+        return 0
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+
+def _scan_recordings() -> list[dict]:
+    entries = []
+    try:
+        with os.scandir(RECORDINGS_DIR) as it:
+            for entry in it:
+                if not entry.name.endswith(".mp4"):
+                    continue
+                try:
+                    st = entry.stat()
+                except (FileNotFoundError, OSError):
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                entries.append((entry.name, entry.path, st))
+    except FileNotFoundError:
+        with _recordings_duration_cache_lock:
+            _recordings_duration_cache.clear()
+        return []
+
+    entries.sort(key=lambda item: item[2].st_mtime, reverse=True)
+    seen_paths = {path for _, path, _ in entries}
+
     recs = []
-    for f in sorted(RECORDINGS_DIR.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True):
-        stat = f.stat()
-        # Try to get duration via OpenCV
-        duration = 0
-        try:
-            cap = cv2.VideoCapture(str(f))
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25
-            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-            duration = int(frames / fps)
-            cap.release()
-        except Exception:
-            pass
+    for name, path, st in entries:
+        with _recordings_duration_cache_lock:
+            cached = _recordings_duration_cache.get(path)
+
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            duration = cached[2]
+        else:
+            duration = _probe_video_duration(path)
+            with _recordings_duration_cache_lock:
+                _recordings_duration_cache[path] = (st.st_mtime_ns, st.st_size, duration)
 
         recs.append({
-            "filename":   f.name,
-            "size_mb":    round(stat.st_size / 1_048_576, 1),
-            "created":    datetime.fromtimestamp(stat.st_mtime).strftime("%b %d, %H:%M"),
+            "filename":   name,
+            "size_mb":    round(st.st_size / 1_048_576, 1),
+            "created":    datetime.fromtimestamp(st.st_mtime).strftime("%b %d, %H:%M"),
             "duration_s": duration,
         })
+
+    with _recordings_duration_cache_lock:
+        stale_keys = [k for k in _recordings_duration_cache if k not in seen_paths]
+        for k in stale_keys:
+            del _recordings_duration_cache[k]
+
+    return recs
+
+
+@app.get("/api/recordings")
+async def list_recordings(user: dict = Depends(require_auth)):
+    recs = await asyncio.to_thread(_scan_recordings)
     return JSONResponse({"recordings": recs})
 
 @app.get("/recordings/{filename}")

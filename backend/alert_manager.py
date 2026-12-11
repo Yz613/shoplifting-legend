@@ -110,20 +110,34 @@ class AlertManager:
 
         # Immediately save to Supabase DB (video_url will be updated later)
         if self.side_effects_enabled and supabase is not None:
+            timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+            legacy_payload = {
+                "id": alert.id,
+                "camera_id": alert.camera_id,
+                "description": alert.description,
+                "confidence": alert.confidence,
+                "timestamp": timestamp_iso,
+                "video_url": None,
+                "status": "active",
+            }
+            full_payload = {
+                **legacy_payload,
+                "person_id": alert.person_id,
+                "frame_b64": alert.frame_b64,
+            }
             try:
-                timestamp_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
-                supabase.table("alerts").insert({
-                    "id": alert.id,
-                    "camera_id": alert.camera_id,
-                    "description": alert.description,
-                    "confidence": alert.confidence,
-                    "timestamp": timestamp_iso,
-                    "video_url": None,
-                    "status": "active"
-                }).execute()
+                supabase.table("alerts").insert(full_payload).execute()
                 print(f"[Supabase] Inserted alert row {alert.id}")
             except Exception as e:
-                print(f"[Supabase] DB Insert failed: {e}")
+                err_msg = str(e).lower()
+                if any(token in err_msg for token in ("person_id", "frame_b64", "column", "schema cache", "pgrst204", "42703")):
+                    try:
+                        supabase.table("alerts").insert(legacy_payload).execute()
+                        print(f"[Supabase] Inserted alert row {alert.id} (legacy schema fallback)")
+                    except Exception as fallback_err:
+                        print(f"[Supabase] DB Insert failed: {fallback_err}")
+                else:
+                    print(f"[Supabase] DB Insert failed: {e}")
 
         # Notify all WebSocket listeners
         for cb in self._callbacks:
@@ -267,6 +281,46 @@ class AlertManager:
                 count += 1
         return count
 
+    def _find_local_alert(self, alert_id: Optional[str]) -> Optional[Alert]:
+        if not alert_id:
+            return None
+        for alert in self._alerts:
+            if alert.id == alert_id:
+                return alert
+        return None
+
+    def _format_supabase_row(self, row: dict, archived: bool) -> dict:
+        try:
+            # Parse ISO 8601 string back to float timestamp
+            ts_str = (row.get("timestamp") or "").replace("Z", "+00:00")
+            ts_float = datetime.fromisoformat(ts_str).timestamp()
+        except Exception:
+            ts_float = 0.0
+
+        local_alert = self._find_local_alert(row.get("id"))
+
+        person_id = row.get("person_id")
+        if person_id is None:
+            person_id = local_alert.person_id if local_alert is not None else 0
+
+        frame_b64 = row.get("frame_b64")
+        if frame_b64 is None and local_alert is not None:
+            frame_b64 = local_alert.frame_b64
+
+        return {
+            "id": row["id"],
+            "person_id": person_id,
+            "timestamp": ts_float,
+            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
+            "time_ago": _time_ago(ts_float),
+            "confidence": row["confidence"],
+            "camera_id": row["camera_id"],
+            "description": row["description"],
+            "video_url": row.get("video_url"),
+            "archived": archived,
+            "frame_b64": frame_b64,
+        }
+
     def get_recent(self, limit: int = 50) -> List[dict]:
         # If Supabase is connected, treat it as the source of truth for history
         if supabase is not None:
@@ -274,29 +328,7 @@ class AlertManager:
                 # the javascript client sends limits, let's respect it
                 res = supabase.table("alerts").select("*").eq("status", "active").order("timestamp", desc=True).limit(limit).execute()
                 if res.data is not None:
-                    formatted = []
-                    for row in res.data:
-                        try:
-                            # Parse ISO 8601 string back to float timestamp
-                            ts_str = row["timestamp"].replace("Z", "+00:00")
-                            ts_float = datetime.fromisoformat(ts_str).timestamp()
-                        except:
-                            ts_float = 0.0
-
-                        formatted.append({
-                            "id": row["id"],
-                            "person_id": 0, # Placeholder
-                            "timestamp": ts_float,
-                            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
-                            "time_ago": _time_ago(ts_float),
-                            "confidence": row["confidence"],
-                            "camera_id": row["camera_id"],
-                            "description": row["description"],
-                            "video_url": row["video_url"],
-                            "archived": False,
-                            "frame_b64": None
-                        })
-                    return formatted
+                    return [self._format_supabase_row(row, archived=False) for row in res.data]
             except Exception as e:
                 print(f"[Supabase] DB Fetch failed: {e}")
 
@@ -310,29 +342,10 @@ class AlertManager:
             try:
                 res = supabase.table("alerts").select("*").order("timestamp", desc=True).limit(limit).execute()
                 if res.data is not None:
-                    formatted = []
-                    for row in res.data:
-                        try:
-                            # Parse ISO 8601 string back to float timestamp
-                            ts_str = row["timestamp"].replace("Z", "+00:00")
-                            ts_float = datetime.fromisoformat(ts_str).timestamp()
-                        except:
-                            ts_float = 0.0
-
-                        formatted.append({
-                            "id": row["id"],
-                            "person_id": 0,
-                            "timestamp": ts_float,
-                            "timestamp_str": time.strftime("%H:%M:%S", time.localtime(ts_float)),
-                            "time_ago": _time_ago(ts_float),
-                            "confidence": row["confidence"],
-                            "camera_id": row["camera_id"],
-                            "description": row["description"],
-                            "video_url": row["video_url"],
-                            "archived": row["status"] == "archived",
-                            "frame_b64": None
-                        })
-                    return formatted
+                    return [
+                        self._format_supabase_row(row, archived=row.get("status") == "archived")
+                        for row in res.data
+                    ]
             except Exception as e:
                 print(f"[Supabase] DB History Fetch failed: {e}")
         

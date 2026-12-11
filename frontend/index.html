@@ -451,7 +451,30 @@
     <!-- Application Script -->
     <script>
         // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        function resolveInitialApiUrl() {
+            const stored = (localStorage.getItem('API_URL') || '').trim().replace(/\/+$/, '');
+            if (stored) {
+                const isLocalPage = window.location.protocol === 'file:' ||
+                    ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+                const isLocalOverride = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(stored);
+                if (isLocalPage || !isLocalOverride) {
+                    return stored;
+                }
+            }
+            return window.location.protocol === 'file:' ? 'http://localhost:8000' : '';
+        }
+
+        function resolveMediaUrl(url) {
+            if (!url) return '';
+            const trimmed = String(url).trim();
+            if (!trimmed) return '';
+            if (/^https?:\/\//i.test(trimmed)) return trimmed;
+            const base = (window.API_URL || '').replace(/\/+$/, '');
+            if (!base) return trimmed;
+            return trimmed.startsWith('/') ? `${base}${trimmed}` : `${base}/${trimmed}`;
+        }
+
+        window.API_URL = resolveInitialApiUrl();
         let ws = null;
 
         // --- NAVIGATION LOGIC ---
@@ -614,10 +637,11 @@
                 navSwitch('view-incident');
                 // If this alert has a clip, auto-play it in the incident player
                 const data = activeAlerts.get(alertData.id) || alertData;
-                if (data.video_url) {
+                const videoUrl = resolveMediaUrl(data.video_url);
+                if (videoUrl) {
                     document.getElementById('incident-empty').classList.add('hidden');
                     const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                    vid.src = videoUrl;
                     vid.play();
                     document.getElementById('player-title').textContent = data.description || 'Alert Clip';
                 }
@@ -712,42 +736,87 @@
                     const row = document.createElement('tr');
                     row.className = 'hover:bg-slate-800/30 transition-colors group';
 
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
+                    const videoUrl = resolveMediaUrl(a.video_url);
+                    const descriptionText = a.description ? String(a.description) : 'Alert Clip';
+                    const alertId = a.id ? String(a.id) : '';
+                    const shortId = alertId ? alertId.slice(-8) : 'UNKNOWN';
+                    const cameraId = a.camera_id ? String(a.camera_id) : 'UNKNOWN';
 
-                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
+                    const tdThumb = document.createElement('td');
+                    tdThumb.className = 'px-6 py-4';
+                    const thumbBox = document.createElement('div');
+                    thumbBox.className = 'relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700';
+                    if (videoUrl) {
                         // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
+                        const vid = document.createElement('video');
+                        vid.src = videoUrl;
+                        vid.muted = true;
+                        vid.preload = 'metadata';
+                        vid.className = 'w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity';
+                        thumbBox.appendChild(vid);
                     } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
+                        const img = document.createElement('img');
+                        img.src = `data:image/jpeg;base64,${a.frame_b64}`;
+                        img.className = 'w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity';
+                        thumbBox.appendChild(img);
+                    } else {
+                        thumbBox['innerHTML'] = DOMPurify.sanitize('<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>');
                     }
+                    tdThumb.appendChild(thumbBox);
+
+                    const tdEvent = document.createElement('td');
+                    tdEvent.className = 'px-6 py-4';
+                    const descSpan = document.createElement('span');
+                    descSpan.className = 'font-bold text-sm text-white uppercase';
+                    descSpan.textContent = descriptionText.substring(0, 25);
+                    const idDiv = document.createElement('div');
+                    idDiv.className = 'text-xs text-slate-500 font-mono mt-1';
+                    idDiv.textContent = `ID: ...${shortId}`;
+                    tdEvent.append(descSpan, idDiv);
+
+                    const tdCam = document.createElement('td');
+                    tdCam.className = 'px-6 py-4';
+                    const camSpan = document.createElement('span');
+                    camSpan.className = 'text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700';
+                    camSpan.textContent = cameraId;
+                    tdCam.appendChild(camSpan);
 
                     const statusBadge = a.archived
                         ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
                         : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
+                    const tdStatus = document.createElement('td');
+                    tdStatus.className = 'px-6 py-4';
+                    tdStatus['innerHTML'] = DOMPurify.sanitize(statusBadge);
 
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
+                    const reviewBtnClass = videoUrl
+                        ? 'history-review-btn inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors'
+                        : 'history-review-btn inline-flex flex-col items-center justify-center gap-1 text-slate-600 opacity-50 cursor-not-allowed';
+                    const tdActions = document.createElement('td');
+                    tdActions.className = 'px-6 py-4 text-right';
+                    const reviewBtn = document.createElement('button');
+                    reviewBtn.type = 'button';
+                    reviewBtn.className = reviewBtnClass;
+                    reviewBtn['innerHTML'] = DOMPurify.sanitize(`
+                        <span class="material-symbols-outlined text-xl">play_circle</span>
+                        <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
                     `);
+                    if (!videoUrl) {
+                        reviewBtn.disabled = true;
+                    } else {
+                        reviewBtn.addEventListener('click', () => {
+                            navSwitch('view-incident');
+                            document.getElementById('incident-empty').classList.add('hidden');
+                            const v = document.getElementById('incident-video');
+                            v.src = videoUrl;
+                            v.play().catch(() => { });
+                            document.getElementById('player-title').textContent = a.description
+                                ? String(a.description).substring(0, 30)
+                                : 'Alert Clip';
+                        });
+                    }
+                    tdActions.appendChild(reviewBtn);
+
+                    row.append(tdThumb, tdEvent, tdCam, tdStatus, tdActions);
                     tbody.appendChild(row);
                 });
 
@@ -811,8 +880,9 @@
 
             // Show alert video
             alertVideo.classList.remove('hidden');
-            if (alertData.video_url) {
-                alertVideo.src = alertData.video_url;
+            const videoUrl = resolveMediaUrl(alertData.video_url);
+            if (videoUrl) {
+                alertVideo.src = videoUrl;
             } else if (alertData.frame_b64) {
                 alert("Incident video is still rendering. Try again in just a few seconds.");
                 liveVideo.classList.remove('hidden');
@@ -1120,9 +1190,14 @@
         function connectColab() {
             const url = prompt("Enter Google Colab URL (e.g. https://xyz.loca.lt):", window.API_URL || "");
             if (url !== null) {
-                // Strip trailing slash if present
-                window.API_URL = url.replace(/\/$/, "");
-                localStorage.setItem('API_URL', window.API_URL);
+                const cleaned = url.trim().replace(/\/+$/, "");
+                if (cleaned) {
+                    window.API_URL = cleaned;
+                    localStorage.setItem('API_URL', cleaned);
+                } else {
+                    window.API_URL = window.location.protocol === 'file:' ? 'http://localhost:8000' : '';
+                    localStorage.removeItem('API_URL');
+                }
                 window.location.reload();
             }
         }

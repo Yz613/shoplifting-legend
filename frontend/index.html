@@ -114,11 +114,27 @@
         .recording-item:hover {
             background: rgba(15, 127, 240, 0.1);
         }
+
+        .sr-only {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border-width: 0;
+        }
     </style>
 </head>
 
 <body
     class="bg-background-light dark:bg-background-dark text-slate-900 dark:text-slate-100 font-display flex h-screen w-full">
+
+    <!-- Centralized ARIA Live Region Announcers (Document Root) -->
+    <div id="sr-live-assertive" role="alert" aria-live="assertive" aria-atomic="true" class="sr-only"></div>
+    <div id="sr-live-polite" role="status" aria-live="polite" aria-atomic="true" class="sr-only"></div>
 
     <!-- Global Left Navigation Sidebar -->
     <aside class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
@@ -453,6 +469,57 @@
         // --- GLOBALS ---
         window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
         let ws = null;
+        let wsConnectionState = 'initial'; // 'initial' | 'connected' | 'disconnected'
+        let wsReconnectTimer = null;
+        let hasAnnouncedInitialHydration = false;
+        const _liveRegionRafIds = { assertive: null, polite: null };
+
+        // --- ACCESSIBILITY LIVE REGION ANNOUNCER ---
+        function sanitizePlainText(text) {
+            const raw = text == null ? '' : String(text);
+            const cleaned = (typeof DOMPurify !== 'undefined' && DOMPurify && typeof DOMPurify.sanitize === 'function')
+                ? DOMPurify.sanitize(raw, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] })
+                : raw;
+            return cleaned.replace(/\s+/g, ' ').trim();
+        }
+
+        function announceStatus(message, priority = 'polite') {
+            const level = priority === 'assertive' ? 'assertive' : 'polite';
+            const regionId = level === 'assertive' ? 'sr-live-assertive' : 'sr-live-polite';
+            const region = document.getElementById(regionId);
+            if (!region) return;
+
+            const cleanMessage = sanitizePlainText(message);
+            if (!cleanMessage) return;
+
+            if (_liveRegionRafIds[level] !== null) {
+                cancelAnimationFrame(_liveRegionRafIds[level]);
+                _liveRegionRafIds[level] = null;
+            }
+
+            region.textContent = '';
+            _liveRegionRafIds[level] = requestAnimationFrame(() => {
+                _liveRegionRafIds[level] = null;
+                region.textContent = cleanMessage;
+            });
+        }
+
+        function hydrateActiveAlerts(alerts, reverseOrder = false) {
+            if (!Array.isArray(alerts) || alerts.length === 0) return;
+            const items = reverseOrder ? [...alerts].reverse() : alerts;
+            let addedCount = 0;
+            items.forEach(a => {
+                if (!activeAlerts.has(a.id)) {
+                    addLiveAlert(a, true);
+                    addedCount += 1;
+                }
+            });
+            if (addedCount > 0 && !hasAnnouncedInitialHydration) {
+                hasAnnouncedInitialHydration = true;
+                const total = activeAlerts.size;
+                announceStatus(`${total} active ${total === 1 ? 'alert' : 'alerts'} loaded.`, 'polite');
+            }
+        }
 
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
@@ -496,7 +563,16 @@
         }
 
         function connectWS() {
-            if (ws) ws.close();
+            if (wsReconnectTimer !== null) {
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = null;
+            }
+            if (ws) {
+                ws.onopen = null;
+                ws.onclose = null;
+                ws.onmessage = null;
+                ws.close();
+            }
 
             let wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
             let wsHost = window.location.host;
@@ -508,15 +584,28 @@
 
             ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
             ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
-                document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
-                document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                const wasDisconnected = wsConnectionState === 'disconnected';
+                wsConnectionState = 'connected';
+                const statusDot = document.getElementById('system-status-dot');
+                statusDot.classList.replace('bg-alert-red', 'bg-emerald-500');
+                statusDot.style.backgroundColor = '';
+                statusDot.style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
+                const statusText = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
+                document.getElementById('system-status-text').textContent = statusText;
+                if (wasDisconnected) {
+                    announceStatus(`Connection restored. ${statusText}.`, 'polite');
+                }
             };
             ws.onclose = () => {
+                const wasDisconnected = wsConnectionState === 'disconnected';
+                wsConnectionState = 'disconnected';
                 document.getElementById('system-status-dot').style.backgroundColor = '#ef4444';
                 document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(239,68,68,0.8)';
                 document.getElementById('system-status-text').textContent = 'System Status: Disconnecting reconnecting...';
-                setTimeout(connectWS, 3000);
+                if (!wasDisconnected) {
+                    announceStatus('Connection lost. Attempting to reconnect.', 'assertive');
+                }
+                wsReconnectTimer = setTimeout(connectWS, 3000);
             };
             ws.onmessage = (e) => {
                 const msg = JSON.parse(e.data);
@@ -549,6 +638,7 @@
                     `);
                     activeAlerts.clear();
                     updateAlertCounter();
+                    announceStatus('All active alerts cleared.', 'polite');
 
                     // Note: If user is on history tab, maybe refresh it?
                     if (document.getElementById('view-history').classList.contains('active')) {
@@ -559,9 +649,7 @@
             };
             // Also fetch current state to populate UI on load/reconnect
             fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-                if (d.alerts) d.alerts.forEach(a => {
-                    if (!activeAlerts.has(a.id)) addLiveAlert(a, true);
-                });
+                if (d.alerts) hydrateActiveAlerts(d.alerts, false);
             }).catch(console.error);
         }
 
@@ -648,6 +736,9 @@
                 banner.textContent = DOMPurify.sanitize(alertData.description);
                 banner.classList.remove('opacity-0');
                 setTimeout(() => { banner.classList.add('opacity-0'); }, 4000);
+                const cameraLabel = alertData.camera_id || 'Unknown camera';
+                const threatDesc = alertData.description || 'Threat detected';
+                announceStatus(`Security alert on ${cameraLabel}: ${threatDesc}`, 'assertive');
             }
         }
 
@@ -668,6 +759,12 @@
                     `);
                 }
 
+                const remaining = activeAlerts.size;
+                const remainingText = remaining === 0
+                    ? 'All clear.'
+                    : `${remaining} pending ${remaining === 1 ? 'alert' : 'alerts'} remaining.`;
+                announceStatus(`Alert archived. ${remainingText}`, 'polite');
+
                 // Ping backend to archive
                 await fetch(window.API_URL + `/api/alerts/${id}/archive`, { method: 'POST' });
             } catch (e) { console.error('Archive failed', e); }
@@ -682,28 +779,51 @@
         }
 
         // --- HISTORY VIEW ---
+        let _filterHistoryDebounceTimer = null;
         function filterHistory(query) {
-            query = query.toLowerCase();
+            const normalizedQuery = (query || '').toLowerCase();
             const rows = document.querySelectorAll('#history-table-body tr');
+            let visibleCount = 0;
+            let dataRowCount = 0;
             rows.forEach(row => {
                 if (row.children.length > 1) {
-                    row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
+                    dataRowCount += 1;
+                    const matches = row.textContent.toLowerCase().includes(normalizedQuery);
+                    row.style.display = matches ? '' : 'none';
+                    if (matches) visibleCount += 1;
                 }
             });
+
+            if (_filterHistoryDebounceTimer !== null) {
+                clearTimeout(_filterHistoryDebounceTimer);
+            }
+            _filterHistoryDebounceTimer = setTimeout(() => {
+                _filterHistoryDebounceTimer = null;
+                if (dataRowCount === 0) return;
+                const trimmed = (query || '').trim();
+                if (trimmed) {
+                    announceStatus(`Showing ${visibleCount} of ${dataRowCount} ${dataRowCount === 1 ? 'alert' : 'alerts'} matching ${trimmed}.`, 'polite');
+                } else {
+                    announceStatus(`Showing all ${dataRowCount} ${dataRowCount === 1 ? 'alert' : 'alerts'}.`, 'polite');
+                }
+            }, 300);
         }
 
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
             tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            announceStatus('Loading alert history.', 'polite');
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
                     tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    announceStatus('Failed to fetch alert history from Cloud DB.', 'assertive');
                     return;
                 }
                 const d = await r.json();
                 if (!d.alerts || d.alerts.length === 0) {
                     tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                    announceStatus('No cloud alerts found.', 'polite');
                     return;
                 }
 
@@ -750,9 +870,12 @@
                     `);
                     tbody.appendChild(row);
                 });
+                const loadedCount = d.alerts.length;
+                announceStatus(`Loaded ${loadedCount} ${loadedCount === 1 ? 'alert' : 'alerts'} in history.`, 'polite');
 
             } catch (e) {
                 tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                announceStatus('Failed to load alert history.', 'assertive');
             }
         }
 
@@ -911,6 +1034,7 @@
                         const hudSource = document.getElementById('hud-source');
                         const origText = hudSource.textContent;
                         hudSource.textContent = "ZONE SAVED ✅";
+                        announceStatus('Detection zone saved.', 'polite');
                         setTimeout(() => { hudSource.textContent = origText; }, 2000);
                         canvas.classList.add('hidden'); // Clear the overlay after saving
                     }).catch(e => {
@@ -985,6 +1109,7 @@
                 document.getElementById('hud-source').textContent = "UPLOADING...";
                 document.getElementById('hud-elements').classList.remove('hidden');
                 document.getElementById('video-empty').classList.add('hidden');
+                announceStatus(`Uploading video ${file.name}.`, 'polite');
                 const r = await fetch(window.API_URL + '/api/upload', { method: 'POST', body: fd });
                 if (!r.ok) {
                     const errText = await r.text();
@@ -995,6 +1120,7 @@
             } catch (e) {
                 console.error(e);
                 document.getElementById('hud-source').textContent = "UPLOAD FAILED";
+                announceStatus('Video upload failed.', 'assertive');
             }
         }
         async function switchToDemo() {
@@ -1038,6 +1164,7 @@
             document.getElementById('video-empty').classList.add('hidden');
             document.getElementById('hud-elements').classList.remove('hidden');
             document.getElementById('hud-source').textContent = 'LIVE // BROWSER_CAM';
+            announceStatus('Live stream active: Browser camera.', 'polite');
 
             // Hidden video element to capture camera frames from
             let hiddenVideo = document.getElementById('_webcam-hidden');
@@ -1115,6 +1242,7 @@
             img.src = window.API_URL + '/video_feed?t=' + Date.now();
             img.classList.remove('hidden');
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
+            announceStatus(`Live stream active: ${nameLabel}.`, 'polite');
         }
 
         function connectColab() {
@@ -1130,7 +1258,7 @@
         // --- INIT ---
         connectWS();
         fetch(window.API_URL + '/api/alerts').then(r => r.json()).then(d => {
-            if (d.alerts && d.alerts.length > 0) d.alerts.reverse().forEach(a => addLiveAlert(a, true));
+            if (d.alerts && d.alerts.length > 0) hydrateActiveAlerts(d.alerts, true);
         }).catch(() => { });
 
         fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {

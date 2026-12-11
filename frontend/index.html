@@ -177,9 +177,9 @@
                 </div>
                 <div class="flex items-center gap-4">
                     <div class="flex gap-2">
-                        <button id="btn-draw-zone" onclick="toggleZoneDrawMode()"
-                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-colors">
-                            <span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone
+                        <button id="btn-draw-zone" type="button" aria-pressed="false" onclick="toggleZoneDrawMode()"
+                            class="bg-fuchsia-900/40 hover:bg-fuchsia-800 border border-fuchsia-500 text-fuchsia-300 px-3 py-1 rounded text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400 focus-visible:ring-offset-1 focus-visible:ring-offset-panel-dark">
+                            <span class="material-symbols-outlined text-[14px] align-middle mr-1" aria-hidden="true">draw</span>Draw Zone
                         </button>
                         <button onclick="triggerUpload()"
                             class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 px-3 py-1 rounded text-xs font-bold transition-colors">
@@ -254,7 +254,11 @@
 
                         <!-- Zone Drawing Canvas -->
                         <canvas id="zone-canvas"
-                            class="absolute inset-0 w-full h-full object-contain z-12 pointer-events-none hidden cursor-crosshair"></canvas>
+                            role="application"
+                            aria-label="Custom zone drawing canvas"
+                            aria-describedby="zone-draw-instructions"
+                            tabindex="-1"
+                            class="absolute inset-0 w-full h-full object-contain z-20 pointer-events-none hidden cursor-crosshair focus:outline-none focus:ring-2 focus:ring-inset focus:ring-fuchsia-500"></canvas>
 
                         <!-- Alert video player (takes over main feed) -->
                         <video id="main-alert-video" src=""
@@ -292,6 +296,45 @@
                                 ⚠ THREAT DETECTED
                             </div>
                         </div>
+
+                        <!-- Zone Drawing Keyboard Hint & Controls Bar -->
+                        <div id="zone-draw-instructions"
+                            class="absolute bottom-0 inset-x-0 min-h-11 bg-slate-950/85 backdrop-blur-md border-t border-slate-800/90 px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap z-30 hidden">
+                            <div class="flex items-center gap-1 text-[11px] text-slate-300 overflow-x-auto whitespace-nowrap">
+                                <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">Arrows</kbd>
+                                <span class="text-slate-400">move</span>
+                                <span class="text-slate-600" aria-hidden="true">&middot;</span>
+                                <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">Shift+Arrows</kbd>
+                                <span class="text-slate-400">fast</span>
+                                <span class="text-slate-600" aria-hidden="true">&middot;</span>
+                                <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">Enter</kbd>
+                                <span class="text-slate-400">place</span>
+                                <span class="text-slate-600" aria-hidden="true">&middot;</span>
+                                <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">Backspace</kbd>
+                                <span class="text-slate-400">undo</span>
+                                <span class="text-slate-600" aria-hidden="true">&middot;</span>
+                                <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">Esc</kbd>
+                                <span class="text-slate-400">cancel</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <span id="zone-point-count" class="text-[11px] font-mono text-slate-400 mr-1">0 points</span>
+                                <button id="btn-zone-undo" type="button" onclick="undoZonePoint()" disabled
+                                    class="h-7 px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400">
+                                    Undo
+                                </button>
+                                <button id="btn-zone-save" type="button" onclick="saveZoneDrawing()" disabled
+                                    class="h-7 px-2.5 rounded bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-semibold shadow-sm shadow-fuchsia-600/40 transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-300">
+                                    Save Zone
+                                </button>
+                                <button id="btn-zone-cancel" type="button" onclick="cancelZoneDrawing()"
+                                    class="h-7 px-2 rounded bg-slate-800/80 hover:bg-slate-700 border border-slate-700/80 text-slate-300 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400">
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Screen Reader Live Status for Zone Drawing -->
+                        <div id="zone-draw-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
                     </div>
                 </div>
@@ -855,10 +898,180 @@
         // --- ZONE DRAWING LOGIC ---
         let isDrawingZone = false;
         let zonePoints = [];
+        let keyboardCursor = { x: 0, y: 0 };
+        const ZONE_KEYBOARD_STEP = 10;
+        const ZONE_KEYBOARD_FAST_STEP = 40;
+
+        function setDrawZoneButtonLabel(iconName, labelText) {
+            const btn = document.getElementById('btn-draw-zone');
+            if (!btn) return;
+            const icon = document.createElement('span');
+            icon.className = 'material-symbols-outlined text-[14px] align-middle mr-1';
+            icon.setAttribute('aria-hidden', 'true');
+            icon.textContent = iconName;
+            btn.replaceChildren(icon, document.createTextNode(labelText));
+        }
+
+        function announceZoneStatus(message) {
+            const statusEl = document.getElementById('zone-draw-status');
+            if (!statusEl) return;
+            statusEl.textContent = '';
+            statusEl.textContent = message;
+        }
+
+        function clampCursor(x, y, canvas) {
+            const maxX = Math.max(0, canvas.width);
+            const maxY = Math.max(0, canvas.height);
+            return {
+                x: Math.min(maxX, Math.max(0, x)),
+                y: Math.min(maxY, Math.max(0, y))
+            };
+        }
+
+        function getCursorPercentages(x, y, canvas) {
+            const xPct = canvas.width > 0 ? Math.round((x / canvas.width) * 100) : 0;
+            const yPct = canvas.height > 0 ? Math.round((y / canvas.height) * 100) : 0;
+            return { xPct, yPct };
+        }
+
+        function updateZoneDrawUI() {
+            const countEl = document.getElementById('zone-point-count');
+            const undoBtn = document.getElementById('btn-zone-undo');
+            const saveBtn = document.getElementById('btn-zone-save');
+            const count = zonePoints.length;
+
+            if (countEl) {
+                countEl.textContent = `${count} ${count === 1 ? 'point' : 'points'}`;
+            }
+            if (undoBtn) {
+                const wasFocused = document.activeElement === undoBtn;
+                undoBtn.disabled = count === 0;
+                if (wasFocused && undoBtn.disabled && isDrawingZone) {
+                    const canvas = document.getElementById('zone-canvas');
+                    if (canvas) canvas.focus();
+                }
+            }
+            if (saveBtn) {
+                saveBtn.disabled = count < 3;
+            }
+        }
+
+        function exitZoneDrawModeUI({ hideCanvas = true, restoreFocus = true } = {}) {
+            const btn = document.getElementById('btn-draw-zone');
+            const canvas = document.getElementById('zone-canvas');
+            const container = document.getElementById('video-container');
+            const instructions = document.getElementById('zone-draw-instructions');
+
+            isDrawingZone = false;
+
+            if (btn) {
+                btn.classList.remove('bg-fuchsia-600', 'text-white', 'shadow-[0_0_12px_rgba(217,70,239,0.5)]');
+                btn.classList.add('bg-fuchsia-900/40', 'text-fuchsia-300');
+                btn.setAttribute('aria-pressed', 'false');
+                setDrawZoneButtonLabel('draw', 'Draw Zone');
+            }
+
+            if (container) {
+                container.classList.remove('ring-2', 'ring-fuchsia-500', 'shadow-[0_0_24px_rgba(217,70,239,0.45)]');
+            }
+
+            if (instructions) {
+                instructions.classList.add('hidden');
+            }
+
+            if (canvas) {
+                canvas.classList.add('pointer-events-none');
+                canvas.setAttribute('tabindex', '-1');
+                if (hideCanvas) {
+                    canvas.classList.add('hidden');
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+                }
+            }
+
+            if (restoreFocus && btn) {
+                btn.focus();
+            }
+        }
+
+        function addZonePoint(x, y) {
+            if (!isDrawingZone) return;
+            const canvas = document.getElementById('zone-canvas');
+            const clamped = clampCursor(x, y, canvas);
+            zonePoints.push(clamped);
+            keyboardCursor = { x: clamped.x, y: clamped.y };
+
+            updateZoneDrawUI();
+            drawZonePolygon();
+
+            const { xPct, yPct } = getCursorPercentages(clamped.x, clamped.y, canvas);
+            const readyHint = zonePoints.length === 3 ? ' Zone ready to save.' : '';
+            announceZoneStatus(`Point ${zonePoints.length} placed at ${xPct}%, ${yPct}%.${readyHint}`);
+        }
+
+        function undoZonePoint() {
+            if (!isDrawingZone) return;
+            if (zonePoints.length === 0) {
+                announceZoneStatus('No points to undo.');
+                return;
+            }
+            zonePoints.pop();
+            updateZoneDrawUI();
+            drawZonePolygon();
+            const count = zonePoints.length;
+            announceZoneStatus(`Removed last point. ${count} ${count === 1 ? 'point' : 'points'} remaining.`);
+        }
+
+        function saveZoneDrawing() {
+            if (!isDrawingZone) return;
+            const canvas = document.getElementById('zone-canvas');
+            if (zonePoints.length <= 2) {
+                announceZoneStatus('Place at least 3 points before saving a zone.');
+                return;
+            }
+
+            const pointCount = zonePoints.length;
+            const normalizedPoints = zonePoints.map(p => ({
+                x: canvas.width > 0 ? p.x / canvas.width : 0,
+                y: canvas.height > 0 ? p.y / canvas.height : 0
+            }));
+
+            exitZoneDrawModeUI({ hideCanvas: false, restoreFocus: true });
+
+            fetch(window.API_URL + '/api/zones', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ zone: normalizedPoints })
+            }).then(r => r.json()).then(data => {
+                console.log("Zone saved successfully", data);
+                const hudSource = document.getElementById('hud-source');
+                if (hudSource) {
+                    const origText = hudSource.textContent;
+                    hudSource.textContent = "ZONE SAVED ✅";
+                    setTimeout(() => { hudSource.textContent = origText; }, 2000);
+                }
+                canvas.classList.add('hidden');
+                zonePoints = [];
+                announceZoneStatus(`Zone saved with ${pointCount} points.`);
+            }).catch(e => {
+                alert("Failed to save zone configuration.");
+                console.error(e);
+                announceZoneStatus('Failed to save zone configuration.');
+            });
+        }
+
+        function cancelZoneDrawing() {
+            if (!isDrawingZone) return;
+            zonePoints = [];
+            exitZoneDrawModeUI({ hideCanvas: true, restoreFocus: true });
+            announceZoneStatus('Zone drawing cancelled.');
+        }
 
         function toggleZoneDrawMode() {
             const btn = document.getElementById('btn-draw-zone');
             const canvas = document.getElementById('zone-canvas');
+            const container = document.getElementById('video-container');
+            const instructions = document.getElementById('zone-draw-instructions');
             const videoEmpty = document.getElementById('video-empty');
 
             // Cannot draw if no video is active
@@ -867,65 +1080,54 @@
                 return;
             }
 
-            isDrawingZone = !isDrawingZone;
-
-            if (isDrawingZone) {
+            if (!isDrawingZone) {
                 // Enter Drawing Mode
-                btn.classList.replace('bg-fuchsia-900/40', 'bg-fuchsia-600');
-                btn.classList.replace('text-fuchsia-300', 'text-white');
-                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">check</span>Save Zone');
+                isDrawingZone = true;
+                btn.classList.remove('bg-fuchsia-900/40', 'text-fuchsia-300');
+                btn.classList.add('bg-fuchsia-600', 'text-white', 'shadow-[0_0_12px_rgba(217,70,239,0.5)]');
+                btn.setAttribute('aria-pressed', 'true');
+                setDrawZoneButtonLabel('check', 'Save Zone');
+
+                if (container) {
+                    container.classList.add('ring-2', 'ring-fuchsia-500', 'shadow-[0_0_24px_rgba(217,70,239,0.45)]');
+                }
+                if (instructions) {
+                    instructions.classList.remove('hidden');
+                }
 
                 canvas.classList.remove('hidden', 'pointer-events-none');
+                canvas.setAttribute('tabindex', '0');
 
                 // Match canvas internal resolution to the display size of the bounding box
                 const rect = canvas.getBoundingClientRect();
-                canvas.width = rect.width;
-                canvas.height = rect.height;
+                canvas.width = rect.width || canvas.clientWidth || 640;
+                canvas.height = rect.height || canvas.clientHeight || 400;
 
                 zonePoints = []; // reset
+                keyboardCursor = clampCursor(
+                    Math.round(canvas.width / 2),
+                    Math.round(canvas.height / 2),
+                    canvas
+                );
+
+                updateZoneDrawUI();
                 drawZonePolygon();
-
+                canvas.focus();
+                announceZoneStatus('Zone drawing started. Use arrow keys to move reticle, Enter or Space to place points, Backspace to undo, Escape to cancel.');
             } else {
-                // Save and Exit Mode
-                btn.classList.replace('bg-fuchsia-600', 'bg-fuchsia-900/40');
-                btn.classList.replace('text-white', 'text-fuchsia-300');
-                btn['innerHTML'] = DOMPurify.sanitize('<span class="material-symbols-outlined text-[14px] align-middle mr-1">draw</span>Draw Zone');
-
-                canvas.classList.add('pointer-events-none');
-
-                // Send points to backend if there's an actual polygon (>2 points)
+                // Save or Clear and Exit Mode via header toggle button
                 if (zonePoints.length > 2) {
-                    // Send normalized coordinates (0.0 to 1.0) so they scale independent of video resolution
-                    const normalizedPoints = zonePoints.map(p => ({
-                        x: p.x / canvas.width,
-                        y: p.y / canvas.height
-                    }));
-
-                    fetch(window.API_URL + '/api/zones', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ zone: normalizedPoints })
-                    }).then(r => r.json()).then(data => {
-                        console.log("Zone saved successfully", data);
-                        // Briefly show a success indicator on the HUD
-                        const hudSource = document.getElementById('hud-source');
-                        const origText = hudSource.textContent;
-                        hudSource.textContent = "ZONE SAVED ✅";
-                        setTimeout(() => { hudSource.textContent = origText; }, 2000);
-                        canvas.classList.add('hidden'); // Clear the overlay after saving
-                    }).catch(e => {
-                        alert("Failed to save zone configuration.");
-                        console.error(e);
-                    });
+                    saveZoneDrawing();
                 } else {
-                    // Cleared/Cancelled
+                    zonePoints = [];
+                    exitZoneDrawModeUI({ hideCanvas: true, restoreFocus: true });
                     fetch(window.API_URL + '/api/zones', { method: 'DELETE' }).catch(() => { });
-                    canvas.classList.add('hidden');
+                    announceZoneStatus('Zone cleared.');
                 }
             }
         }
 
-        // Handle canvas clicks
+        // Handle canvas pointer clicks
         document.getElementById('zone-canvas').addEventListener('click', (e) => {
             if (!isDrawingZone) return;
             const canvas = document.getElementById('zone-canvas');
@@ -933,7 +1135,79 @@
             const x = e.clientX - rect.left;
             const y = e.clientY - rect.top;
 
-            zonePoints.push({ x, y });
+            addZonePoint(x, y);
+        });
+
+        // Handle canvas keyboard navigation and vertex placement
+        document.getElementById('zone-canvas').addEventListener('keydown', (e) => {
+            if (!isDrawingZone) return;
+            const canvas = document.getElementById('zone-canvas');
+            const step = e.shiftKey ? ZONE_KEYBOARD_FAST_STEP : ZONE_KEYBOARD_STEP;
+
+            switch (e.key) {
+                case 'ArrowUp':
+                    e.preventDefault();
+                    keyboardCursor = clampCursor(keyboardCursor.x, keyboardCursor.y - step, canvas);
+                    drawZonePolygon();
+                    break;
+                case 'ArrowDown':
+                    e.preventDefault();
+                    keyboardCursor = clampCursor(keyboardCursor.x, keyboardCursor.y + step, canvas);
+                    drawZonePolygon();
+                    break;
+                case 'ArrowLeft':
+                    e.preventDefault();
+                    keyboardCursor = clampCursor(keyboardCursor.x - step, keyboardCursor.y, canvas);
+                    drawZonePolygon();
+                    break;
+                case 'ArrowRight':
+                    e.preventDefault();
+                    keyboardCursor = clampCursor(keyboardCursor.x + step, keyboardCursor.y, canvas);
+                    drawZonePolygon();
+                    break;
+                case 'Enter':
+                case ' ':
+                    e.preventDefault();
+                    addZonePoint(keyboardCursor.x, keyboardCursor.y);
+                    break;
+                case 'Backspace':
+                    e.preventDefault();
+                    undoZonePoint();
+                    break;
+                case 'Escape':
+                    e.preventDefault();
+                    cancelZoneDrawing();
+                    break;
+                default:
+                    break;
+            }
+        });
+
+        // Allow Escape from the bottom control bar to cancel drawing as well
+        document.getElementById('zone-draw-instructions').addEventListener('keydown', (e) => {
+            if (isDrawingZone && e.key === 'Escape') {
+                e.preventDefault();
+                cancelZoneDrawing();
+            }
+        });
+
+        // Keep reticle and vertices clamped and scaled on viewport resize
+        window.addEventListener('resize', () => {
+            if (!isDrawingZone) return;
+            const canvas = document.getElementById('zone-canvas');
+            const rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+
+            const prevWidth = canvas.width || rect.width;
+            const prevHeight = canvas.height || rect.height;
+            const scaleX = rect.width / prevWidth;
+            const scaleY = rect.height / prevHeight;
+
+            canvas.width = rect.width;
+            canvas.height = rect.height;
+
+            zonePoints = zonePoints.map(p => clampCursor(p.x * scaleX, p.y * scaleY, canvas));
+            keyboardCursor = clampCursor(keyboardCursor.x * scaleX, keyboardCursor.y * scaleY, canvas);
             drawZonePolygon();
         });
 
@@ -943,36 +1217,126 @@
 
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-            if (zonePoints.length === 0) return;
-
-            // Draw points & lines
-            ctx.beginPath();
-            ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
-            for (let i = 1; i < zonePoints.length; i++) {
-                ctx.lineTo(zonePoints[i].x, zonePoints[i].y);
-            }
-
-            // Close the polygon physically while drawing so it's clear
-            if (zonePoints.length > 2) {
-                ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
-                ctx.fillStyle = 'rgba(217, 70, 239, 0.2)'; // Fuchsia tint
-                ctx.fill();
-            }
-
-            ctx.strokeStyle = '#d946ef'; // Fuchsia line
-            ctx.lineWidth = 2;
-            ctx.setLineDash([5, 5]);
-            ctx.stroke();
-
-            // Draw anchor dots
-            ctx.setLineDash([]);
-            zonePoints.forEach(p => {
+            if (zonePoints.length > 0) {
+                // Draw polygon edges & fill
+                ctx.save();
                 ctx.beginPath();
-                ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-                ctx.fillStyle = '#f0abfc';
+                ctx.moveTo(zonePoints[0].x, zonePoints[0].y);
+                for (let i = 1; i < zonePoints.length; i++) {
+                    ctx.lineTo(zonePoints[i].x, zonePoints[i].y);
+                }
+
+                // Close the polygon physically while drawing so it's clear
+                if (zonePoints.length > 2) {
+                    ctx.lineTo(zonePoints[0].x, zonePoints[0].y);
+                    ctx.fillStyle = 'rgba(217, 70, 239, 0.2)'; // Fuchsia tint
+                    ctx.fill();
+                }
+
+                ctx.strokeStyle = '#d946ef'; // Fuchsia line
+                ctx.lineWidth = 2;
+                ctx.setLineDash([6, 5]);
+                ctx.stroke();
+                ctx.restore();
+
+                // Draw dashed preview edge from last placed vertex to keyboard reticle
+                if (isDrawingZone) {
+                    const lastPoint = zonePoints[zonePoints.length - 1];
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.moveTo(lastPoint.x, lastPoint.y);
+                    ctx.lineTo(keyboardCursor.x, keyboardCursor.y);
+                    ctx.strokeStyle = 'rgba(240, 171, 252, 0.65)';
+                    ctx.lineWidth = 1.5;
+                    ctx.setLineDash([4, 4]);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+
+                // Draw anchor dots
+                ctx.save();
+                ctx.setLineDash([]);
+                zonePoints.forEach(p => {
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+                    ctx.fillStyle = '#f0abfc';
+                    ctx.shadowColor = 'rgba(240, 171, 252, 0.9)';
+                    ctx.shadowBlur = 8;
+                    ctx.fill();
+                    ctx.shadowBlur = 0;
+                    ctx.strokeStyle = '#c026d3';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                });
+                ctx.restore();
+            }
+
+            // Render high-contrast keyboard crosshair reticle and coordinate badge
+            if (isDrawingZone) {
+                const { x, y } = clampCursor(keyboardCursor.x, keyboardCursor.y, canvas);
+                const radius = 14;
+                const crossHalf = 9;
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.strokeStyle = '#d946ef';
+                ctx.lineWidth = 2;
+                ctx.shadowColor = 'rgba(217, 70, 239, 0.9)';
+                ctx.shadowBlur = 10;
+                ctx.stroke();
+                ctx.restore();
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(x - crossHalf, y);
+                ctx.lineTo(x + crossHalf, y);
+                ctx.moveTo(x, y - crossHalf);
+                ctx.lineTo(x, y + crossHalf);
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.5;
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+                ctx.shadowBlur = 2;
+                ctx.stroke();
+                ctx.restore();
+
+                // Coordinate percentage badge
+                const { xPct, yPct } = getCursorPercentages(x, y, canvas);
+                const label = `${xPct}%, ${yPct}%`;
+                ctx.save();
+                ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+                const textWidth = ctx.measureText(label).width;
+                const badgeW = textWidth + 14;
+                const badgeH = 22;
+                let badgeX = x + radius + 8;
+                let badgeY = y - badgeH / 2;
+
+                if (badgeX + badgeW > canvas.width - 8) {
+                    badgeX = x - radius - 8 - badgeW;
+                }
+                badgeX = Math.max(8, badgeX);
+                if (badgeY + badgeH > canvas.height - 52) {
+                    badgeY = Math.max(8, y - radius - badgeH - 6);
+                }
+                badgeY = Math.max(8, badgeY);
+
+                ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+                ctx.strokeStyle = 'rgba(217, 70, 239, 0.5)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                if (typeof ctx.roundRect === 'function') {
+                    ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
+                } else {
+                    ctx.rect(badgeX, badgeY, badgeW, badgeH);
+                }
                 ctx.fill();
                 ctx.stroke();
-            });
+
+                ctx.fillStyle = '#f5d0fe';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(label, badgeX + 7, badgeY + badgeH / 2);
+                ctx.restore();
+            }
         }
 
         // --- SOURCE SWITCHING ---

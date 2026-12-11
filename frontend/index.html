@@ -21,11 +21,14 @@
             theme: {
                 extend: {
                     colors: {
-                        "primary": "#0f7ff0",
+                        "primary-fill": "#0b66c3",
+                        "primary-text": "#60a5fa",
                         "background-light": "#f5f7f8",
                         "background-dark": "#0a0f14",
                         "panel-dark": "#121d27",
-                        "alert-red": "#ff2e2e",
+                        "alert-fill": "#c81e1e",
+                        "alert-text": "#f87171",
+                        "muted-text": "#94a3b8",
                         "neon-blue": "#00f3ff",
                     },
                     fontFamily: {
@@ -121,27 +124,27 @@
     class="bg-background-light dark:bg-background-dark text-slate-900 dark:text-slate-100 font-display flex h-screen w-full">
 
     <!-- Global Left Navigation Sidebar -->
-    <aside class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary/10 bg-panel-dark z-50 shrink-0">
+    <aside class="w-20 flex flex-col items-center py-6 gap-8 border-r border-primary-fill/10 bg-panel-dark z-50 shrink-0">
         <div
-            class="size-10 bg-primary rounded-lg flex items-center justify-center text-white shadow-lg shadow-primary/20">
+            class="size-10 bg-primary-fill rounded-lg flex items-center justify-center text-white shadow-lg shadow-primary-fill/20">
             <span class="material-symbols-outlined">shield</span>
         </div>
         <nav class="flex flex-col gap-6">
             <button onclick="navSwitch('view-live')" id="nav-live"
-                class="nav-btn text-primary p-2 bg-primary/10 rounded-lg transition-colors relative"
+                class="nav-btn text-primary-text p-2 bg-primary-fill/15 rounded-lg transition-colors relative"
                 title="Live Monitor">
                 <span class="material-symbols-outlined">dashboard</span>
                 <span id="nav-badge"
-                    class="absolute -top-1 -right-1 flex h-3 w-3 rounded-full bg-alert-red hidden"></span>
+                    class="absolute -top-1 -right-1 flex h-3 w-3 rounded-full bg-alert-fill hidden"></span>
             </button>
             <button onclick="navSwitch('view-incident')" id="nav-incident"
-                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors relative"
+                class="nav-btn text-muted-text hover:text-primary-text p-2 transition-colors relative"
                 title="Incident Review">
                 <span class="material-symbols-outlined">videocam</span>
             </button>
 
             <button onclick="navSwitch('view-history')" id="nav-history"
-                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors"
+                class="nav-btn text-muted-text hover:text-primary-text p-2 transition-colors"
                 title="Alert History">
                 <span class="material-symbols-outlined">history</span>
             </button>
@@ -149,7 +152,7 @@
         </nav>
         <div class="mt-auto">
             <div
-                class="size-10 rounded-full bg-primary/20 border border-primary/40 flex items-center justify-center overflow-hidden">
+                class="size-10 rounded-full bg-primary-fill/20 border border-primary-fill/40 flex items-center justify-center overflow-hidden">
                 <img class="w-full h-full object-cover"
                     src="https://lh3.googleusercontent.com/aida-public/AB6AXuAGLQ9gWhBHZZevNo4JmKagMlEARB7KWJFp5AHqHl8Y1m8Z2_66xFUb5NMp9uToShBxs5F-hq13z0FFmxT6GMMlAvLkykoVRi9htGp1oYbOjfOHnA1WU6PwL7_vWw8doFteHZXiwgLnXy5COTBPdBaAO0UlpX4zE2knnqT1KUehdX6HjCWulW6PdtU1Myv-7FaSqZyh6L5E2ARtsca9TCGXOMhRaKahwzJww0kI3-krHXPWzxnDxuctStbnpruRCjiaG8mdx8tt4Agq" />
             </div>
@@ -164,9 +167,9 @@
              ========================================== -->
         <div id="view-live" class="app-view active flex-col w-full h-full">
             <header
-                class="h-16 flex items-center justify-between px-6 border-b border-primary/10 bg-panel-dark shrink-0">
+                class="h-16 flex items-center justify-between px-6 border-b border-primary-fill/10 bg-panel-dark shrink-0">
                 <div class="flex items-center gap-4">
-                    <h1 class="text-lg font-bold tracking-tight uppercase">SENTRY<span class="text-primary">AI</span>
+                    <h1 class="text-lg font-bold tracking-tight uppercase">SENTRY<span class="text-primary-text">AI</span>
                         MONITORING</h1>
                     <div class="h-4 w-px bg-slate-700"></div>
                     <div class="flex items-center gap-2 text-sm text-slate-400">
@@ -211,33 +214,33 @@
 
                     <!-- Live Stats Bar -->
                     <div class="grid grid-cols-4 gap-4 shrink-0">
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">groups</span>
+                        <div class="bg-primary-fill/5 border border-primary-fill/20 p-4 rounded-xl flex items-center gap-4">
+                            <span class="material-symbols-outlined text-primary-text text-3xl">groups</span>
                             <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Persons
+                                <p class="text-[10px] text-muted-text uppercase font-bold tracking-wider">Active Persons
                                 </p>
                                 <p class="text-2xl font-bold" id="stat-persons">0</p>
                             </div>
                         </div>
-                        <div class="bg-alert-red/10 border border-alert-red/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-alert-red text-3xl">warning</span>
+                        <div class="bg-alert-fill/10 border border-alert-fill/20 p-4 rounded-xl flex items-center gap-4">
+                            <span class="material-symbols-outlined text-alert-text text-3xl">warning</span>
                             <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Active Alerts
+                                <p class="text-[10px] text-muted-text uppercase font-bold tracking-wider">Active Alerts
                                 </p>
-                                <p class="text-2xl font-bold text-alert-red" id="stat-alerts">0</p>
+                                <p class="text-2xl font-bold text-alert-text" id="stat-alerts">0</p>
                             </div>
                         </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
-                            <span class="material-symbols-outlined text-primary text-3xl">memory</span>
+                        <div class="bg-primary-fill/5 border border-primary-fill/20 p-4 rounded-xl flex items-center gap-4">
+                            <span class="material-symbols-outlined text-primary-text text-3xl">memory</span>
                             <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Stream FPS</p>
-                                <p class="text-2xl font-bold text-primary" id="stat-fps">—</p>
+                                <p class="text-[10px] text-muted-text uppercase font-bold tracking-wider">Stream FPS</p>
+                                <p class="text-2xl font-bold text-primary-text" id="stat-fps">—</p>
                             </div>
                         </div>
-                        <div class="bg-primary/5 border border-primary/20 p-4 rounded-xl flex items-center gap-4">
+                        <div class="bg-primary-fill/5 border border-primary-fill/20 p-4 rounded-xl flex items-center gap-4">
                             <span class="material-symbols-outlined text-amber-500 text-3xl">motion_photos_auto</span>
                             <div>
-                                <p class="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Frames Analyzed
+                                <p class="text-[10px] text-muted-text uppercase font-bold tracking-wider">Frames Analyzed
                                 </p>
                                 <p class="text-xl font-bold text-amber-500" id="stat-frames">0</p>
                             </div>
@@ -246,7 +249,7 @@
 
                     <!-- Video Feed Display -->
                     <div id="video-container"
-                        class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary/20 shadow-2xl group min-h-[400px]">
+                        class="relative flex-1 bg-black rounded-2xl overflow-hidden border border-primary-fill/20 shadow-2xl group min-h-[400px]">
 
                         <!-- The actual image feed from the backend -->
                         <img id="video-stream" src=""
@@ -264,7 +267,7 @@
                         <!-- Overlay button to back out of alert review -->
                         <div id="return-live-btn" class="absolute top-4 right-4 z-20 hidden">
                             <button onclick="resumeLiveFeed()"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded font-bold shadow-lg flex items-center gap-2 transition-colors">
+                                class="bg-primary-fill hover:bg-primary-fill/90 text-white px-4 py-2 rounded font-bold shadow-lg flex items-center gap-2 transition-colors">
                                 <span class="material-symbols-outlined text-sm">close</span> Resume Live Feed
                             </button>
                         </div>
@@ -274,7 +277,7 @@
                             class="absolute inset-0 flex flex-col items-center justify-center bg-panel-dark z-20">
                             <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">videocam_off</span>
                             <h2 class="text-lg font-bold text-slate-300">No Video Source Active</h2>
-                            <p class="text-sm text-slate-500 mt-2 max-w-md text-center">Click an option in the top right
+                            <p class="text-sm text-muted-text mt-2 max-w-md text-center">Click an option in the top right
                                 to start the surveillance feed.</p>
                         </div>
 
@@ -288,7 +291,7 @@
                             </div>
                             <!-- Flash Banner Banner -->
                             <div id="hud-alert-banner"
-                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-alert-red text-alert-red tracking-widest uppercase transition-opacity duration-300 opacity-0 w-max">
+                                class="bg-black/80 backdrop-blur px-3 py-1 rounded text-[10px] font-mono border-l-2 border-alert-fill text-alert-text tracking-widest uppercase transition-opacity duration-300 opacity-0 w-max">
                                 ⚠ THREAT DETECTED
                             </div>
                         </div>
@@ -297,15 +300,15 @@
                 </div>
 
                 <!-- Right Sidebar: Alerts -->
-                <aside class="w-96 border-l border-primary/10 bg-panel-dark flex flex-col shrink-0">
-                    <div class="p-4 border-b border-primary/10 flex items-center justify-between shrink-0">
+                <aside class="w-96 border-l border-primary-fill/10 bg-panel-dark flex flex-col shrink-0">
+                    <div class="p-4 border-b border-primary-fill/10 flex items-center justify-between shrink-0">
                         <div class="flex items-center gap-2">
                             <h2 class="font-bold text-xs tracking-widest uppercase text-slate-400">Alerts Feed</h2>
                             <span id="sidebar-alert-badge"
-                                class="bg-alert-red text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
+                                class="bg-alert-fill text-white text-[10px] px-2 py-0.5 rounded-full font-bold">0
                                 PENDING</span>
                         </div>
-                        <button onclick="clearAlerts()" class="text-slate-500 hover:text-white"
+                        <button onclick="clearAlerts()" class="text-muted-text hover:text-white"
                             title="Clear All Active Alerts"><span
                                 class="material-symbols-outlined text-base">delete_sweep</span></button>
                     </div>
@@ -313,15 +316,15 @@
                     <div id="alerts-list" class="flex-1 overflow-y-auto snap-container custom-scrollbar">
                         <!-- Dynamic Alert Cards go here -->
                         <div id="alerts-empty"
-                            class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                            class="flex flex-col items-center justify-center h-full p-6 text-center text-muted-text">
                             <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
                             <p class="text-sm">All clear. Monitoring active.</p>
                         </div>
                     </div>
 
-                    <div class="p-3 border-t border-primary/10 bg-panel-dark shrink-0">
+                    <div class="p-3 border-t border-primary-fill/10 bg-panel-dark shrink-0">
                         <button onclick="navSwitch('view-history')"
-                            class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
+                            class="w-full py-2 bg-primary-fill/15 hover:bg-primary-fill/25 text-primary-text text-[10px] font-bold uppercase tracking-widest rounded-lg transition-colors flex items-center justify-center gap-2">
                             <span class="material-symbols-outlined text-sm">history</span>
                             Complete Alert History
                         </button>
@@ -335,7 +338,7 @@
              ========================================== -->
         <div id="view-incident" class="app-view flex-col w-full h-full bg-slate-900">
             <header class="h-16 flex items-center px-6 border-b border-slate-800 bg-background-dark shrink-0">
-                <div class="flex items-center gap-4 text-primary w-80 shrink-0">
+                <div class="flex items-center gap-4 text-primary-text w-80 shrink-0">
                     <span class="material-symbols-outlined text-2xl">shield_with_heart</span>
                     <h2 class="text-white text-base font-bold tracking-tight uppercase">Incident Review</h2>
                 </div>
@@ -353,7 +356,7 @@
                     <div class="p-4 border-b border-slate-800 flex items-center justify-between">
                         <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Saved Video Clips</h3>
                         <button onclick="fetchRecordings()" title="Refresh"
-                            class="text-slate-500 hover:text-primary"><span
+                            class="text-muted-text hover:text-primary-text"><span
                                 class="material-symbols-outlined text-sm">refresh</span></button>
                     </div>
                     <div id="recordings-list" class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1">
@@ -364,7 +367,7 @@
                 <!-- Main Player Area -->
                 <main class="flex-1 flex flex-col p-6 overflow-hidden">
                     <div class="mb-4 flex items-center gap-2 text-sm">
-                        <span class="text-slate-500">Recordings</span>
+                        <span class="text-muted-text">Recordings</span>
                         <span class="material-symbols-outlined text-sm text-slate-600">chevron_right</span>
                         <span id="player-title" class="text-white font-medium">Select a recording from the
                             left...</span>
@@ -376,7 +379,7 @@
                         <div id="incident-empty"
                             class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 z-10">
                             <span class="material-symbols-outlined text-6xl text-slate-700 mb-4">video_library</span>
-                            <p class="text-slate-500">No video selected</p>
+                            <p class="text-muted-text">No video selected</p>
                         </div>
                     </div>
 
@@ -390,7 +393,7 @@
                         <div class="flex gap-3">
                             <button
                                 onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
+                                class="bg-primary-fill hover:bg-primary-fill/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
                                 <span class="material-symbols-outlined text-sm">download</span> Download Clip
                             </button>
                         </div>
@@ -408,12 +411,12 @@
                 class="flex items-center justify-between px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
                 <div class="flex flex-col gap-1">
                     <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
-                    <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
+                    <p class="text-muted-text text-sm">Comprehensive audit of resolved and archived security threats.</p>
                 </div>
                 <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
+                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-muted-text text-xl">search</span>
                     <input type="text" id="history-search-input" placeholder="Search archived alerts..."
-                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
+                        class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary-text placeholder:text-muted-text"
                         onkeyup="filterHistory(this.value)">
                 </div>
             </header>
@@ -433,7 +436,7 @@
                         <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
                             <!-- Populated by JS -->
                             <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
+                                <td colspan="5" class="px-6 py-8 text-center text-muted-text">Loading history...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -458,13 +461,13 @@
         function navSwitch(viewId) {
             // Update buttons visually
             document.querySelectorAll('.nav-btn').forEach(btn => {
-                btn.classList.remove('text-primary', 'bg-primary/10');
-                btn.classList.add('text-slate-400');
+                btn.classList.remove('text-primary-text', 'bg-primary-fill/15');
+                btn.classList.add('text-muted-text');
             });
             const clickedLink = document.querySelector(`button[onclick="navSwitch('${viewId}')"]`);
             if (clickedLink) {
-                clickedLink.classList.remove('text-slate-400');
-                clickedLink.classList.add('text-primary', 'bg-primary/10');
+                clickedLink.classList.remove('text-muted-text');
+                clickedLink.classList.add('text-primary-text', 'bg-primary-fill/15');
             }
             // Hide all views, show selected
             document.querySelectorAll('.app-view').forEach(view => {
@@ -508,7 +511,7 @@
 
             ws = new WebSocket(`${wsProto}://${wsHost}/ws`);
             ws.onopen = () => {
-                document.getElementById('system-status-dot').classList.replace('bg-alert-red', 'bg-emerald-500');
+                document.getElementById('system-status-dot').classList.replace('bg-alert-fill', 'bg-emerald-500');
                 document.getElementById('system-status-dot').style.boxShadow = '0 0 8px rgba(16,185,129,0.8)';
                 document.getElementById('system-status-text').textContent = window.API_URL ? "System Status: Cloud GPU" : "System Status: Optimal";
             };
@@ -534,7 +537,7 @@
                     const card = document.getElementById(`alert-card-${msg.alert_id}`);
                     if (card) {
                         const badge = document.createElement('span');
-                        badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
+                        badge.className = 'ml-1 text-[9px] bg-primary-fill/15 text-primary-text px-1 py-0.5 rounded font-bold';
                         badge.textContent = '▶ Clip';
                         const descEl = card.querySelector('p');
                         if (descEl) descEl.appendChild(badge);
@@ -542,7 +545,7 @@
                 }
                 else if (msg.type === 'alerts_cleared') {
                     document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-muted-text">
                             <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
                             <p class="text-sm">All clear. Monitoring active.</p>
                         </div>
@@ -600,7 +603,7 @@
 
             // Build Tailwind Card
             const card = document.createElement('div');
-            card.className = "snap-card relative flex flex-col border-b border-primary/20 bg-background-dark";
+            card.className = "snap-card relative flex flex-col border-b border-primary-fill/20 bg-background-dark";
             card.id = `alert-card-${alertData.id}`;
 
             let topMedia = '';
@@ -627,13 +630,13 @@
                 <div class="p-3 flex justify-between items-center cursor-pointer hover:bg-slate-800 transition-colors">
                     <div class="flex flex-col gap-1">
                         <div class="flex items-center gap-2">
-                            <h3 class="font-bold text-xs text-alert-red uppercase">P-${alertData.person_id}</h3>
-                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary uppercase">${alertData.camera_id}</span>
+                            <h3 class="font-bold text-xs text-alert-text uppercase">P-${alertData.person_id}</h3>
+                            <span class="bg-black/80 px-1 py-0.5 rounded text-[9px] text-white font-mono border-l border-primary-fill uppercase">${alertData.camera_id}</span>
                         </div>
                         <p class="text-[11px] text-slate-300 truncate w-48">${alertData.description}</p>
                     </div>
                     <div class="flex items-center gap-2">
-                        <span class="text-[10px] text-slate-500 font-mono">${alertData.time_ago || 'Now'}</span>
+                        <span class="text-[10px] text-muted-text font-mono">${alertData.time_ago || 'Now'}</span>
                         <span class="material-symbols-outlined text-sm text-slate-400">chevron_right</span>
                     </div>
                 </div>
@@ -661,7 +664,7 @@
 
                 if (activeAlerts.size === 0) {
                     document.getElementById('alerts-list')['innerHTML'] = DOMPurify.sanitize(`
-                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-slate-500">
+                        <div id="alerts-empty" class="flex flex-col items-center justify-center h-full p-6 text-center text-muted-text">
                             <span class="material-symbols-outlined text-4xl mb-2 opacity-50">verified_user</span>
                             <p class="text-sm">All clear. Monitoring active.</p>
                         </div>
@@ -694,16 +697,16 @@
 
         async function loadHistory() {
             const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-muted-text"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
             try {
                 const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
                 if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-muted-text">Failed to fetch history from Cloud DB.</td></tr>`);
                     return;
                 }
                 const d = await r.json();
                 if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-muted-text">No cloud alerts found.</td></tr>`);
                     return;
                 }
 
@@ -725,7 +728,7 @@
 
                     const statusBadge = a.archived
                         ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
-                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
+                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-fill/20 border border-alert-fill/50 text-alert-text">ACTIVE</span>`;
 
                     row['innerHTML'] = DOMPurify.sanitize(`
                         <td class="px-6 py-4">
@@ -735,14 +738,14 @@
                         </td>
                         <td class="px-6 py-4">
                             <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
+                            <div class="text-xs text-muted-text font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
                         </td>
                         <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
                         <td class="px-6 py-4">
                             ${statusBadge}
                         </td>
                         <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary-text hover:text-white transition-colors">
                                 <span class="material-symbols-outlined text-xl">play_circle</span>
                                 <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
                             </button>
@@ -752,7 +755,7 @@
                 });
 
             } catch (e) {
-                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-alert-text">Failed to load history</td></tr>`);
             }
         }
 
@@ -763,29 +766,29 @@
                 const d = await r.json();
                 const list = document.getElementById('recordings-list');
                 if (d.recordings.length === 0) {
-                    list['innerHTML'] = DOMPurify.sanitize(`<div class="p-6 text-center text-slate-500 text-sm">No mp4 recordings found</div>`);
+                    list['innerHTML'] = DOMPurify.sanitize(`<div class="p-6 text-center text-muted-text text-sm">No mp4 recordings found</div>`);
                     return;
                 }
                 list['innerHTML'] = '';
                 d.recordings.forEach(rec => {
                     const block = document.createElement('div');
-                    block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
+                    block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary-fill/50 flex gap-4 items-center';
                     block.onclick = () => {
                         document.getElementById('incident-empty').classList.add('hidden');
                         document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
                         document.getElementById('incident-video').play();
                         document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
                         // highlight active
-                        document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
-                        block.classList.add('bg-primary/10', 'border-primary/50');
+                        document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary-fill/15', 'border-primary-fill/50'));
+                        block.classList.add('bg-primary-fill/15', 'border-primary-fill/50');
                     };
                     block['innerHTML'] = DOMPurify.sanitize(`
-                        <div class="h-10 w-10 shrink-0 bg-slate-800 rounded flex items-center justify-center text-primary border border-slate-700">
+                        <div class="h-10 w-10 shrink-0 bg-slate-800 rounded flex items-center justify-center text-primary-text border border-slate-700">
                             <span class="material-symbols-outlined">movie</span>
                         </div>
                         <div class="min-w-0">
                             <p class="text-xs font-bold text-slate-200 truncate" title="${rec.filename}">${rec.filename}</p>
-                            <p class="text-[10px] text-slate-500 font-mono mt-1">${rec.created} • ${(rec.size_mb).toFixed(1)}MB</p>
+                            <p class="text-[10px] text-muted-text font-mono mt-1">${rec.created} • ${(rec.size_mb).toFixed(1)}MB</p>
                         </div>
                     `);
                     list.appendChild(block);
@@ -823,9 +826,9 @@
             returnBtn.classList.remove('hidden');
             hudSource.textContent = "REVIEWING ALERT: " + alertData.camera_id;
             hudSource.parentElement.classList.remove('border-emerald-500', 'text-emerald-500');
-            hudSource.parentElement.classList.add('border-primary', 'text-primary');
+            hudSource.parentElement.classList.add('border-primary-fill', 'text-primary-text');
             hudSource.previousElementSibling?.classList.remove('bg-emerald-500');
-            hudSource.previousElementSibling?.classList.add('bg-primary');
+            hudSource.previousElementSibling?.classList.add('bg-primary-fill');
         }
 
         function resumeLiveFeed() {
@@ -839,8 +842,10 @@
             // Restore live feed if active
             fetch(window.API_URL + '/api/stats').then(r => r.json()).then(d => {
                 const hudSource = document.getElementById('hud-source');
-                hudSource.parentElement.classList.remove('border-primary', 'text-primary');
+                hudSource.parentElement.classList.remove('border-primary-fill', 'text-primary-text');
                 hudSource.parentElement.classList.add('border-emerald-500', 'text-emerald-500');
+                hudSource.previousElementSibling?.classList.remove('bg-primary-fill');
+                hudSource.previousElementSibling?.classList.add('bg-emerald-500');
 
                 if (d.running) {
                     document.getElementById('video-stream').classList.remove('hidden');

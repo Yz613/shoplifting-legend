@@ -3,9 +3,11 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
 import time
+import weakref
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -442,55 +444,162 @@ async def ws_endpoint(ws: WebSocket):
             ws_clients.remove(ws)
 
 # ── Browser webcam stream endpoint ────────────────────────────────────────────
+MAX_WS_FRAME_BYTES = 1_048_576          # 1 MiB max raw WebSocket frame payload
+MAX_WS_FRAME_WIDTH = 1280               # Max decoded frame width (pixels)
+MAX_WS_FRAME_HEIGHT = 720               # Max decoded frame height (pixels)
+MIN_WS_FRAME_INTERVAL_SEC = 1.0 / 30.0  # Max ~30 fps per /ws/stream connection
+MAX_WS_STREAM_CONNECTIONS = 4           # Max concurrent /ws/stream sessions
+WS_STREAM_MAX_WORKERS = 2               # Bounded worker pool for decode/infer/encode
+
+_ws_stream_executor = ThreadPoolExecutor(
+    max_workers=WS_STREAM_MAX_WORKERS,
+    thread_name_prefix="ws-stream",
+)
+_ws_stream_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary()
+)
+_ws_stream_active_connections = 0
+
+
+def _get_ws_stream_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _ws_stream_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(WS_STREAM_MAX_WORKERS)
+        _ws_stream_semaphores[loop] = sem
+    return sem
+
+
+def _process_ws_frame(stream_detector: Detector, raw: bytes) -> tuple[str, Optional[bytes]]:
+    if not raw:
+        return "invalid", None
+
+    arr = np.frombuffer(raw, np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None or frame.size == 0:
+        return "invalid", None
+
+    height, width = frame.shape[:2]
+    if height > MAX_WS_FRAME_HEIGHT or width > MAX_WS_FRAME_WIDTH:
+        return "oversized", None
+
+    annotated = stream_detector._process_frame(frame)
+    ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    if not ok:
+        return "invalid", None
+    return "ok", buf.tobytes()
+
+
 @app.websocket("/ws/stream")
 async def ws_stream(ws: WebSocket):
     """
     Browser sends raw JPEG frames as binary messages.
-    Server processes each frame through the detector and sends back
-    an annotated JPEG as a binary message.
+    Server processes each frame through an isolated per-connection detector
+    on a bounded worker executor and sends back an annotated JPEG.
     """
+    global _ws_stream_active_connections
+
     user = ws.session.get("user")
     if not user:
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    await ws.accept()
-    global current_source_label, detector
-    current_source_label = "BROWSER_CAM"
+    if _ws_stream_active_connections >= MAX_WS_STREAM_CONNECTIONS:
+        await ws.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
 
-    # Spin up detector in demo/browser mode (no video source loop needed)
-    if detector is None or not detector._running:
-        detector = _build_detector(
-            use_demo=False,
-            recording_path=None,
-            camera_id="BROWSER-CAM",
-        )
-        detector._running = True
+    _ws_stream_active_connections += 1
+    stream_detector: Optional[Detector] = None
+    in_flight_task: Optional[asyncio.Task] = None
+    close_requested = False
 
     try:
-        while True:
+        await ws.accept()
+        loop = asyncio.get_running_loop()
+        semaphore = _get_ws_stream_semaphore()
+
+        # Spin up an isolated per-connection detector off the event loop so
+        # /ws/stream never mutates or stops the shared global detector/source.
+        stream_detector = await loop.run_in_executor(
+            _ws_stream_executor,
+            lambda: _build_detector(
+                use_demo=False,
+                recording_path=None,
+                camera_id="BROWSER-CAM",
+            ),
+        )
+        stream_detector._running = True
+
+        last_accepted_at = 0.0
+
+        async def _handle_frame(raw_bytes: bytes):
+            nonlocal close_requested
+            try:
+                async with semaphore:
+                    frame_status, encoded = await loop.run_in_executor(
+                        _ws_stream_executor,
+                        _process_ws_frame,
+                        stream_detector,
+                        raw_bytes,
+                    )
+                if frame_status == "oversized":
+                    close_requested = True
+                    await ws.close(code=status.WS_1009_MESSAGE_TOO_BIG)
+                elif frame_status == "ok" and encoded is not None and not close_requested:
+                    await ws.send_bytes(encoded)
+            except asyncio.CancelledError:
+                raise
+            except (WebSocketDisconnect, RuntimeError):
+                close_requested = True
+            except Exception as exc:
+                print(f"[ws/stream] frame processing error: {exc}")
+
+        while not close_requested:
             raw = await ws.receive_bytes()
-            # Decode incoming JPEG
-            arr = np.frombuffer(raw, np.uint8)
-            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if frame is None:
+            if close_requested:
+                break
+
+            if not raw:
                 continue
 
-            # Process through detector
-            annotated = detector._process_frame(frame)
+            if len(raw) > MAX_WS_FRAME_BYTES:
+                close_requested = True
+                if in_flight_task is not None and not in_flight_task.done():
+                    in_flight_task.cancel()
+                    try:
+                        await in_flight_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                await ws.close(code=status.WS_1009_MESSAGE_TOO_BIG)
+                break
 
-            # Encode annotated frame back as JPEG
-            _, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 70])
-            await ws.send_bytes(buf.tobytes())
+            # Drop incoming frames if this connection already has one in flight
+            if in_flight_task is not None and not in_flight_task.done():
+                continue
+
+            # Enforce per-connection minimum frame interval
+            now = time.monotonic()
+            if last_accepted_at and (now - last_accepted_at) < MIN_WS_FRAME_INTERVAL_SEC:
+                continue
+            last_accepted_at = now
+
+            in_flight_task = asyncio.create_task(_handle_frame(raw))
 
     except WebSocketDisconnect:
         pass
     except Exception as e:
         print(f"[ws/stream] error: {e}")
     finally:
-        if detector:
-            detector.flush_pending_clips()
-            detector._running = False
+        if in_flight_task is not None and not in_flight_task.done():
+            in_flight_task.cancel()
+            try:
+                await in_flight_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        if stream_detector is not None:
+            stream_detector.flush_pending_clips()
+            stream_detector._running = False
+        _ws_stream_active_connections = max(0, _ws_stream_active_connections - 1)
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":

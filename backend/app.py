@@ -476,8 +476,12 @@ async def ws_stream(ws: WebSocket):
             if frame is None:
                 continue
 
-            # Process through detector
-            annotated = detector._process_frame(frame)
+            # Process through detector off the event loop
+            annotated = await asyncio.to_thread(
+                detector._process_frame,
+                frame,
+                frame_time=time.monotonic(),
+            )
 
             # Encode annotated frame back as JPEG
             _, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 70])
@@ -489,6 +493,7 @@ async def ws_stream(ws: WebSocket):
         print(f"[ws/stream] error: {e}")
     finally:
         if detector:
+            await asyncio.to_thread(detector._final_kinematic_score)
             detector.flush_pending_clips()
             detector._running = False
 

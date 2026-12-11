@@ -87,6 +87,11 @@ def _distance(a, b) -> float:
     return ((a[0] - b[0])**2 + (a[1] - b[1])**2)**0.5
 
 class Detector:
+    KINEMATIC_SAMPLE_INTERVAL_SECONDS = 0.12
+    KINEMATIC_SCORE_INTERVAL_SECONDS = 1.2
+    KINEMATIC_WINDOW_SECONDS = 3.84
+    KINEMATIC_MIN_FRAMES = 12
+
     def __init__(
         self,
         alert_manager: AlertManager,
@@ -195,9 +200,13 @@ class Detector:
         self._pending_clips: list[dict] = []
 
         # Kinematic live scoring: rolling window of raw frames, sampled every
-        # 3rd frame (32 frames ≈ 3.8s at 25fps). Scored in a background thread
-        # every kinematic_score_every_frames frames, only when full.
+        # 3rd frame (32 frames ≈ 3.8s at 25fps) or by elapsed time when
+        # frame_time is supplied (0.12s interval / 8.33 Hz). Scored in a
+        # background thread every kinematic_score_every_frames frames (or 1.2s).
         self._kinematic_frames: deque = deque(maxlen=32)
+        self._kinematic_frame_times: deque = deque(maxlen=32)
+        self._kinematic_last_sample_time: Optional[float] = None
+        self._kinematic_last_score_time: Optional[float] = None
         self._kinematic_last_probability: Optional[float] = None
         self._kinematic_last_scores: Optional[dict] = None
         self._kinematic_scoring: bool = False
@@ -413,6 +422,9 @@ class Detector:
         self._frame_buffer.clear()
         self._pending_clips.clear()
         self._kinematic_frames.clear()
+        self._kinematic_frame_times.clear()
+        self._kinematic_last_sample_time = None
+        self._kinematic_last_score_time = None
         self._kinematic_last_probability = None
         self._kinematic_last_scores = None
         self._kinematic_scoring = False
@@ -458,7 +470,7 @@ class Detector:
 
     # ── Core frame processing ─────────────────────────────────────────────────
 
-    def _process_frame(self, frame: np.ndarray) -> np.ndarray:
+    def _process_frame(self, frame: np.ndarray, frame_time: Optional[float] = None) -> np.ndarray:
         t0 = time.time()
         self.frame_count += 1
         annotated = frame.copy()
@@ -468,12 +480,29 @@ class Detector:
         else:
             self._run_yolo_detections(frame, annotated)
 
-        # Kinematic live scoring: sample every 3rd raw frame into the rolling
-        # 32-frame window, and score in a background thread when due.
+        # Kinematic live scoring: sample by elapsed time (0.12s / 8.33 Hz) when
+        # frame_time is provided, or every 3rd raw frame otherwise, and score
+        # in a background thread when due.
         if self.scoring_mode == "kinematic" and self._kinematic_classifier is not None:
-            if self.frame_count % 3 == 0:
+            if frame_time is not None:
+                if (
+                    self._kinematic_last_sample_time is None
+                    or (frame_time - self._kinematic_last_sample_time)
+                    >= self.KINEMATIC_SAMPLE_INTERVAL_SECONDS - 1e-6
+                ):
+                    self._kinematic_frames.append(frame.copy())
+                    self._kinematic_frame_times.append(frame_time)
+                    self._kinematic_last_sample_time = frame_time
+                    while (
+                        len(self._kinematic_frame_times) > 1
+                        and (frame_time - self._kinematic_frame_times[1])
+                        >= self.KINEMATIC_WINDOW_SECONDS - 1e-6
+                    ):
+                        self._kinematic_frames.popleft()
+                        self._kinematic_frame_times.popleft()
+            elif self.frame_count % 3 == 0:
                 self._kinematic_frames.append(frame.copy())
-            self._maybe_trigger_kinematic_score(annotated)
+            self._maybe_trigger_kinematic_score(annotated, frame_time=frame_time)
 
         self._fps_times.append(time.time() - t0)
         if len(self._fps_times) == self._fps_times.maxlen:
@@ -501,6 +530,9 @@ class Detector:
                     pass
                 threading.Thread(target=self._save_clip, args=(clip,), daemon=True).start()
 
+        with self._lock:
+            self._annotated_frame = annotated
+
         return annotated
 
     def flush_pending_clips(self):
@@ -515,8 +547,18 @@ class Detector:
 
     # ── Kinematic live scoring ────────────────────────────────────────────────
 
-    def _maybe_trigger_kinematic_score(self, annotated: np.ndarray):
-        """Start a background kinematic score when the window is full and due.
+    @staticmethod
+    def _resample_kinematic_frames(frames: list, target_len: int = 32) -> list:
+        """Evenly resample buffered frames to target_len across the window."""
+        if not frames or len(frames) == target_len:
+            return list(frames)
+        idxs = np.linspace(0, len(frames) - 1, target_len).round().astype(int)
+        return [frames[int(i)] for i in idxs]
+
+    def _maybe_trigger_kinematic_score(
+        self, annotated: np.ndarray, frame_time: Optional[float] = None
+    ):
+        """Start a background kinematic score when the window is ready and due.
 
         Scoring runs in a thread so the ~1s pose+ensemble pass never blocks
         the per-frame YOLO loop. Only one score runs at a time; if a score is
@@ -524,15 +566,37 @@ class Detector:
         """
         if self._kinematic_classifier is None:
             return
-        if len(self._kinematic_frames) < 32:
-            return
-        if self.frame_count % self.kinematic_score_every_frames != 0:
-            return
+        if frame_time is not None:
+            n_frames = len(self._kinematic_frames)
+            window_span = (
+                self._kinematic_frame_times[-1] - self._kinematic_frame_times[0]
+                if len(self._kinematic_frame_times) >= 2
+                else 0.0
+            )
+            window_ready = (n_frames >= 32) or (
+                n_frames >= self.KINEMATIC_MIN_FRAMES
+                and window_span >= self.KINEMATIC_WINDOW_SECONDS - 1e-6
+            )
+            if not window_ready:
+                return
+            if (
+                self._kinematic_last_score_time is not None
+                and (frame_time - self._kinematic_last_score_time)
+                < self.KINEMATIC_SCORE_INTERVAL_SECONDS - 1e-6
+            ):
+                return
+        else:
+            if len(self._kinematic_frames) < 32:
+                return
+            if self.frame_count % self.kinematic_score_every_frames != 0:
+                return
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
             self._kinematic_scoring = True
-        frames = list(self._kinematic_frames)
+            if frame_time is not None:
+                self._kinematic_last_score_time = frame_time
+        frames = self._resample_kinematic_frames(list(self._kinematic_frames), 32)
         snap = annotated.copy()
         person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
         threading.Thread(
@@ -589,27 +653,34 @@ class Detector:
             })
 
     def _final_kinematic_score(self):
-        """Synchronous final score on the buffered window at end of a video.
+        """Synchronous final score on the buffered window at end of a stream.
 
-        Called by process_source only when the source was exhausted (not when
-        stopped early), so uploaded videos get their tail scored.
+        Called by process_source when the source was exhausted and by ws_stream
+        on disconnect, so tail frames are not missed.
         """
         if self.scoring_mode != "kinematic" or self._kinematic_classifier is None:
             return
-        if len(self._kinematic_frames) < 32:
+        min_frames = self.KINEMATIC_MIN_FRAMES if self._kinematic_frame_times else 32
+        if len(self._kinematic_frames) < min_frames:
             return
         with self._kinematic_lock:
             if self._kinematic_scoring:
                 return
-        frames = list(self._kinematic_frames)
-        snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
-        if snap is None:
-            return
-        person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
+            self._kinematic_scoring = True
         try:
-            self._score_kinematic_once(frames, snap, person_id)
-        except Exception as e:
-            print(f"[Detector] Final kinematic scoring failed: {e}")
+            frames = self._resample_kinematic_frames(list(self._kinematic_frames), 32)
+            with self._lock:
+                snap = self._annotated_frame.copy() if self._annotated_frame is not None else None
+            if snap is None:
+                return
+            person_id = self._last_active_person_id if self._last_active_person_id is not None else 0
+            try:
+                self._score_kinematic_once(frames, snap, person_id)
+            except Exception as e:
+                print(f"[Detector] Final kinematic scoring failed: {e}")
+        finally:
+            with self._kinematic_lock:
+                self._kinematic_scoring = False
 
     def _save_clip(self, clip: dict):
         alert_id = clip["alert_id"]

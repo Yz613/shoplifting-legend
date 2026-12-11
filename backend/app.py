@@ -3,6 +3,8 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import html
+import logging
 import os
 import threading
 import time
@@ -17,6 +19,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, Fil
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
@@ -25,6 +28,7 @@ from detector import Detector
 from runtime_config import load_runtime_config
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ShopliftGuard API")
@@ -86,6 +90,28 @@ async def login(request: Request):
     redirect_uri = f"{scheme}://{host}/auth"
     return await oauth.google.authorize_redirect(request, redirect_uri)
 
+AUTH_ERROR_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _auth_error_response(message: str, status_code: int) -> HTMLResponse:
+    safe_message = html.escape(message, quote=True)
+    body = (
+        "<!DOCTYPE html>"
+        "<html lang=\"en\">"
+        "<head><meta charset=\"utf-8\"><title>Authentication Failed</title></head>"
+        "<body>"
+        "<h3>Authentication Failed</h3>"
+        f"<p>{safe_message}</p>"
+        "<p><a href=\"/login\">Try Again</a></p>"
+        "</body>"
+        "</html>"
+    )
+    return HTMLResponse(content=body, status_code=status_code, headers=AUTH_ERROR_HEADERS)
+
+
 @app.get("/auth")
 async def auth(request: Request):
     try:
@@ -94,10 +120,18 @@ async def auth(request: Request):
         if user:
             request.session['user'] = dict(user)
         return RedirectResponse(url='/')
-    except Exception as e:
-        print("Auth error:", e)
-        # Instead of silently failing, show the error to the user
-        return HTMLResponse(f"<h3>Authentication Failed</h3><p>{str(e)}</p><br><a href='/login'>Try Again</a>")
+    except OAuthError as e:
+        logger.warning("OAuth authentication failed: %s", e)
+        return _auth_error_response(
+            "Authentication could not be completed. Please try again.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    except Exception:
+        logger.exception("Unexpected error during OAuth authentication")
+        return _auth_error_response(
+            "An unexpected error occurred during authentication. Please try again.",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
 @app.get("/logout")
 async def logout(request: Request):

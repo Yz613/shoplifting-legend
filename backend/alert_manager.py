@@ -12,6 +12,7 @@ import cv2
 import os
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 from dotenv import load_dotenv
 
 try:
@@ -24,10 +25,101 @@ except ImportError:
     supabase = None
 
 try:
-    from .notifier import NotificationService
+    from .notifier import NotificationService, build_dashboard_review_notice
 except ImportError:
     # Fallback for direct script execution from backend/ cwd.
-    from notifier import NotificationService
+    from notifier import NotificationService, build_dashboard_review_notice
+
+ALERT_VIDEOS_BUCKET = "alert-videos"
+DEFAULT_ALERT_VIDEO_URL_TTL_SECONDS = 300
+ALERTS_DIR = Path(__file__).parent / "alerts"
+
+
+def _get_signed_url_ttl() -> int:
+    raw = os.environ.get("ALERT_VIDEO_URL_TTL_SECONDS", str(DEFAULT_ALERT_VIDEO_URL_TTL_SECONDS))
+    try:
+        ttl = int(raw)
+        if ttl > 0:
+            return ttl
+    except (TypeError, ValueError):
+        pass
+    return DEFAULT_ALERT_VIDEO_URL_TTL_SECONDS
+
+
+def _extract_alert_video_filename(video_ref: str) -> Optional[str]:
+    """Extract the alert-videos object name from a stored filename or legacy Supabase URL."""
+    ref = video_ref.strip()
+    if not ref or ref.startswith("/alerts/"):
+        return None
+
+    if "://" not in ref and not ref.startswith("/"):
+        return ref.lstrip("/") or None
+
+    parsed = urlparse(ref)
+    marker = f"/{ALERT_VIDEOS_BUCKET}/"
+    idx = parsed.path.find(marker)
+    if idx == -1:
+        return None
+
+    object_path = unquote(parsed.path[idx + len(marker):]).lstrip("/")
+    return object_path or None
+
+
+def _local_alert_video_url(video_filename: str) -> Optional[str]:
+    safe_name = Path(video_filename).name
+    if not safe_name:
+        return None
+    if (ALERTS_DIR / safe_name).is_file():
+        return f"/alerts/{safe_name}"
+    return None
+
+
+def _create_signed_video_url(video_filename: str) -> Optional[str]:
+    """Create a short-lived signed URL for an object in the private alert-videos bucket."""
+    if supabase is None or not video_filename:
+        return None
+
+    ttl = _get_signed_url_ttl()
+    try:
+        response = supabase.storage.from_(ALERT_VIDEOS_BUCKET).create_signed_url(video_filename, ttl)
+    except Exception as e:
+        print(f"[Supabase] Signed URL creation failed for {video_filename}: {e}")
+        return None
+
+    if isinstance(response, str):
+        return response.strip() or None
+
+    if isinstance(response, dict):
+        data = response.get("data") if isinstance(response.get("data"), dict) else response
+        for key in ("signedURL", "signedUrl", "signed_url"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+
+    return None
+
+
+def resolve_alert_video_url(video_ref: Optional[str]) -> Optional[str]:
+    """Resolve a stored object filename or legacy Supabase URL into a playable URL."""
+    if not video_ref or not isinstance(video_ref, str):
+        return None
+
+    ref = video_ref.strip()
+    if not ref:
+        return None
+
+    if ref.startswith("/alerts/"):
+        return ref
+
+    filename = _extract_alert_video_filename(ref)
+    if not filename:
+        return ref
+
+    signed_url = _create_signed_video_url(filename)
+    if signed_url:
+        return signed_url
+
+    return _local_alert_video_url(filename)
 
 
 
@@ -156,10 +248,7 @@ class AlertManager:
             body += f"Location: {camera}\n"
             body += f"Action: {desc}\n"
             body += f"Confidence: {int(confidence * 100)}%\n"
-
-            if alert.video_url:
-                body += f"\nReview Incident Video:\n{alert.video_url}\n"
-
+            body += f"\n{build_dashboard_review_notice()}\n"
             body += "\nPlease review immediately."
 
             # Call the synchronous methods directly — no asyncio needed
@@ -172,56 +261,64 @@ class AlertManager:
 
     def notify_video_ready(self, alert_id: str, video_filename: str):
         """Called by Detector when the asynchronous 6s MP4 finishes building."""
-        video_path = Path(__file__).parent / "alerts" / video_filename
-        
-        # 1. Upload to Supabase Storage if configured
-        cloud_url = None
+        video_path = ALERTS_DIR / video_filename
+
+        # 1. Upload to private Supabase Storage bucket if configured
+        uploaded_to_supabase = False
         if self.side_effects_enabled and supabase is not None and video_path.exists():
             try:
                 with open(video_path, "rb") as f:
-                    # Upload using the alert_id for consistency, keeping the .mp4 extension
-                    supabase.storage.from_("alert-videos").upload(video_filename, f.read(), file_options={"content-type": "video/mp4"})
-                
-                # Get the absolute public URL from Supabase
-                cloud_url = supabase.storage.from_("alert-videos").get_public_url(video_filename)
-                print(f"[Supabase] Uploaded video: {cloud_url}")
+                    supabase.storage.from_(ALERT_VIDEOS_BUCKET).upload(
+                        video_filename,
+                        f.read(),
+                        file_options={"content-type": "video/mp4"},
+                    )
+                uploaded_to_supabase = True
+                print(f"[Supabase] Uploaded private alert video: {video_filename}")
             except Exception as e:
                 print(f"[Supabase] Video upload failed: {e}")
+
+        stored_video_ref = video_filename if uploaded_to_supabase else f"/alerts/{video_filename}"
+        playable_url = (
+            resolve_alert_video_url(video_filename)
+            if uploaded_to_supabase
+            else f"/alerts/{video_filename}"
+        )
 
         # 2. Find the alert and update URL
         for a in self._alerts:
             if a.id == alert_id:
-                a.video_url = cloud_url if cloud_url else f"/alerts/{video_filename}"
-                
-                # 3. Update the alert row in Supabase with the video URL
+                a.video_url = playable_url
+
+                # 3. Update the alert row in Supabase with the object filename (not a public URL)
                 if self.side_effects_enabled and supabase is not None:
                     try:
                         supabase.table("alerts").update({
-                            "video_url": a.video_url,
+                            "video_url": stored_video_ref,
                         }).eq("id", a.id).execute()
-                        print(f"[Supabase] Updated alert {a.id} with video URL")
+                        print(f"[Supabase] Updated alert {a.id} with video reference")
                     except Exception as e:
                         print(f"[Supabase] DB Update video_url failed: {e}")
 
-                # 4. Broadcast the update to WebSockets
+                # 4. Broadcast the playable URL to authenticated WebSocket clients
                 for cb in self._callbacks:
                     try:
                         cb({
                             "type": "alert_video_ready",
                             "alert_id": alert_id,
-                            "video_url": a.video_url
+                            "video_url": playable_url
                         })
                     except Exception as e:
                         print(f"[AlertManager] Error dispatching ws broadcast: {e}")
-                
-                # 5. Dispatch follow-up Email with video link
+
+                # 5. Dispatch follow-up Email & SMS without embedding video URLs
                 if self.side_effects_enabled:
                     try:
                         subject = f"📹 Incident Video Ready: {a.camera_id} - SentryAI"
                         body = f"SENTRY-AI INCIDENT VIDEO AVAILABLE\n"
                         body += f"Description: {a.description}\n"
                         body += f"Confidence: {int(a.confidence * 100)}%\n"
-                        body += f"\nReview Video:\n{a.video_url}\n"
+                        body += f"\n{build_dashboard_review_notice()}\n"
                         body += "\nPlease review immediately."
 
                         import threading
@@ -292,7 +389,7 @@ class AlertManager:
                             "confidence": row["confidence"],
                             "camera_id": row["camera_id"],
                             "description": row["description"],
-                            "video_url": row["video_url"],
+                            "video_url": resolve_alert_video_url(row.get("video_url")),
                             "archived": False,
                             "frame_b64": None
                         })
@@ -302,7 +399,13 @@ class AlertManager:
 
         # Fallback to local memory
         active = [a for a in self._alerts if not a.archived]
-        return [a.to_dict() for a in active[:limit]]
+        results = []
+        for a in active[:limit]:
+            d = a.to_dict()
+            if d.get("video_url"):
+                d["video_url"] = resolve_alert_video_url(d["video_url"])
+            results.append(d)
+        return results
 
     def get_history(self, limit: int = 500) -> List[dict]:
         """Fetch all alerts including archived ones for the history tab."""
@@ -328,7 +431,7 @@ class AlertManager:
                             "confidence": row["confidence"],
                             "camera_id": row["camera_id"],
                             "description": row["description"],
-                            "video_url": row["video_url"],
+                            "video_url": resolve_alert_video_url(row.get("video_url")),
                             "archived": row["status"] == "archived",
                             "frame_b64": None
                         })
@@ -337,7 +440,13 @@ class AlertManager:
                 print(f"[Supabase] DB History Fetch failed: {e}")
         
         # Fallback
-        return [a.to_dict() for a in self._alerts][:limit]
+        results = []
+        for a in list(self._alerts)[:limit]:
+            d = a.to_dict()
+            if d.get("video_url"):
+                d["video_url"] = resolve_alert_video_url(d["video_url"])
+            results.append(d)
+        return results
 
     @property
     def total_count(self) -> int:

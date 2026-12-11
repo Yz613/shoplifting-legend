@@ -36,6 +36,16 @@ class RuntimeConfigTests(unittest.TestCase):
         config = load_runtime_config({"DETECTOR_MODEL": "yolo26s"})
         self.assertEqual(config.detector_weights, "yolo26s.pt")
         self.assertEqual(config.pose_weights, "yolo26s-pose.pt")
+        self.assertEqual(config.kinematic_max_tracks, 8)
+
+    def test_kinematic_max_tracks_env_override_and_clamp(self):
+        config = load_runtime_config({"KINEMATIC_MAX_TRACKS": "12"})
+        self.assertEqual(config.kinematic_max_tracks, 12)
+        self.assertEqual(config.as_dict()["kinematic_max_tracks"], 12)
+        self.assertIn("kin_max_tracks=12", config.summary_line())
+
+        clamped = load_runtime_config({"KINEMATIC_MAX_TRACKS": "0"})
+        self.assertEqual(clamped.kinematic_max_tracks, 1)
 
 
 if __name__ == "__main__":

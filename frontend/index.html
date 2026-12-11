@@ -521,7 +521,7 @@
             ws.onmessage = (e) => {
                 const msg = JSON.parse(e.data);
                 if (msg.type === 'alert') {
-                    if (!activeAlerts.has(msg.data.id)) {
+                    if (msg.data && msg.data.id && !activeAlerts.has(msg.data.id)) {
                         addLiveAlert(msg.data, false);
                     }
                 }
@@ -532,8 +532,9 @@
                     }
                     // Add a small video badge to the compact sidebar card
                     const card = document.getElementById(`alert-card-${msg.alert_id}`);
-                    if (card) {
+                    if (card && !card.querySelector('[data-clip-badge="true"]')) {
                         const badge = document.createElement('span');
+                        badge.dataset.clipBadge = 'true';
                         badge.className = 'ml-1 text-[9px] bg-primary/20 text-primary px-1 py-0.5 rounded font-bold';
                         badge.textContent = '▶ Clip';
                         const descEl = card.querySelector('p');

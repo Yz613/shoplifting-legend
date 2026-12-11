@@ -32,12 +32,21 @@ app = FastAPI(title="ShopliftGuard API")
 # Add ProxyHeadersMiddleware to trust the X-Forwarded-Proto from Render
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
+def _session_https_only(value: Optional[str] = None) -> bool:
+    raw = os.environ.get("SESSION_HTTPS_ONLY") if value is None else value
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 # Explicitly configure session. Use lax for OAuth top-level redirects.
+# Secure cookies are enabled by default; set SESSION_HTTPS_ONLY=false only for
+# local plain-HTTP testing over non-localhost origins.
 app.add_middleware(
-    SessionMiddleware, 
+    SessionMiddleware,
     secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"),
     same_site="lax",
-    https_only=False # Render terminates HTTPS, but ProxyHeaders fixes the scheme
+    https_only=_session_https_only(),
 )
 
 oauth = OAuth()

@@ -91,6 +91,9 @@ class DetectorRuntimeConfig:
     scoring_mode: str = "kinematic"
     kinematic_threshold: float = 0.50
     kinematic_score_every_frames: int = 30
+    requested_scoring_mode: str | None = None
+    fallback_active: bool = False
+    fallback_reason: str | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -102,7 +105,10 @@ class DetectorRuntimeConfig:
             "pose_imgsz": self.pose_imgsz,
             "confidence": self.confidence,
             "benchmark_mode": self.benchmark_mode,
+            "requested_scoring_mode": self.requested_scoring_mode or self.scoring_mode,
             "scoring_mode": self.scoring_mode,
+            "fallback_active": self.fallback_active,
+            "fallback_reason": self.fallback_reason,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
         }
@@ -160,4 +166,7 @@ def load_runtime_config(
         kinematic_score_every_frames=max(
             1, _env_int_unclamped(source.get("KINEMATIC_SCORE_EVERY_FRAMES"), 30)
         ),
+        requested_scoring_mode=scoring_mode,
+        fallback_active=False,
+        fallback_reason=None,
     )

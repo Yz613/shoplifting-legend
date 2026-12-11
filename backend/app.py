@@ -188,6 +188,8 @@ def _build_detector(*, use_demo: bool, recording_path: Optional[str], camera_id:
         scoring_mode=runtime.scoring_mode,
         kinematic_threshold=runtime.kinematic_threshold,
         kinematic_score_every_frames=runtime.kinematic_score_every_frames,
+        privacy_redaction_enabled=runtime.privacy_redaction_enabled,
+        privacy_redaction_mode=runtime.privacy_redaction_mode,
     )
 
 def start_detector(source=None, use_demo: bool = False, filename: str = ""):

@@ -23,9 +23,11 @@ except ImportError:
 
 try:
     from .alert_manager import AlertManager
+    from .privacy_redactor import PrivacyRedactor, normalize_redaction_mode
 except ImportError:
     # Fallback for direct script execution from backend/ cwd.
     from alert_manager import AlertManager
+    from privacy_redactor import PrivacyRedactor, normalize_redaction_mode
 
 # ── COCO class IDs ────────────────────────────────────────────────────────────
 PERSON_CLASS  = 0
@@ -105,6 +107,9 @@ class Detector:
         scoring_mode: str = "kinematic",
         kinematic_threshold: float = 0.50,
         kinematic_score_every_frames: int = 30,
+        privacy_redaction_enabled: bool = True,
+        privacy_redaction_mode: str = "pixelate",
+        privacy_holdover_frames: int = 2,
     ):
         self.alert_manager  = alert_manager
         self.camera_id      = camera_id
@@ -146,6 +151,13 @@ class Detector:
             self.kinematic_score_every_frames = max(1, int(kinematic_score_every_frames))
         except (TypeError, ValueError):
             self.kinematic_score_every_frames = max(1, _env_int("KINEMATIC_SCORE_EVERY_FRAMES", 30))
+        self.privacy_redaction_enabled = bool(privacy_redaction_enabled)
+        self.privacy_redaction_mode = normalize_redaction_mode(privacy_redaction_mode)
+        self.privacy_redactor = PrivacyRedactor(
+            enabled=self.privacy_redaction_enabled,
+            mode=self.privacy_redaction_mode,
+            holdover_frames=privacy_holdover_frames,
+        )
         self.detector_weights = self._normalize_weights_reference(detector_weights or model_size)
         self.pose_weights = self._normalize_weights_reference(
             pose_weights or self._default_pose_weights(self.detector_weights)
@@ -162,6 +174,8 @@ class Detector:
             "scoring_mode": self.scoring_mode,
             "kinematic_threshold": self.kinematic_threshold,
             "kinematic_score_every_frames": self.kinematic_score_every_frames,
+            "privacy_redaction_enabled": self.privacy_redaction_enabled,
+            "privacy_redaction_mode": self.privacy_redaction_mode,
             "reach_empty_frames": self.reach_empty_frames,
             "hold_confirm_frames": self.hold_confirm_frames,
             "return_confirm_frames": self.return_confirm_frames,
@@ -410,6 +424,7 @@ class Detector:
         self._recent_explicit_source_age.clear()
         self._recent_hold_age.clear()
         self._person_bag_binding.clear()
+        self.privacy_redactor.reset()
         self._frame_buffer.clear()
         self._pending_clips.clear()
         self._kinematic_frames.clear()
@@ -455,6 +470,7 @@ class Detector:
             for tid in list(mapping.keys()):
                 if tid not in active_tids:
                     del mapping[tid]
+        self.privacy_redactor.cleanup_tracks(active_tids)
 
     # ── Core frame processing ─────────────────────────────────────────────────
 
@@ -676,9 +692,11 @@ class Detector:
                     hand_items.append((obj_id, cls_id, box))
 
         persons = []
+        redaction_targets = []
         if results_pose and results_pose[0].boxes is not None:
             boxes = results_pose[0].boxes
             keypoints = results_pose[0].keypoints
+            kpts_conf_all = getattr(keypoints, "conf", None) if keypoints is not None else None
             for i in range(len(boxes)):
                 xyxy = boxes.xyxy[i].tolist()
                 tid  = int(boxes.id[i]) if boxes.id is not None else None
@@ -688,8 +706,13 @@ class Detector:
                 hips = []
                 arms = []
                 head = None
+                kpts_xy = None
+                kpts_conf = None
                 if keypoints is not None and keypoints.xy is not None:
                     kpts = keypoints.xy[i]
+                    kpts_xy = kpts.tolist()
+                    if kpts_conf_all is not None and i < len(kpts_conf_all):
+                        kpts_conf = kpts_conf_all[i].tolist()
                     if len(kpts) > 12: # YOLO pose has 17 keypoints
                         nose = kpts[0].tolist()
                         ls = kpts[5].tolist()
@@ -712,6 +735,12 @@ class Detector:
                         if ls[0] > 0 and le[0] > 0 and lw[0] > 0: arms.append((ls, le, lw))
                         if rs[0] > 0 and re[0] > 0 and rw[0] > 0: arms.append((rs, re, rw))
                 persons.append((tid, xyxy, conf, wrists, hips, arms, head))
+                redaction_targets.append({
+                    "tid": tid,
+                    "box": xyxy,
+                    "keypoints_xy": kpts_xy,
+                    "keypoints_conf": kpts_conf,
+                })
 
         self.active_persons = len(persons)
 
@@ -723,6 +752,10 @@ class Detector:
 
         active_tids = {p[0] for p in persons if p[0] is not None}
         self._cleanup_track_state(active_tids)
+
+        # Apply head redaction to ALL persons on `annotated` BEFORE capturing
+        # heuristic alert snapshots (`snap=annotated.copy()`) or drawing overlays.
+        self.privacy_redactor.redact_frame(annotated, redaction_targets)
 
         for tid, pbox, conf, wrists, hips, arms, head in persons:
             color = self._color(tid or 0)

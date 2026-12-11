@@ -37,6 +37,41 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(config.detector_weights, "yolo26s.pt")
         self.assertEqual(config.pose_weights, "yolo26s-pose.pt")
 
+    def test_privacy_redaction_defaults_fail_closed(self):
+        config = load_runtime_config({})
+        self.assertTrue(config.privacy_redaction_enabled)
+        self.assertEqual(config.privacy_redaction_mode, "pixelate")
+        as_dict = config.as_dict()
+        self.assertTrue(as_dict["privacy_redaction_enabled"])
+        self.assertEqual(as_dict["privacy_redaction_mode"], "pixelate")
+        self.assertIn("privacy=pixelate", config.summary_line())
+
+        # Empty env var should still fall back to default=True (fail closed).
+        empty_env_config = load_runtime_config({"PRIVACY_REDACTION_ENABLED": "", "PRIVACY_REDACTION_MODE": ""})
+        self.assertTrue(empty_env_config.privacy_redaction_enabled)
+        self.assertEqual(empty_env_config.privacy_redaction_mode, "pixelate")
+
+    def test_privacy_redaction_env_overrides(self):
+        blur_cfg = load_runtime_config(
+            {
+                "PRIVACY_REDACTION_ENABLED": "true",
+                "PRIVACY_REDACTION_MODE": " BLUR ",
+            }
+        )
+        self.assertTrue(blur_cfg.privacy_redaction_enabled)
+        self.assertEqual(blur_cfg.privacy_redaction_mode, "blur")
+        self.assertIn("privacy=blur", blur_cfg.summary_line())
+
+        off_cfg = load_runtime_config(
+            {
+                "PRIVACY_REDACTION_ENABLED": "false",
+                "PRIVACY_REDACTION_MODE": "invalid_mode",
+            }
+        )
+        self.assertFalse(off_cfg.privacy_redaction_enabled)
+        self.assertEqual(off_cfg.privacy_redaction_mode, "pixelate")
+        self.assertIn("privacy=off", off_cfg.summary_line())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,11 @@ from pathlib import Path
 
 import cv2
 
+try:
+    from scripts.face_redaction import redact_faces
+except ImportError:
+    from face_redaction import redact_faces
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -36,10 +41,22 @@ def parse_args() -> argparse.Namespace:
         default=24,
         help="Cap the number of extracted frames per source video.",
     )
+    parser.add_argument(
+        "--no-redact",
+        action="store_true",
+        help="Disable default face blurring (not recommended for retail shopper footage).",
+    )
     return parser.parse_args()
 
 
-def extract_frames(video_path: Path, output_dir: Path, stride_seconds: float, max_frames: int) -> list[dict]:
+def extract_frames(
+    video_path: Path,
+    output_dir: Path,
+    stride_seconds: float,
+    max_frames: int,
+    *,
+    redact: bool = True,
+) -> list[dict]:
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         print(f"[skip] cannot open {video_path}")
@@ -61,7 +78,11 @@ def extract_frames(video_path: Path, output_dir: Path, stride_seconds: float, ma
         if frame_idx % stride_frames == 0:
             timestamp_s = frame_idx / fps
             frame_path = target_dir / f"frame_{frame_idx:06d}.jpg"
-            cv2.imwrite(str(frame_path), frame)
+            faces_blurred = 0
+            out_frame = frame
+            if redact:
+                out_frame, faces_blurred = redact_faces(frame)
+            cv2.imwrite(str(frame_path), out_frame)
             rows.append(
                 {
                     "video_path": str(video_path),
@@ -69,6 +90,8 @@ def extract_frames(video_path: Path, output_dir: Path, stride_seconds: float, ma
                     "frame_index": frame_idx,
                     "timestamp_s": f"{timestamp_s:.2f}",
                     "label_hint": label_hint,
+                    "redacted": "true" if redact else "false",
+                    "faces_blurred": faces_blurred,
                 }
             )
             emitted += 1
@@ -87,6 +110,7 @@ def main() -> None:
     if not video_paths:
         raise SystemExit("No videos matched the provided globs.")
 
+    redact_enabled = not args.no_redact
     manifest_rows = []
     for video_path in video_paths:
         manifest_rows.extend(
@@ -95,6 +119,7 @@ def main() -> None:
                 output_dir=output_dir,
                 stride_seconds=args.every_seconds,
                 max_frames=args.max_frames_per_video,
+                redact=redact_enabled,
             )
         )
 
@@ -102,12 +127,20 @@ def main() -> None:
     with manifest_path.open("w", newline="") as handle:
         writer = csv.DictWriter(
             handle,
-            fieldnames=["video_path", "frame_path", "frame_index", "timestamp_s", "label_hint"],
+            fieldnames=[
+                "video_path",
+                "frame_path",
+                "frame_index",
+                "timestamp_s",
+                "label_hint",
+                "redacted",
+                "faces_blurred",
+            ],
         )
         writer.writeheader()
         writer.writerows(manifest_rows)
 
-    print(f"Wrote {len(manifest_rows)} frames to {output_dir}")
+    print(f"Wrote {len(manifest_rows)} frames to {output_dir} (redacted={redact_enabled})")
     print(f"Manifest: {manifest_path}")
 
 

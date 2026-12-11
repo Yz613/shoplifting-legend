@@ -6,7 +6,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' ws: wss: localhost:8000; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' ws: wss: http://localhost:8000 https://*.loca.lt wss://*.loca.lt; media-src 'self' blob: https://*.supabase.co;">
+        content="default-src 'self' ws: wss: localhost:8000; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://lh3.googleusercontent.com http://localhost:8000 http://127.0.0.1:8000; connect-src 'self' ws: wss: http://localhost:8000 http://127.0.0.1:8000; media-src 'self' blob: https://*.supabase.co http://localhost:8000 http://127.0.0.1:8000;">
     <meta http-equiv="X-Frame-Options" content="DENY">
     <title>SentryAI Command Center</title>
     <script src="https&#x3A;//cdn.tailwindcss.com?plugins=forms,container-queries"></script>
@@ -144,6 +144,12 @@
                 class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors"
                 title="Alert History">
                 <span class="material-symbols-outlined">history</span>
+            </button>
+
+            <button onclick="navSwitch('view-audit')" id="nav-audit"
+                class="nav-btn text-slate-400 dark:text-slate-500 hover:text-primary p-2 transition-colors"
+                title="Audit Log">
+                <span class="material-symbols-outlined">policy</span>
             </button>
 
         </nav>
@@ -388,14 +394,79 @@
                             </p>
                         </div>
                         <div class="flex gap-3">
-                            <button
-                                onclick="if(document.getElementById('incident-video').src) { const a = document.createElement('a'); a.href = document.getElementById('incident-video').src; a.download = 'incident.mp4'; document.body.appendChild(a); a.click(); document.body.removeChild(a); }"
-                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2">
+                            <button id="btn-download-clip"
+                                onclick="openExportModal()"
+                                class="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 transition-colors">
                                 <span class="material-symbols-outlined text-sm">download</span> Download Clip
                             </button>
                         </div>
                     </div>
                 </main>
+            </div>
+        </div>
+
+        <!-- ==========================================
+             VIEW: MEDIA ACCESS AUDIT LOG (READ-ONLY)
+             ========================================== -->
+        <div id="view-audit"
+            class="app-view flex-col w-full h-full bg-background-dark overflow-y-auto custom-scrollbar">
+            <header
+                class="flex flex-wrap items-center justify-between gap-4 px-10 py-6 border-b border-slate-800 sticky top-0 bg-background-dark/95 backdrop-blur z-20">
+                <div class="flex flex-col gap-1">
+                    <div class="flex items-center gap-2.5">
+                        <span class="material-symbols-outlined text-primary text-2xl">policy</span>
+                        <h1 class="text-white text-2xl font-black tracking-tight uppercase">Media Access Audit Log</h1>
+                    </div>
+                    <p class="text-slate-400 text-sm">Read-only compliance trail of live streams, playback, webcam sessions, and clip exports.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    <div class="relative w-60">
+                        <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
+                        <input type="text" id="audit-filter-operator" placeholder="Filter by operator email..."
+                            class="w-full bg-slate-800 border border-slate-700 rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
+                            oninput="debouncedLoadAuditLogs()">
+                    </div>
+                    <select id="audit-filter-action" onchange="loadAuditLogs()"
+                        class="bg-slate-800 border border-slate-700 rounded-lg h-10 px-3 text-sm text-white focus:ring-1 focus:ring-primary">
+                        <option value="">All Actions</option>
+                        <option value="live_stream_view">Live Stream View</option>
+                        <option value="recording_view">Recording View</option>
+                        <option value="recording_download">Recording Download</option>
+                        <option value="alert_clip_view">Alert Clip View</option>
+                        <option value="alert_clip_download">Alert Clip Download</option>
+                        <option value="webcam_stream">Webcam Stream</option>
+                    </select>
+                    <button onclick="loadAuditLogs()" title="Refresh audit log"
+                        class="h-10 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors">
+                        <span class="material-symbols-outlined text-base">refresh</span> Refresh
+                    </button>
+                    <button id="btn-export-audit-csv" onclick="exportAuditCsv()"
+                        class="h-10 px-4 rounded-lg bg-primary hover:bg-primary/90 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-primary/20 transition-colors">
+                        <span class="material-symbols-outlined text-base">download</span> Export CSV
+                    </button>
+                </div>
+            </header>
+
+            <div class="p-10 max-w-7xl mx-auto w-full">
+                <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="bg-slate-800/90 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
+                            <tr>
+                                <th class="px-5 py-3.5">Timestamp (UTC)</th>
+                                <th class="px-5 py-3.5">Operator</th>
+                                <th class="px-5 py-3.5">Action</th>
+                                <th class="px-5 py-3.5">Resource</th>
+                                <th class="px-5 py-3.5">Client IP</th>
+                                <th class="px-5 py-3.5">Reason / Case Ref</th>
+                            </tr>
+                        </thead>
+                        <tbody id="audit-table-body" class="divide-y divide-slate-800 text-sm">
+                            <tr>
+                                <td colspan="6" class="px-6 py-8 text-center text-slate-500">Loading audit records...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
 
@@ -448,11 +519,200 @@
     <!-- Hidden file input for uploads -->
     <input type="file" id="upload-input" accept="video/*" class="hidden" onchange="handleFileSelect(event)" />
 
+    <!-- Audited Clip Export Modal -->
+    <div id="export-clip-modal" role="dialog" aria-modal="true" aria-labelledby="export-modal-title"
+        class="fixed inset-0 bg-slate-950/75 backdrop-blur-[2px] flex items-center justify-center p-4 z-50 hidden">
+        <div class="w-full max-w-md bg-[#0f172a] border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden">
+            <div class="px-6 pt-5 pb-4 border-b border-slate-800">
+                <h2 class="text-base font-semibold text-white" id="export-modal-title">Audited Clip Export</h2>
+                <p class="text-xs text-slate-400 mt-1">All downloads are recorded in the store compliance audit log.</p>
+            </div>
+            <form id="export-clip-form" onsubmit="submitAuditedExport(event)" class="p-6 space-y-4">
+                <div class="bg-[#090e1a] border border-slate-800 rounded-lg p-3 space-y-1.5 text-xs">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-400">Operator</span>
+                        <span id="export-operator-email" class="text-slate-200 font-medium truncate">operator@retailops.local</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-400">Clip File</span>
+                        <span id="export-clip-filename" class="text-blue-300 font-mono text-[11px] truncate">clip.mp4</span>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1.5" for="export-reason">
+                        Export Reason <span class="text-red-400">*</span>
+                    </label>
+                    <select id="export-reason" required
+                        class="w-full bg-[#090e1a] border border-slate-700 rounded-lg text-xs text-slate-200 px-3 py-2 focus:border-blue-500 focus:ring-1 focus:ring-blue-500">
+                        <option value="">Select an export reason...</option>
+                        <option value="Law Enforcement Request">Law Enforcement Request</option>
+                        <option value="Internal Loss Prevention Review">Internal Loss Prevention Review</option>
+                        <option value="Store Safety Incident">Store Safety Incident</option>
+                        <option value="Insurance Claim Documentation">Insurance Claim Documentation</option>
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1.5" for="export-case-ref">
+                        Case or Incident Reference <span class="text-slate-500 font-normal">(Optional)</span>
+                    </label>
+                    <input id="export-case-ref" type="text" placeholder="e.g. CASE-2026-0419" maxlength="128"
+                        class="w-full bg-[#090e1a] border border-slate-700 rounded-lg text-xs text-slate-200 placeholder-slate-500 px-3 py-2 focus:border-blue-500 focus:ring-1 focus:ring-blue-500" />
+                </div>
+
+                <div class="pt-1">
+                    <label class="flex items-start gap-2.5 cursor-pointer">
+                        <input id="export-policy-confirm" type="checkbox" checked
+                            class="mt-0.5 rounded bg-[#090e1a] border-slate-600 text-blue-600 focus:ring-blue-500 focus:ring-offset-0" />
+                        <span class="text-xs text-slate-300 leading-relaxed">
+                            I confirm this export follows store shopper privacy policy.
+                        </span>
+                    </label>
+                </div>
+
+                <div id="export-error-banner"
+                    class="hidden rounded-lg bg-red-950/60 border border-red-500/40 px-3 py-2 text-xs text-red-300"></div>
+
+                <div class="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-800/80">
+                    <button type="button" onclick="closeExportModal()"
+                        class="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors">
+                        Cancel
+                    </button>
+                    <button id="export-submit-btn" type="submit"
+                        class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-600/20 transition-colors">
+                        Log &amp; Download Clip
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Remote GPU Endpoint (Egress Allowlist) Modal -->
+    <div id="remote-gpu-modal" role="dialog" aria-modal="true" aria-labelledby="remote-gpu-title"
+        class="fixed inset-0 bg-slate-950/75 backdrop-blur-[2px] flex items-center justify-center p-4 z-50 hidden">
+        <div class="w-full max-w-lg bg-[#0f172a] border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden">
+            <div class="px-6 pt-5 pb-4 border-b border-slate-800">
+                <h2 class="text-base font-semibold text-white flex items-center gap-2" id="remote-gpu-title">
+                    <span class="material-symbols-outlined text-blue-400 text-lg">cloud</span>
+                    Remote GPU Endpoint
+                </h2>
+                <p class="text-xs text-slate-400 mt-1">Only server-approved hosts can receive store camera streams.</p>
+            </div>
+            <form id="remote-gpu-form" onsubmit="submitRemoteGpuEndpoint(event)" class="p-6 space-y-4">
+                <div class="rounded-lg bg-amber-950/50 border border-amber-500/40 p-3 text-xs text-amber-200 flex items-start gap-2.5">
+                    <span class="material-symbols-outlined text-amber-400 text-base shrink-0 mt-0.5">warning</span>
+                    <div>
+                        <p class="font-semibold text-amber-300">Data Egress Warning</p>
+                        <p id="egress-warning-text" class="mt-0.5 leading-relaxed text-amber-200/90">
+                            Connecting to a remote GPU host transmits live store camera feeds and shopper video frames outside this local server. Only connect to IT-approved endpoints.
+                        </p>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1.5" for="remote-gpu-url">
+                        Approved Remote GPU URL <span class="text-red-400">*</span>
+                    </label>
+                    <input id="remote-gpu-url" type="url" required placeholder="https://gpu.retailops.internal"
+                        class="w-full bg-[#090e1a] border border-slate-700 rounded-lg text-xs text-slate-200 placeholder-slate-500 px-3 py-2 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 font-mono" />
+                </div>
+
+                <div class="bg-[#090e1a] border border-slate-800 rounded-lg p-3 space-y-1.5">
+                    <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Server-Approved Hosts</p>
+                    <div id="egress-allowed-hosts" class="flex flex-wrap gap-1.5 text-[11px] font-mono"></div>
+                </div>
+
+                <div id="remote-gpu-error"
+                    class="hidden rounded-lg bg-red-950/60 border border-red-500/40 p-3 text-xs text-red-200 space-y-1">
+                    <p id="remote-gpu-error-msg" class="font-semibold text-red-300"></p>
+                    <p id="remote-gpu-approval-help" class="text-red-200/80 leading-relaxed"></p>
+                </div>
+
+                <div class="pt-3 flex items-center justify-between gap-2.5 border-t border-slate-800/80">
+                    <button type="button" onclick="resetRemoteGpuEndpoint()"
+                        class="px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-white transition-colors">
+                        Use Local Server
+                    </button>
+                    <div class="flex items-center gap-2.5">
+                        <button type="button" onclick="closeRemoteGpuModal()"
+                            class="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors">
+                            Cancel
+                        </button>
+                        <button id="remote-gpu-submit-btn" type="submit"
+                            class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-600/20 transition-colors">
+                            Validate &amp; Connect
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Application Script -->
     <script>
-        // --- GLOBALS ---
-        window.API_URL = localStorage.getItem('API_URL') || 'http://localhost:8000';
+        // --- GLOBALS & EGRESS POLICY ---
+        const DEFAULT_LOCAL_API_URL = (window.location.origin && window.location.origin !== 'null')
+            ? window.location.origin
+            : 'http://localhost:8000';
+
+        function isUrlAllowedByLocalPolicy(candidateUrl) {
+            if (!candidateUrl) return false;
+            try {
+                const parsed = new URL(candidateUrl);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+                if (parsed.origin === DEFAULT_LOCAL_API_URL) return true;
+                const policy = window.EGRESS_POLICY || { allowed_hosts: ['localhost:8000', '127.0.0.1:8000'], allow_dev_tunnels: false };
+                const netloc = parsed.host.toLowerCase();
+                const hostname = parsed.hostname.toLowerCase();
+                const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+                if (parsed.protocol === 'http:' && !isLoopback) return false;
+                if (policy.allow_dev_tunnels && hostname.endsWith('.loca.lt')) return true;
+                return (policy.allowed_hosts || []).some(h => {
+                    const entry = String(h).toLowerCase();
+                    if (entry === netloc || entry === hostname) return true;
+                    if (entry.startsWith('*.') && hostname.endsWith(entry.slice(1))) return true;
+                    return false;
+                });
+            } catch {
+                return false;
+            }
+        }
+
+        const storedApiUrl = localStorage.getItem('API_URL');
+        if (storedApiUrl && isUrlAllowedByLocalPolicy(storedApiUrl)) {
+            window.API_URL = storedApiUrl.replace(/\/$/, '');
+        } else {
+            if (storedApiUrl) localStorage.removeItem('API_URL');
+            window.API_URL = DEFAULT_LOCAL_API_URL;
+        }
+
         let ws = null;
+        let currentIncidentClip = null;
+
+        function setCurrentIncidentClip(url, displayTitle) {
+            if (!url) {
+                currentIncidentClip = null;
+                return;
+            }
+            let resourcePath = url;
+            let filename = 'incident.mp4';
+            try {
+                const parsed = new URL(url, window.API_URL || DEFAULT_LOCAL_API_URL);
+                resourcePath = parsed.pathname;
+                const parts = parsed.pathname.split('/').filter(Boolean);
+                if (parts.length > 0) filename = parts[parts.length - 1];
+            } catch {
+                const parts = String(url).split('/').filter(Boolean);
+                if (parts.length > 0) filename = parts[parts.length - 1];
+            }
+            currentIncidentClip = {
+                url,
+                resourcePath,
+                filename,
+                title: displayTitle || filename,
+            };
+        }
 
         // --- NAVIGATION LOGIC ---
         function navSwitch(viewId) {
@@ -475,6 +735,7 @@
             // View-specific initialization
             if (viewId === 'view-history') loadHistory();
             if (viewId === 'view-incident') fetchRecordings();
+            if (viewId === 'view-audit') loadAuditLogs();
             if (viewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
         }
 
@@ -569,7 +830,10 @@
             if (data.fps !== undefined) document.getElementById('stat-fps').textContent = data.fps;
             if (data.active_persons !== undefined) document.getElementById('stat-persons').textContent = data.active_persons;
             if (data.total_alerts !== undefined) {
-                document.getElementById('analytics-total').textContent = data.total_alerts;
+                const analyticsEl = document.getElementById('analytics-total');
+                if (analyticsEl) analyticsEl.textContent = data.total_alerts;
+                const statAlertsEl = document.getElementById('stat-alerts');
+                if (statAlertsEl) statAlertsEl.textContent = data.total_alerts;
             }
             if (data.frame_count !== undefined) document.getElementById('stat-frames').textContent = data.frame_count;
         }
@@ -617,9 +881,11 @@
                 if (data.video_url) {
                     document.getElementById('incident-empty').classList.add('hidden');
                     const vid = document.getElementById('incident-video');
-                    vid.src = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                    const fullUrl = data.video_url.startsWith('http') ? data.video_url : (window.API_URL + data.video_url);
+                    vid.src = fullUrl;
                     vid.play();
                     document.getElementById('player-title').textContent = data.description || 'Alert Clip';
+                    setCurrentIncidentClip(fullUrl, data.description || 'Alert Clip');
                 }
             };
 
@@ -742,7 +1008,7 @@
                             ${statusBadge}
                         </td>
                         <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
+                            <button onclick="openIncidentClip('${a.video_url || ''}', '${(a.description || 'Alert Clip').replace(/'/g, '').substring(0, 30)}')" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
                                 <span class="material-symbols-outlined text-xl">play_circle</span>
                                 <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
                             </button>
@@ -757,6 +1023,18 @@
         }
 
         // --- INCIDENT RECORDINGS VIEW ---
+        function openIncidentClip(videoUrl, title) {
+            navSwitch('view-incident');
+            if (!videoUrl) return;
+            document.getElementById('incident-empty').classList.add('hidden');
+            const v = document.getElementById('incident-video');
+            const fullUrl = videoUrl.startsWith('http') ? videoUrl : (window.API_URL + videoUrl);
+            v.src = fullUrl;
+            v.play().catch(() => { });
+            document.getElementById('player-title').textContent = title || 'Alert Clip';
+            setCurrentIncidentClip(fullUrl, title || 'Alert Clip');
+        }
+
         async function fetchRecordings() {
             try {
                 const r = await fetch(window.API_URL + '/api/recordings');
@@ -771,10 +1049,12 @@
                     const block = document.createElement('div');
                     block.className = 'recording-item p-3 rounded-lg border border-slate-800 hover:border-primary/50 flex gap-4 items-center';
                     block.onclick = () => {
+                        const clipUrl = window.API_URL + '/recordings/' + rec.filename;
                         document.getElementById('incident-empty').classList.add('hidden');
-                        document.getElementById('incident-video').src = window.API_URL + '/recordings/' + rec.filename;
-                        document.getElementById('incident-video').play();
+                        document.getElementById('incident-video').src = clipUrl;
+                        document.getElementById('incident-video').play().catch(() => { });
                         document.getElementById('player-title').textContent = DOMPurify.sanitize(rec.filename);
+                        setCurrentIncidentClip(clipUrl, rec.filename);
                         // highlight active
                         document.querySelectorAll('.recording-item').forEach(e => e.classList.remove('bg-primary/10', 'border-primary/50'));
                         block.classList.add('bg-primary/10', 'border-primary/50');
@@ -1117,13 +1397,286 @@
             document.getElementById('hud-source').textContent = "LIVE // " + nameLabel;
         }
 
-        function connectColab() {
-            const url = prompt("Enter Google Colab URL (e.g. https://xyz.loca.lt):", window.API_URL || "");
-            if (url !== null) {
-                // Strip trailing slash if present
-                window.API_URL = url.replace(/\/$/, "");
+        // --- AUDITED CLIP EXPORT MODAL ---
+        function openExportModal() {
+            const videoEl = document.getElementById('incident-video');
+            if (!currentIncidentClip && videoEl && videoEl.src) {
+                setCurrentIncidentClip(videoEl.src, document.getElementById('player-title')?.textContent);
+            }
+            if (!currentIncidentClip) {
+                alert('Select a recording or alert clip before downloading.');
+                return;
+            }
+            document.getElementById('export-operator-email').textContent = window.USER_EMAIL || 'operator@retailops.local';
+            document.getElementById('export-clip-filename').textContent = currentIncidentClip.filename;
+            document.getElementById('export-reason').value = '';
+            document.getElementById('export-case-ref').value = '';
+            document.getElementById('export-policy-confirm').checked = true;
+            const errEl = document.getElementById('export-error-banner');
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+            document.getElementById('export-clip-modal').classList.remove('hidden');
+            document.getElementById('export-reason').focus();
+        }
+
+        function closeExportModal() {
+            document.getElementById('export-clip-modal').classList.add('hidden');
+        }
+
+        async function submitAuditedExport(event) {
+            event.preventDefault();
+            const errEl = document.getElementById('export-error-banner');
+            const submitBtn = document.getElementById('export-submit-btn');
+            errEl.classList.add('hidden');
+
+            const reason = document.getElementById('export-reason').value.trim();
+            const caseRef = document.getElementById('export-case-ref').value.trim();
+            const policyConfirmed = document.getElementById('export-policy-confirm').checked;
+
+            if (!reason) {
+                errEl.textContent = 'Please select an export reason before downloading.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+            if (!policyConfirmed) {
+                errEl.textContent = 'Please confirm this export follows store shopper privacy policy.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+            if (!currentIncidentClip) {
+                errEl.textContent = 'No clip selected.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Logging & Preparing...';
+            try {
+                const resp = await fetch(window.API_URL + '/api/media/export', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        resource_path: currentIncidentClip.resourcePath,
+                        reason,
+                        case_reference: caseRef || null,
+                        policy_confirmed: policyConfirmed,
+                    }),
+                });
+                if (!resp.ok) {
+                    let detail = 'Audited clip export failed.';
+                    try {
+                        const errJson = await resp.json();
+                        if (errJson.detail) detail = errJson.detail;
+                    } catch { }
+                    errEl.textContent = detail;
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+
+                const blob = await resp.blob();
+                const downloadUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = downloadUrl;
+                a.download = currentIncidentClip.filename || 'incident.mp4';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
+                closeExportModal();
+            } catch (e) {
+                errEl.textContent = 'Network error while recording audit log. Download blocked.';
+                errEl.classList.remove('hidden');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Log & Download Clip';
+            }
+        }
+
+        // --- READ-ONLY AUDIT LOG VIEW ---
+        let _auditDebounceTimer = null;
+        function debouncedLoadAuditLogs() {
+            clearTimeout(_auditDebounceTimer);
+            _auditDebounceTimer = setTimeout(loadAuditLogs, 250);
+        }
+
+        function _auditActionBadge(action) {
+            const labels = {
+                live_stream_view: { text: 'LIVE VIEW', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+                recording_view: { text: 'RECORDING VIEW', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
+                recording_download: { text: 'RECORDING EXPORT', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
+                alert_clip_view: { text: 'ALERT CLIP VIEW', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/30' },
+                alert_clip_download: { text: 'ALERT CLIP EXPORT', cls: 'bg-red-500/20 text-red-300 border-red-500/40' },
+                webcam_stream: { text: 'WEBCAM STREAM', cls: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30' },
+            };
+            const cfg = labels[action] || { text: String(action || 'UNKNOWN').toUpperCase(), cls: 'bg-slate-800 text-slate-300 border-slate-700' };
+            return `<span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wider border ${cfg.cls}">${cfg.text}</span>`;
+        }
+
+        async function loadAuditLogs() {
+            const tbody = document.getElementById('audit-table-body');
+            const operator = document.getElementById('audit-filter-operator')?.value.trim() || '';
+            const action = document.getElementById('audit-filter-action')?.value.trim() || '';
+            const params = new URLSearchParams();
+            if (operator) params.set('operator', operator);
+            if (action) params.set('action', action);
+
+            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Loading audit records...</div></td></tr>`);
+            try {
+                const resp = await fetch(`/api/audit-logs?${params.toString()}`);
+                if (!resp.ok) {
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-red-400">Failed to load audit logs.</td></tr>`);
+                    return;
+                }
+                const data = await resp.json();
+                const logs = data.logs || [];
+                if (logs.length === 0) {
+                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-slate-500">No matching media audit records found.</td></tr>`);
+                    return;
+                }
+                tbody.innerHTML = '';
+                logs.forEach(entry => {
+                    const row = document.createElement('tr');
+                    row.className = 'hover:bg-slate-800/30 transition-colors';
+
+                    const tdTime = document.createElement('td');
+                    tdTime.className = 'px-5 py-3.5 font-mono text-xs text-slate-300 whitespace-nowrap';
+                    tdTime.textContent = entry.timestamp || '';
+
+                    const tdOp = document.createElement('td');
+                    tdOp.className = 'px-5 py-3.5 text-xs text-white font-medium whitespace-nowrap';
+                    tdOp.textContent = entry.operator_email || '';
+
+                    const tdAction = document.createElement('td');
+                    tdAction.className = 'px-5 py-3.5 whitespace-nowrap';
+                    tdAction.innerHTML = DOMPurify.sanitize(_auditActionBadge(entry.action));
+
+                    const tdResource = document.createElement('td');
+                    tdResource.className = 'px-5 py-3.5 font-mono text-xs text-slate-300';
+                    tdResource.textContent = entry.resource_path || '';
+
+                    const tdIp = document.createElement('td');
+                    tdIp.className = 'px-5 py-3.5 font-mono text-xs text-slate-400 whitespace-nowrap';
+                    tdIp.textContent = entry.client_ip || '';
+
+                    const tdReason = document.createElement('td');
+                    tdReason.className = 'px-5 py-3.5';
+                    if (entry.reason) {
+                        const reasonDiv = document.createElement('div');
+                        reasonDiv.className = 'text-slate-200 text-xs font-medium';
+                        reasonDiv.textContent = entry.reason;
+                        tdReason.appendChild(reasonDiv);
+                        if (entry.case_reference) {
+                            const refDiv = document.createElement('div');
+                            refDiv.className = 'text-[11px] font-mono text-blue-300 mt-0.5';
+                            refDiv.textContent = `Ref: ${entry.case_reference}`;
+                            tdReason.appendChild(refDiv);
+                        }
+                    } else {
+                        const dash = document.createElement('span');
+                        dash.className = 'text-slate-500 text-xs';
+                        dash.textContent = '—';
+                        tdReason.appendChild(dash);
+                    }
+
+                    row.append(tdTime, tdOp, tdAction, tdResource, tdIp, tdReason);
+                    tbody.appendChild(row);
+                });
+            } catch (e) {
+                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="6" class="px-6 py-8 text-center text-red-400">Unable to load audit logs.</td></tr>`);
+            }
+        }
+
+        function exportAuditCsv() {
+            const operator = document.getElementById('audit-filter-operator')?.value.trim() || '';
+            const action = document.getElementById('audit-filter-action')?.value.trim() || '';
+            const params = new URLSearchParams();
+            if (operator) params.set('operator', operator);
+            if (action) params.set('action', action);
+            window.location.href = `/api/audit-logs/export.csv?${params.toString()}`;
+        }
+
+        // --- REMOTE GPU ENDPOINT (EGRESS ALLOWLIST) MODAL ---
+        async function connectColab() {
+            const modal = document.getElementById('remote-gpu-modal');
+            const input = document.getElementById('remote-gpu-url');
+            const errBox = document.getElementById('remote-gpu-error');
+            const hostsEl = document.getElementById('egress-allowed-hosts');
+
+            errBox.classList.add('hidden');
+            input.value = window.API_URL || DEFAULT_LOCAL_API_URL;
+
+            let policy = window.EGRESS_POLICY;
+            try {
+                const resp = await fetch('/api/egress/config');
+                if (resp.ok) {
+                    policy = await resp.json();
+                    window.EGRESS_POLICY = policy;
+                }
+            } catch { }
+
+            if (policy && policy.warning_message) {
+                document.getElementById('egress-warning-text').textContent = policy.warning_message;
+            }
+            const hosts = (policy && policy.allowed_hosts) ? policy.allowed_hosts : ['localhost:8000', '127.0.0.1:8000'];
+            hostsEl['innerHTML'] = DOMPurify.sanitize(
+                hosts.map(h => `<span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">${h}</span>`).join('')
+            );
+
+            modal.classList.remove('hidden');
+            input.focus();
+        }
+
+        function closeRemoteGpuModal() {
+            document.getElementById('remote-gpu-modal').classList.add('hidden');
+        }
+
+        function resetRemoteGpuEndpoint() {
+            window.API_URL = DEFAULT_LOCAL_API_URL;
+            localStorage.removeItem('API_URL');
+            closeRemoteGpuModal();
+            window.location.reload();
+        }
+
+        async function submitRemoteGpuEndpoint(event) {
+            event.preventDefault();
+            const input = document.getElementById('remote-gpu-url');
+            const errBox = document.getElementById('remote-gpu-error');
+            const errMsg = document.getElementById('remote-gpu-error-msg');
+            const helpMsg = document.getElementById('remote-gpu-approval-help');
+            const submitBtn = document.getElementById('remote-gpu-submit-btn');
+
+            errBox.classList.add('hidden');
+            const candidate = input.value.trim();
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Validating...';
+            try {
+                // Always validate against the local server's allowlist, never the untrusted remote URL.
+                const resp = await fetch('/api/egress/validate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: candidate }),
+                });
+                const result = await resp.json();
+                if (!resp.ok || !result.allowed) {
+                    errMsg.textContent = result.error || 'Remote host is not in the server allowlist.';
+                    helpMsg.textContent = result.approval_instructions || 'Contact your security administrator to add this host to ALLOWED_REMOTE_API_HOSTS.';
+                    errBox.classList.remove('hidden');
+                    // Explicitly leave window.API_URL and localStorage unchanged.
+                    return;
+                }
+
+                window.API_URL = result.normalized_url;
                 localStorage.setItem('API_URL', window.API_URL);
+                closeRemoteGpuModal();
                 window.location.reload();
+            } catch (e) {
+                errMsg.textContent = 'Failed to validate endpoint against server allowlist.';
+                helpMsg.textContent = 'Verify the local server is reachable and try again.';
+                errBox.classList.remove('hidden');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Validate & Connect';
             }
         }
 

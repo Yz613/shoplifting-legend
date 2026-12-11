@@ -46,3 +46,8 @@ dataset/
 
 # Local benchmark and scratch artifacts
 tmp/
+
+# Runtime media audit log database
+backend/audit_logs.db
+*.db
+

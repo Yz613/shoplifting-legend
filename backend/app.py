@@ -3,7 +3,9 @@ FastAPI server — MJPEG stream, WebSocket alerts, REST API, video recording, an
 """
 
 import asyncio
+import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -13,16 +15,25 @@ from typing import Optional
 import cv2
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .audit_logger import MediaAuditLogger, ALLOWED_EXPORT_REASONS
+    from .detector import Detector
+    from .egress_policy import load_egress_policy, build_csp_header
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from audit_logger import MediaAuditLogger, ALLOWED_EXPORT_REASONS
+    from detector import Detector
+    from egress_policy import load_egress_policy, build_csp_header
+    from runtime_config import load_runtime_config
 
 load_dotenv()
 
@@ -52,6 +63,7 @@ oauth.register(
 )
 
 alert_manager = AlertManager()
+audit_logger = MediaAuditLogger()
 detector:        Optional[Detector]       = None
 detector_thread: Optional[threading.Thread] = None
 current_source_label: str = "WAITING"
@@ -77,6 +89,32 @@ def require_auth(request: Request):
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
     return user
+
+
+def _get_client_ip(conn) -> str:
+    forwarded = conn.headers.get("x-forwarded-for") if hasattr(conn, "headers") else None
+    if forwarded:
+        first_ip = forwarded.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    client = getattr(conn, "client", None)
+    return client.host if client and getattr(client, "host", None) else "unknown"
+
+
+def _get_operator_email(user: dict) -> str:
+    return str(user.get("email") or user.get("sub") or "unknown")
+
+
+def _safe_media_path(base_dir: Path, filename: str) -> Path:
+    if not filename or Path(filename).name != filename or filename.startswith("."):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media filename")
+    resolved_base = base_dir.resolve()
+    candidate = (base_dir / filename).resolve()
+    try:
+        candidate.relative_to(resolved_base)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media path") from exc
+    return candidate
 
 # ── Auth Endpoints ────────────────────────────────────────────────────────────
 @app.get("/login")
@@ -229,9 +267,39 @@ async def index(request: Request):
     
     p = FRONTEND_DIR / "index.html"
     if p.exists():
-        html_content = p.read_text().replace("</head>", f"<script>window.USER_EMAIL = '{user.get('email')}';</script></head>")
-        return HTMLResponse(html_content)
+        policy = load_egress_policy()
+        csp_value = build_csp_header(policy)
+        html_content = p.read_text()
+        html_content = re.sub(
+            r'(<meta\s+http-equiv="Content-Security-Policy"\s+content=")[^"]*(")',
+            lambda m: f"{m.group(1)}{csp_value}{m.group(2)}",
+            html_content,
+            count=1,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        bootstrap_script = (
+            "<script>"
+            f"window.USER_EMAIL = {json.dumps(_get_operator_email(user))};"
+            f"window.EGRESS_POLICY = {json.dumps(policy.as_dict())};"
+            "</script>"
+        )
+        html_content = html_content.replace("</head>", f"{bootstrap_script}</head>")
+        return HTMLResponse(html_content, headers={"Content-Security-Policy": csp_value})
     return HTMLResponse("<h1>Not found</h1>", 404)
+
+# ── Egress Allowlist API ──────────────────────────────────────────────────────
+@app.get("/api/egress/config")
+async def get_egress_config(user: dict = Depends(require_auth)):
+    return JSONResponse(load_egress_policy().as_dict(), headers={"Cache-Control": "private, no-store"})
+
+@app.post("/api/egress/validate")
+async def validate_egress_url(request: Request, user: dict = Depends(require_auth)):
+    payload = await request.json()
+    raw_url = str(payload.get("url") or "")
+    policy = load_egress_policy()
+    result = policy.validate_url(raw_url, same_origin_host=request.headers.get("host"))
+    status_code = status.HTTP_200_OK if result.get("allowed") else status.HTTP_403_FORBIDDEN
+    return JSONResponse(result, status_code=status_code, headers={"Cache-Control": "private, no-store"})
 
 # ── MJPEG stream ──────────────────────────────────────────────────────────────
 def _mjpeg_gen():
@@ -249,10 +317,16 @@ async def video_feed(request: Request):
     user = get_user(request)
     if not user:
         return RedirectResponse(url='/login')
+    audit_logger.log_event(
+        operator_email=_get_operator_email(user),
+        action="live_stream_view",
+        resource_path="/video_feed",
+        client_ip=_get_client_ip(request),
+    )
     return StreamingResponse(
         _mjpeg_gen(),
         media_type="multipart/x-mixed-replace; boundary=frame",
-        headers={"Cache-Control": "no-cache"},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 # ── Alerts + Stats ────────────────────────────────────────────────────────────
@@ -384,25 +458,150 @@ async def list_recordings(user: dict = Depends(require_auth)):
     return JSONResponse({"recordings": recs})
 
 @app.get("/recordings/{filename}")
-async def serve_recording(filename: str, user: dict = Depends(require_auth)):
-    path = RECORDINGS_DIR / filename
+async def serve_recording(filename: str, request: Request, user: dict = Depends(require_auth)):
+    if request.query_params.get("download"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Direct downloads are disabled. Use the Audited Clip Export workflow.",
+        )
+    path = _safe_media_path(RECORDINGS_DIR, filename)
     if not path.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
+    audit_logger.log_event(
+        operator_email=_get_operator_email(user),
+        action="recording_view",
+        resource_path=f"/recordings/{filename}",
+        client_ip=_get_client_ip(request),
+    )
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "private, no-store",
     })
 
 # ── Alert Video Clips ─────────────────────────────────────────────────────────
 @app.get("/alerts/{filename}")
-async def serve_alert_clip(filename: str, user: dict = Depends(require_auth)):
-    path = ALERTS_DIR / filename
+async def serve_alert_clip(filename: str, request: Request, user: dict = Depends(require_auth)):
+    if request.query_params.get("download"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Direct downloads are disabled. Use the Audited Clip Export workflow.",
+        )
+    path = _safe_media_path(ALERTS_DIR, filename)
     if not path.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
+    audit_logger.log_event(
+        operator_email=_get_operator_email(user),
+        action="alert_clip_view",
+        resource_path=f"/alerts/{filename}",
+        client_ip=_get_client_ip(request),
+    )
     return FileResponse(str(path), media_type="video/mp4", headers={
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=31536000",
+        "Cache-Control": "private, no-store",
     })
+
+
+# ── Audited Clip Export (Fail-Closed) ─────────────────────────────────────────
+@app.post("/api/media/export")
+async def export_media_clip(request: Request, user: dict = Depends(require_auth)):
+    """Require structured export justification and write an audit record before returning the clip.
+
+    Fails closed: if audit logging raises an error, the file is NOT returned.
+    """
+    payload = await request.json()
+    resource_path = str(payload.get("resource_path") or "").strip()
+    reason = str(payload.get("reason") or "").strip()
+    case_reference = str(payload.get("case_reference") or "").strip() or None
+    policy_confirmed = bool(payload.get("policy_confirmed"))
+
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Export reason is required.")
+    if not policy_confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Policy compliance confirmation is required before exporting shopper video.",
+        )
+
+    if resource_path.startswith("/recordings/"):
+        filename = resource_path[len("/recordings/"):]
+        path = _safe_media_path(RECORDINGS_DIR, filename)
+        action = "recording_download"
+    elif resource_path.startswith("/alerts/"):
+        filename = resource_path[len("/alerts/"):]
+        path = _safe_media_path(ALERTS_DIR, filename)
+        action = "alert_clip_download"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported media resource path. Expected /recordings/<file> or /alerts/<file>.",
+        )
+
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found.")
+
+    # Fail closed on audit write failure so unlogged exports cannot proceed.
+    try:
+        audit_logger.log_event(
+            operator_email=_get_operator_email(user),
+            action=action,
+            resource_path=resource_path,
+            client_ip=_get_client_ip(request),
+            reason=reason,
+            case_reference=case_reference,
+            policy_confirmed=True,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Audit logging failed; clip export blocked to preserve compliance trail.",
+        ) from exc
+
+    return FileResponse(
+        str(path),
+        media_type="video/mp4",
+        filename=filename,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
+
+
+# ── Audit Log Read-Only API ───────────────────────────────────────────────────
+@app.get("/api/audit-logs")
+async def list_audit_logs(
+    operator: Optional[str] = None,
+    action: Optional[str] = None,
+    limit: int = 200,
+    user: dict = Depends(require_auth),
+):
+    logs = audit_logger.query_logs(operator=operator, action=action, limit=limit)
+    return JSONResponse(
+        {
+            "logs": logs,
+            "total": len(logs),
+            "export_reasons": list(ALLOWED_EXPORT_REASONS),
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.get("/api/audit-logs/export.csv")
+async def export_audit_logs_csv(
+    operator: Optional[str] = None,
+    action: Optional[str] = None,
+    limit: int = 1000,
+    user: dict = Depends(require_auth),
+):
+    csv_body = audit_logger.export_csv(operator=operator, action=action, limit=limit)
+    return Response(
+        content=csv_body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="media_audit_log.csv"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 # ── WebSocket ──────────────────────────────────────────────────────────────────
 @app.websocket("/ws")
@@ -455,6 +654,12 @@ async def ws_stream(ws: WebSocket):
         return
 
     await ws.accept()
+    audit_logger.log_event(
+        operator_email=_get_operator_email(user),
+        action="webcam_stream",
+        resource_path="/ws/stream",
+        client_ip=_get_client_ip(ws),
+    )
     global current_source_label, detector
     current_source_label = "BROWSER_CAM"
 

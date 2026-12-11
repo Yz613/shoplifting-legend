@@ -276,8 +276,8 @@ async def clear_alerts(user: dict = Depends(require_auth)):
 async def archive_alert(alert_id: str, user: dict = Depends(require_auth)):
     success = alert_manager.archive_alert(alert_id)
     if success:
-        # Broadcast sync refresh to all watchers
-        _schedule_broadcast({"type": "alerts_cleared"})
+        # Broadcast single-alert archive to all watchers
+        _schedule_broadcast({"type": "alert_archived", "alert_id": alert_id})
     return JSONResponse({"archived": success})
 
 @app.get("/api/stats")

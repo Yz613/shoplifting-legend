@@ -12,7 +12,7 @@ from typing import Optional
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, status
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Request, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
@@ -261,9 +261,15 @@ async def get_alerts(limit: int = 100, user: dict = Depends(require_auth)):
     return JSONResponse({"alerts": alert_manager.get_recent(limit), "total": alert_manager.total_count})
 
 @app.get("/api/alerts/history")
-async def get_history(limit: int = 500, user: dict = Depends(require_auth)):
+async def get_history(
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    q: Optional[str] = Query(default=None),
+    user: dict = Depends(require_auth),
+):
     # Canonical history endpoint: includes both active + archived alerts.
-    return JSONResponse({"alerts": alert_manager.get_history(limit), "total": alert_manager.total_count})
+    result = alert_manager.get_history(limit=limit, offset=offset, q=q)
+    return JSONResponse(result)
 
 @app.post("/api/alerts/clear")
 async def clear_alerts(user: dict = Depends(require_auth)):

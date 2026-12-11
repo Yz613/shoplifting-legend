@@ -410,33 +410,50 @@
                     <h1 class="text-white text-2xl font-black tracking-tight uppercase">Alerts History Log</h1>
                     <p class="text-slate-500 text-sm">Comprehensive audit of resolved and archived security threats.</p>
                 </div>
-                <div class="relative w-64">
-                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl">search</span>
+                <div class="relative w-72">
+                    <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-xl pointer-events-none">search</span>
                     <input type="text" id="history-search-input" placeholder="Search archived alerts..."
                         class="w-full bg-slate-800 border-none rounded-lg h-10 pl-10 pr-4 text-sm text-white focus:ring-1 focus:ring-primary placeholder:text-slate-500"
-                        onkeyup="filterHistory(this.value)">
+                        oninput="filterHistory(this.value)">
                 </div>
             </header>
 
             <div class="p-10 max-w-7xl mx-auto w-full">
                 <div class="border border-slate-800 rounded-xl overflow-hidden bg-panel-dark shadow-xl">
-                    <table class="w-full text-left border-collapse">
-                        <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
-                            <tr>
-                                <th class="px-6 py-4">Thumbnail</th>
-                                <th class="px-6 py-4">Detection Event</th>
-                                <th class="px-6 py-4">Location</th>
-                                <th class="px-6 py-4">Decision</th>
-                                <th class="px-6 py-4 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
-                            <!-- Populated by JS -->
-                            <tr>
-                                <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
-                            </tr>
-                        </tbody>
-                    </table>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead class="bg-slate-800 font-bold uppercase text-[10px] text-slate-400 tracking-wider">
+                                <tr>
+                                    <th class="px-6 py-4">Thumbnail</th>
+                                    <th class="px-6 py-4">Detection Event</th>
+                                    <th class="px-6 py-4">Location</th>
+                                    <th class="px-6 py-4">Decision</th>
+                                    <th class="px-6 py-4 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-table-body" class="divide-y divide-slate-800 text-sm">
+                                <!-- Populated by JS -->
+                                <tr>
+                                    <td colspan="5" class="px-6 py-8 text-center text-slate-500">Loading history...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div id="history-pagination-bar"
+                        class="bg-slate-800/70 border-t border-slate-800 px-6 py-3.5 flex items-center justify-between">
+                        <span id="history-range-text" class="text-xs text-slate-400">Showing 0 of 0 alerts</span>
+                        <div class="flex items-center gap-3">
+                            <button id="history-prev-btn" type="button" onclick="changeHistoryPage(-1)" disabled
+                                class="px-3.5 py-1.5 rounded-lg bg-panel-dark border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                                Previous
+                            </button>
+                            <span id="history-page-text" class="text-xs text-slate-400 px-1">Page 1 of 1</span>
+                            <button id="history-next-btn" type="button" onclick="changeHistoryPage(1)" disabled
+                                class="px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-white text-xs font-semibold disabled:bg-panel-dark disabled:border disabled:border-slate-700 disabled:text-slate-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                                Next
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -473,7 +490,12 @@
             document.getElementById(viewId).classList.add('active');
 
             // View-specific initialization
-            if (viewId === 'view-history') loadHistory();
+            if (viewId === 'view-history') {
+                historyState.offset = 0;
+                loadHistory();
+            } else {
+                cleanupHistoryMedia();
+            }
             if (viewId === 'view-incident') fetchRecordings();
             if (viewId === 'view-live') document.getElementById('nav-badge').classList.add('hidden');
         }
@@ -550,8 +572,9 @@
                     activeAlerts.clear();
                     updateAlertCounter();
 
-                    // Note: If user is on history tab, maybe refresh it?
+                    // If user is on history tab, refresh page 1 with active search filter intact
                     if (document.getElementById('view-history').classList.contains('active')) {
+                        historyState.offset = 0;
                         loadHistory();
                     }
                 }
@@ -682,77 +705,266 @@
         }
 
         // --- HISTORY VIEW ---
-        function filterHistory(query) {
-            query = query.toLowerCase();
-            const rows = document.querySelectorAll('#history-table-body tr');
-            rows.forEach(row => {
-                if (row.children.length > 1) {
-                    row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
-                }
+        const historyState = {
+            limit: 25,
+            offset: 0,
+            total: 0,
+            hasMore: false,
+            query: '',
+        };
+        let historySearchTimer = null;
+        let historyVideoObserver = null;
+        let historyRequestSeq = 0;
+
+        function resolveHistoryMediaUrl(url) {
+            if (!url) return '';
+            if (url.startsWith('http://') || url.startsWith('https://')) return url;
+            return (window.API_URL || '') + url;
+        }
+
+        function cleanupHistoryMedia() {
+            if (historyVideoObserver) {
+                historyVideoObserver.disconnect();
+                historyVideoObserver = null;
+            }
+            const videos = document.querySelectorAll('#history-table-body video');
+            videos.forEach(video => {
+                try {
+                    video.pause();
+                    video.removeAttribute('src');
+                    video.removeAttribute('data-src');
+                    video.preload = 'none';
+                    video.load();
+                } catch (e) { }
             });
         }
 
-        async function loadHistory() {
+        function updateHistoryPagination(countOnPage) {
+            const rangeEl = document.getElementById('history-range-text');
+            const pageEl = document.getElementById('history-page-text');
+            const prevBtn = document.getElementById('history-prev-btn');
+            const nextBtn = document.getElementById('history-next-btn');
+            if (!rangeEl || !pageEl || !prevBtn || !nextBtn) return;
+
+            const total = historyState.total || 0;
+            const limit = historyState.limit;
+            const offset = historyState.offset;
+
+            if (total === 0 || countOnPage === 0) {
+                rangeEl.textContent = 'Showing 0 of 0 alerts';
+                pageEl.textContent = 'Page 1 of 1';
+                prevBtn.disabled = true;
+                nextBtn.disabled = true;
+                return;
+            }
+
+            const start = offset + 1;
+            const end = Math.min(offset + countOnPage, total);
+            const currentPage = Math.floor(offset / limit) + 1;
+            const totalPages = Math.max(1, Math.ceil(total / limit));
+
+            rangeEl.textContent = `Showing ${start}-${end} of ${total} alerts`;
+            pageEl.textContent = `Page ${currentPage} of ${totalPages}`;
+            prevBtn.disabled = offset <= 0;
+            nextBtn.disabled = !historyState.hasMore;
+        }
+
+        function changeHistoryPage(delta) {
+            const nextOffset = historyState.offset + delta * historyState.limit;
+            if (nextOffset < 0) return;
+            if (delta > 0 && !historyState.hasMore) return;
+            historyState.offset = nextOffset;
+            const historyView = document.getElementById('view-history');
+            if (historyView) historyView.scrollTop = 0;
+            loadHistory();
+        }
+
+        function observeHistoryVideos() {
+            const historyView = document.getElementById('view-history');
+            const videos = document.querySelectorAll('#history-table-body video[data-src]');
+            if (!videos.length) return;
+
+            const activateVideo = (video) => {
+                const src = video.getAttribute('data-src');
+                if (!src || video.getAttribute('src')) return;
+                video.preload = 'metadata';
+                const reveal = () => {
+                    video.classList.remove('opacity-0');
+                    video.classList.add('opacity-85', 'group-hover:opacity-100');
+                    const placeholder = video.parentElement && video.parentElement.querySelector('.history-thumb-placeholder');
+                    if (placeholder) placeholder.classList.add('hidden');
+                };
+                video.addEventListener('loadedmetadata', reveal, { once: true });
+                video.addEventListener('loadeddata', reveal, { once: true });
+                video.src = src;
+            };
+
+            if ('IntersectionObserver' in window) {
+                historyVideoObserver = new IntersectionObserver((entries, observer) => {
+                    entries.forEach(entry => {
+                        if (!entry.isIntersecting) return;
+                        activateVideo(entry.target);
+                        observer.unobserve(entry.target);
+                    });
+                }, {
+                    root: historyView,
+                    rootMargin: '0px',
+                    threshold: 0.01,
+                });
+                videos.forEach(video => historyVideoObserver.observe(video));
+            } else {
+                videos.forEach(activateVideo);
+            }
+        }
+
+        function filterHistory(query) {
+            const nextQuery = (query || '').trim();
+            if (historySearchTimer) clearTimeout(historySearchTimer);
+            historySearchTimer = setTimeout(() => {
+                historyState.query = nextQuery;
+                historyState.offset = 0;
+                loadHistory();
+            }, 250);
+        }
+
+        function setHistoryMessageRow(messageHtml, cellClass = 'px-6 py-8 text-center text-slate-500') {
             const tbody = document.getElementById('history-table-body');
-            tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500"><div class="animate-pulse">Fetching cloud records...</div></td></tr>`);
+            tbody.innerHTML = '';
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 5;
+            td.className = cellClass;
+            td['innerHTML'] = DOMPurify.sanitize(messageHtml);
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+        }
+
+        async function loadHistory() {
+            const requestId = ++historyRequestSeq;
+            const tbody = document.getElementById('history-table-body');
+            cleanupHistoryMedia();
+            setHistoryMessageRow(`<div class="animate-pulse">Fetching cloud records...</div>`);
+
+            const params = new URLSearchParams({
+                limit: String(historyState.limit),
+                offset: String(historyState.offset),
+            });
+            if (historyState.query) {
+                params.set('q', historyState.query);
+            }
+
             try {
-                const r = await fetch(window.API_URL + '/api/alerts/history').catch(() => null);
+                const r = await fetch(`${window.API_URL}/api/alerts/history?${params.toString()}`).catch(() => null);
+                if (requestId !== historyRequestSeq) return;
+
                 if (!r || !r.ok) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">Failed to fetch history from Cloud DB.</td></tr>`);
+                    historyState.total = 0;
+                    historyState.hasMore = false;
+                    updateHistoryPagination(0);
+                    setHistoryMessageRow(`Failed to fetch history from Cloud DB.`);
                     return;
                 }
                 const d = await r.json();
-                if (!d.alerts || d.alerts.length === 0) {
-                    tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-slate-500">No cloud alerts found.</td></tr>`);
+                if (requestId !== historyRequestSeq) return;
+
+                const alerts = Array.isArray(d.alerts) ? d.alerts : [];
+                historyState.total = typeof d.total === 'number' ? d.total : alerts.length;
+                historyState.hasMore = typeof d.has_more === 'boolean'
+                    ? d.has_more
+                    : (historyState.offset + alerts.length) < historyState.total;
+
+                updateHistoryPagination(alerts.length);
+
+                if (alerts.length === 0) {
+                    const emptyMsg = historyState.query
+                        ? 'No matching alerts found.'
+                        : 'No cloud alerts found.';
+                    setHistoryMessageRow(emptyMsg);
                     return;
                 }
 
                 tbody['innerHTML'] = '';
-                d.alerts.forEach(a => {
-                    const row = document.createElement('tr');
-                    row.className = 'hover:bg-slate-800/30 transition-colors group';
-
-                    // Format the thumbnail URL explicitly using the Colab path if needed
-                    const thumbnailUrl = window.API_URL && !a.video_url ? `${window.API_URL}/alerts/${a.id}.jpg` : `/alerts/${a.id}.jpg`;
-
-                    let thumb = '<div class="w-full h-full bg-slate-800 flex items-center justify-center"><span class="material-symbols-outlined text-slate-600">movie</span></div>';
-                    if (a.video_url) {
-                        // We use the video as a thumbnail if there's no b64
-                        thumb = `<video src="${a.video_url}" muted preload="metadata" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity"></video>`;
+                alerts.forEach(a => {
+                    const resolvedVideoUrl = resolveHistoryMediaUrl(a.video_url);
+                    let thumb = `<div class="history-thumb-placeholder w-full h-full bg-slate-800 flex items-center justify-center text-slate-500"><span class="material-symbols-outlined text-[22px]">movie</span></div>`;
+                    if (resolvedVideoUrl) {
+                        thumb = `
+                            <div class="history-thumb-placeholder absolute inset-0 bg-slate-800 flex items-center justify-center text-slate-500">
+                                <span class="material-symbols-outlined text-[22px]">movie</span>
+                            </div>
+                            <video data-src="${resolvedVideoUrl}" muted playsinline preload="none" class="history-lazy-video relative z-10 w-full h-full object-cover opacity-0 transition-opacity duration-200"></video>
+                        `;
                     } else if (a.frame_b64) {
-                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" />`;
+                        thumb = `<img src="data:image/jpeg;base64,${a.frame_b64}" class="w-full h-full object-cover opacity-75 group-hover:opacity-100 transition-opacity" />`;
                     }
 
                     const statusBadge = a.archived
-                        ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 text-slate-300">ARCHIVED</span>`
-                        : `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
+                        ? `<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-800 border border-slate-700 text-slate-300">ARCHIVED</span>`
+                        : `<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold uppercase bg-alert-red/20 border border-alert-red/50 text-alert-red">ACTIVE</span>`;
 
-                    row['innerHTML'] = DOMPurify.sanitize(`
-                        <td class="px-6 py-4">
-                            <div class="relative w-24 aspect-video rounded-md overflow-hidden bg-black border border-slate-700">
-                                ${thumb}
-                            </div>
-                        </td>
-                        <td class="px-6 py-4">
-                            <span class="font-bold text-sm text-white uppercase">${a.description.substring(0, 25)}</span>
-                            <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${a.id.substring(a.id.length - 8)}</div>
-                        </td>
-                        <td class="px-6 py-4"><span class="text-xs font-mono bg-slate-800 px-2 py-1 rounded text-slate-300 border border-slate-700">${a.camera_id}</span></td>
-                        <td class="px-6 py-4">
-                            ${statusBadge}
-                        </td>
-                        <td class="px-6 py-4 text-right">
-                            <button onclick="navSwitch('view-incident'); document.getElementById('incident-empty').classList.add('hidden'); const v = document.getElementById('incident-video'); v.src = '${a.video_url}'; v.play(); document.getElementById('player-title').textContent = '${a.description ? a.description.substring(0, 30) : 'Alert Clip'}';" class="inline-flex flex-col items-center justify-center gap-1 text-primary hover:text-white transition-colors">
-                                <span class="material-symbols-outlined text-xl">play_circle</span>
-                                <span class="text-[9px] uppercase font-bold tracking-widest">Review Video</span>
-                            </button>
-                        </td>
+                    const descText = a.description || 'Alert Clip';
+                    const idStr = String(a.id || '');
+                    const idSuffix = idStr.length > 8 ? idStr.substring(idStr.length - 8) : idStr;
+
+                    const sanitizedRowHtml = DOMPurify.sanitize(`
+                        <table><tbody>
+                            <tr class="hover:bg-slate-800/30 transition-colors group">
+                                <td class="px-6 py-3.5">
+                                    <div class="relative w-28 h-16 rounded-lg overflow-hidden bg-slate-800 border border-slate-700">
+                                        ${thumb}
+                                    </div>
+                                </td>
+                                <td class="px-6 py-3.5">
+                                    <div class="font-bold text-sm text-white uppercase">${descText.substring(0, 28)}</div>
+                                    <div class="text-xs text-slate-500 font-mono mt-1">ID: ...${idSuffix}</div>
+                                </td>
+                                <td class="px-6 py-3.5">
+                                    <span class="inline-block text-xs font-mono bg-slate-800 px-2.5 py-1 rounded-lg text-slate-300 border border-slate-700">${a.camera_id || ''}</span>
+                                </td>
+                                <td class="px-6 py-3.5">
+                                    ${statusBadge}
+                                </td>
+                                <td class="px-6 py-3.5 text-right">
+                                    <button type="button" class="history-review-btn inline-flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                                        <span class="material-symbols-outlined text-[16px]">play_circle</span>
+                                        <span>Review Video</span>
+                                    </button>
+                                </td>
+                            </tr>
+                        </tbody></table>
                     `);
+                    const tpl = document.createElement('template');
+                    tpl['innerHTML'] = sanitizedRowHtml;
+                    const row = tpl.content.querySelector('tr');
+                    if (!row) return;
+
+                    const reviewBtn = row.querySelector('.history-review-btn');
+                    if (reviewBtn) {
+                        if (!resolvedVideoUrl) {
+                            reviewBtn.disabled = true;
+                        } else {
+                            reviewBtn.addEventListener('click', () => {
+                                navSwitch('view-incident');
+                                document.getElementById('incident-empty').classList.add('hidden');
+                                const v = document.getElementById('incident-video');
+                                v.src = resolvedVideoUrl;
+                                v.play().catch(() => { });
+                                document.getElementById('player-title').textContent = descText.substring(0, 30);
+                            });
+                        }
+                    }
+
                     tbody.appendChild(row);
                 });
 
+                observeHistoryVideos();
+
             } catch (e) {
-                tbody['innerHTML'] = DOMPurify.sanitize(`<tr><td colspan="5" class="px-6 py-8 text-center text-red-500">Failed to load history</td></tr>`);
+                if (requestId !== historyRequestSeq) return;
+                historyState.total = 0;
+                historyState.hasMore = false;
+                updateHistoryPagination(0);
+                setHistoryMessageRow(`Failed to load history`, 'px-6 py-8 text-center text-red-500');
             }
         }
 

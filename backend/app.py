@@ -8,7 +8,8 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
@@ -16,29 +17,100 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, R
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from authlib.integrations.starlette_client import OAuth
 from dotenv import load_dotenv
 
-from alert_manager import AlertManager
-from detector import Detector
-from runtime_config import load_runtime_config
+try:
+    from .alert_manager import AlertManager
+    from .detector import Detector
+    from .runtime_config import load_runtime_config
+except ImportError:
+    from alert_manager import AlertManager
+    from detector import Detector
+    from runtime_config import load_runtime_config
 
 load_dotenv()
+
+
+# ── Security & OAuth Configuration ────────────────────────────────────────────
+DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+DEFAULT_TRUSTED_PROXY_HOSTS = ["127.0.0.1"]
+
+
+def _parse_csv_env(env: Mapping[str, str], name: str, default: list[str]) -> list[str]:
+    raw = env.get(name, "")
+    values = [item.strip() for item in raw.split(",") if item.strip()]
+    return values if values else list(default)
+
+
+def _validate_http_url(raw: str, env_name: str, *, allow_query_or_fragment: bool = False):
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        raise ValueError(
+            f"Invalid {env_name}: {raw!r}. Must be an absolute http(s) URL with a non-empty host."
+        )
+    if not allow_query_or_fragment and (parsed.query or parsed.fragment):
+        raise ValueError(
+            f"Invalid {env_name}: {raw!r}. Must not include query parameters or fragments."
+        )
+    return parsed
+
+
+def resolve_oauth_redirect_uri(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    source = os.environ if env is None else env
+    explicit_redirect = source.get("OAUTH_REDIRECT_URI", "").strip()
+    if explicit_redirect:
+        _validate_http_url(explicit_redirect, "OAUTH_REDIRECT_URI", allow_query_or_fragment=True)
+        return explicit_redirect
+
+    public_base_url = source.get("PUBLIC_BASE_URL", "").strip()
+    if public_base_url:
+        parsed = _validate_http_url(public_base_url, "PUBLIC_BASE_URL")
+        base_path = parsed.path.rstrip("/")
+        return f"{parsed.scheme}://{parsed.netloc}{base_path}/auth"
+
+    return None
+
+
+def get_allowed_hosts(env: Optional[Mapping[str, str]] = None) -> list[str]:
+    source = os.environ if env is None else env
+    raw_allowed = source.get("ALLOWED_HOSTS", "").strip()
+    if raw_allowed:
+        return _parse_csv_env(source, "ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS)
+
+    hosts = list(DEFAULT_ALLOWED_HOSTS)
+    canonical_redirect = resolve_oauth_redirect_uri(source)
+    if canonical_redirect:
+        canonical_host = urlparse(canonical_redirect).hostname
+        if canonical_host and canonical_host not in hosts:
+            hosts.append(canonical_host)
+    return hosts
+
+
+def get_trusted_proxy_hosts(env: Optional[Mapping[str, str]] = None) -> list[str]:
+    source = os.environ if env is None else env
+    return _parse_csv_env(source, "TRUSTED_PROXY_HOSTS", DEFAULT_TRUSTED_PROXY_HOSTS)
+
+
+CANONICAL_OAUTH_REDIRECT_URI = resolve_oauth_redirect_uri()
+ALLOWED_HOSTS = get_allowed_hosts()
+TRUSTED_PROXY_HOSTS = get_trusted_proxy_hosts()
 
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ShopliftGuard API")
 
-# Add ProxyHeadersMiddleware to trust the X-Forwarded-Proto from Render
-app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
-
-# Explicitly configure session. Use lax for OAuth top-level redirects.
+# Middleware executes in reverse registration order (last added runs first):
+# TrustedHostMiddleware -> ProxyHeadersMiddleware -> SessionMiddleware -> routes.
 app.add_middleware(
-    SessionMiddleware, 
+    SessionMiddleware,
     secret_key=os.environ.get("SECRET_KEY", "fallback_secret_12345"),
     same_site="lax",
-    https_only=False # Render terminates HTTPS, but ProxyHeaders fixes the scheme
+    https_only=False, # Render terminates HTTPS, ProxyHeadersMiddleware fixes the scheme for trusted proxies
 )
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=TRUSTED_PROXY_HOSTS)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 oauth = OAuth()
 oauth.register(
@@ -81,9 +153,7 @@ def require_auth(request: Request):
 # ── Auth Endpoints ────────────────────────────────────────────────────────────
 @app.get("/login")
 async def login(request: Request):
-    scheme = request.headers.get("x-forwarded-proto", "http")
-    host = request.headers.get("host", "localhost:8000")
-    redirect_uri = f"{scheme}://{host}/auth"
+    redirect_uri = CANONICAL_OAUTH_REDIRECT_URI or str(request.url_for("auth"))
     return await oauth.google.authorize_redirect(request, redirect_uri)
 
 @app.get("/auth")
